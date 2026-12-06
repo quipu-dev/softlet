@@ -8,6 +8,9 @@ importers:
 
   .:
     devDependencies:
+      '@cfworker/json-schema':
+        specifier: ^4.1.1
+        version: 4.1.8
       '@types/node':
         specifier: ^24.0.0
         version: 24.19.4
@@ -50,18 +53,8 @@ importers:
       '@softlet/kernel':
         specifier: workspace:*
         version: link:../kernel
-    devDependencies:
-      '@agentic-kernel/conformance':
-        specifier: 0.9.0
-        version: 0.9.0(@types/node@24.19.4)(vite@8.4.1(@types/node@24.19.4)(esbuild@0.28.2)(tsx@4.23.15))
 
 packages:
-
-  '@agentic-kernel/conformance@0.9.0':
-    resolution: {integrity: sha512-PPrzgDrawaWDrb/90hQuk4mazHqpeCTRF4v3hQaJZiCaNMIHbBChq2rhju+x9vz0EZb2mvxqL7dl7Y7DkVG9tg==}
-
-  '@agentic-kernel/core@0.9.0':
-    resolution: {integrity: sha512-zzCLPbcBukLjKKvl993M8bG9SbLsdhJYkI3cS0a8CDun8k1S7HnVC492KlB0bbtspvxRf7cu7kMFm2ofmq3z+Q==}
 
   '@cfworker/json-schema@4.1.8':
     resolution: {integrity: sha512-VwbbNDbsYFimYnp9xSdm37HwWj8EAomlWWdPB37wzxUF6CREMB5jXvJB2+/EwLiOVmbyotefzWekLWCwVhMM8Q==}
@@ -662,29 +655,6 @@ packages:
     hasBin: true
 
 snapshots:
-
-  '@agentic-kernel/conformance@0.9.0(@types/node@24.19.4)(vite@8.4.1(@types/node@24.19.4)(esbuild@0.28.2)(tsx@4.23.15))':
-    dependencies:
-      '@agentic-kernel/core': 0.9.0
-      vitest: 4.1.12(@types/node@24.19.4)(vite@8.4.1(@types/node@24.19.4)(esbuild@0.28.2)(tsx@4.23.15))
-    transitivePeerDependencies:
-      - '@edge-runtime/vm'
-      - '@opentelemetry/api'
-      - '@types/node'
-      - '@vitest/browser-playwright'
-      - '@vitest/browser-preview'
-      - '@vitest/browser-webdriverio'
-      - '@vitest/coverage-istanbul'
-      - '@vitest/coverage-v8'
-      - '@vitest/ui'
-      - happy-dom
-      - jsdom
-      - msw
-      - vite
-
-  '@agentic-kernel/core@0.9.0':
-    dependencies:
-      '@cfworker/json-schema': 4.1.8
 
   '@cfworker/json-schema@4.1.8': {}
 

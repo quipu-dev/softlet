@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { HostContext } from "@softlet/kernel";
-import { createInstanceStateStore, InstanceScopeError } from "./index.js";
+import { createInstanceStateStore, InstanceScopeError } from "../src/index.js";
 
 const agent = {
   id: "agent-1",
