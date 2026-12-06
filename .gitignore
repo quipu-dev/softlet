@@ -1,0 +1,15 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# scratch space for upstream clones and local experiments
+.tmp/
+
+# runtime instance data
+instances/
+
+# local secrets
+.env
+.env.*
+!.env.example

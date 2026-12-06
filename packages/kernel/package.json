@@ -1,0 +1,31 @@
+{
+  "name": "@softlet/kernel",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Agent runtime kernel absorbed from @agentic-kernel/core 0.9.0",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "sideEffects": false,
+  "files": [
+    "dist",
+    "src",
+    "LICENSE",
+    "NOTICE",
+    "PROVENANCE.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@cfworker/json-schema": "^4.1.1"
+  },
+  "license": "Apache-2.0"
+}
