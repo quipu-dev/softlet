@@ -1,3 +1,7 @@
+export { createAiPlanner, createDeepSeekPlanner, emittedActionSchema } from "./ai-planner.js";
+export type { AiPlannerOptions, DeepSeekPlannerOptions } from "./ai-planner.js";
+export { SYSTEM_PROMPT, buildUserPrompt } from "./prompt.js";
+
 import type { Action, AgentContext, Planner } from "@softlet/kernel";
 
 export type ScriptPlannerOptions = {

@@ -18,7 +18,9 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@softlet/kernel": "workspace:*"
+    "@ai-sdk/deepseek": "^3.0.94",
+    "@softlet/kernel": "workspace:*",
+    "ai": "^7.1.1"
   },
   "license": "Apache-2.0"
 }

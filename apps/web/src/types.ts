@@ -1,0 +1,70 @@
+export type FieldKind = "number" | "text" | "datetime" | "boolean";
+export type Aggregate = "sum" | "count" | "avg";
+
+export type FormBlock = {
+  type: "form";
+  title: string;
+  table: string;
+  submitLabel: string;
+  fields: { name: string; label: string; kind: FieldKind; required?: boolean }[];
+};
+
+export type TableBlock = {
+  type: "table";
+  title: string;
+  table: string;
+  pageSize: number;
+  columns: { name: string; label: string }[];
+};
+
+export type ChartBlock = {
+  type: "chart";
+  title: string;
+  table: string;
+  chartType: "bar" | "line";
+  xField: string;
+  yField: string;
+  aggregate: Aggregate;
+  rangeDays: number;
+};
+
+export type StatBlock = {
+  type: "stat";
+  title: string;
+  table: string;
+  aggregate: Aggregate;
+  field: string;
+  rangeDays: number;
+};
+
+export type Block = FormBlock | TableBlock | ChartBlock | StatBlock;
+
+export type Page = { version: number; title: string; blocks: Block[] };
+
+export type InstanceMeta = { id: string; name: string; createdAt: string; schemaVersion: number };
+
+export type Row = Record<string, unknown> & { id: number };
+
+export type RunSummary = {
+  runId: string;
+  status:
+    | "completed"
+    | "stopped"
+    | "failed"
+    | "waiting_for_user"
+    | "waiting_for_approval"
+    | "waiting_for_schedule"
+    | "step_completed";
+  steps: number;
+  output?: string;
+  error?: string;
+  approval?: { id: string; toolName?: string; arguments?: unknown; reason?: string };
+  events: { type: string; payload?: unknown }[];
+};
+
+export type InstanceDetail = {
+  instance: InstanceMeta;
+  page: Page;
+  tables: { table: string; columns: { name: string; kind: string }[] }[];
+  history: { at: string; reason: string }[];
+};

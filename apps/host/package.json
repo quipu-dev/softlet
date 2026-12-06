@@ -13,6 +13,7 @@
   "dependencies": {
     "@softlet/kernel": "workspace:*",
     "@softlet/planner": "workspace:*",
+    "@softlet/schema": "workspace:*",
     "@softlet/store": "workspace:*"
   },
   "license": "Apache-2.0"
