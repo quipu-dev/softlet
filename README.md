@@ -15,7 +15,8 @@ pnpm start          # builds everything, then serves http://127.0.0.1:4319
 ```
 
 The planner needs a model. Put a DeepSeek key in
-`~/.config/softlet/credentials.env` (mode 600):
+`<home>/.config/softlet/credentials.env` (mode 600), where `<home>` is the
+operator's home directory:
 
 ```
 DEEPSEEK_API_KEY=sk-...

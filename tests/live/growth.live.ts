@@ -15,7 +15,7 @@ import { discoverModel, loadModelSettings } from "../../apps/host/src/config.js"
 const settings = loadModelSettings();
 
 if (settings === undefined) {
-  console.log("SKIP e2e:live: no credentials (DEEPSEEK_API_KEY or ~/.config/softlet/credentials.env)");
+  console.log("SKIP e2e:live: no credentials (DEEPSEEK_API_KEY or the per-user credentials file)");
   process.exit(0);
 }
 
