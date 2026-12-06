@@ -157,7 +157,7 @@ function countNodes(json: unknown): number {
 }
 
 function loadSlotSchema(): object {
-  return JSON.parse(readFileSync(join(ROOT, "slot.schema.json"), "utf8")) as object;
+  return JSON.parse(readFileSync(join(ROOT, "..", "..", "packages", "schema", "slot.schema.json"), "utf8")) as object;
 }
 
 function checkSlot(json: unknown, schema: object): { problems: string[]; notes: string[]; units: number } {

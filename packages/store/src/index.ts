@@ -11,6 +11,10 @@ import {
   type StateStore
 } from "@softlet/kernel";
 
+export * from "./db.js";
+export * from "./file-state-store.js";
+export * from "./instance.js";
+
 /** Raised when a run is touched through the wrong instance's store. */
 export class InstanceScopeError extends Error {
   readonly instanceId: string;
@@ -24,30 +28,12 @@ export class InstanceScopeError extends Error {
   }
 }
 
-export type InstanceStateStoreOptions = {
-  /** The instance this store belongs to. One instance, one store: never share. */
-  instanceId: string;
-  clock?: Clock;
-  idGenerator?: IdGenerator;
-  observer?: Observer;
-};
-
 /**
- * Wraps a kernel StateStore and refuses every operation whose run belongs to a
- * different tenant. Tenant id is the instance id, so "one software instance,
- * one store" becomes an enforced property instead of a convention.
- *
- * M0 uses the kernel's in-memory store behind this boundary; the durable
- * file-backed store lands in M1 behind the same interface.
+ * Wraps any StateStore and refuses operations whose run belongs to another
+ * tenant. Tenant id is the instance id, so "one software instance, one store"
+ * is enforced rather than assumed.
  */
-export function createInstanceStateStore(options: InstanceStateStoreOptions): StateStore {
-  const { instanceId } = options;
-  const inner = new InMemoryStateStore({
-    clock: options.clock,
-    idGenerator: options.idGenerator,
-    observer: options.observer
-  });
-
+export function createScopedStateStore(inner: StateStore, instanceId: string): StateStore {
   function assertTenant(state: AgentState): AgentState {
     if (state.tenantId !== instanceId) {
       throw new InstanceScopeError(instanceId, state.tenantId);
@@ -96,4 +82,22 @@ export function createInstanceStateStore(options: InstanceStateStoreOptions): St
       return (await inner.listLog(runId)).map((entry) => entry.id);
     }
   };
+}
+
+export type InstanceStateStoreOptions = {
+  /** The instance this store belongs to. One instance, one store: never share. */
+  instanceId: string;
+  clock?: Clock;
+  idGenerator?: IdGenerator;
+  observer?: Observer;
+};
+
+/** In-memory variant, kept for tests and for the M0 smoke path. */
+export function createInstanceStateStore(options: InstanceStateStoreOptions): StateStore {
+  const inner = new InMemoryStateStore({
+    clock: options.clock,
+    idGenerator: options.idGenerator,
+    observer: options.observer
+  });
+  return createScopedStateStore(inner, options.instanceId);
 }

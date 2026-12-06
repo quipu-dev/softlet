@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Self-growing software: one engine, one folder per instance",
   "scripts": {
-    "build": "pnpm --filter @softlet/kernel build && pnpm --filter @softlet/planner build && pnpm --filter @softlet/store build",
+    "build": "pnpm --filter @softlet/kernel build && pnpm --filter @softlet/schema build && pnpm --filter @softlet/planner build && pnpm --filter @softlet/store build",
     "typecheck": "pnpm -r typecheck",
     "test": "vitest run",
     "test:watch": "vitest",

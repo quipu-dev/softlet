@@ -18,7 +18,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json"
   },
   "dependencies": {
-    "@softlet/kernel": "workspace:*"
+    "@softlet/kernel": "workspace:*",
+    "@softlet/schema": "workspace:*"
   },
   "license": "Apache-2.0"
 }
