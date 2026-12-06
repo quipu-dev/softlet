@@ -1,0 +1,115 @@
+{
+  "type": "page",
+  "title": "俯卧撑打卡",
+  "body": [
+    {
+      "type": "form",
+      "title": "记一组",
+      "mode": "horizontal",
+      "api": "post:/api/instances/{id}/data/pushups",
+      "body": [
+        {
+          "type": "input-number",
+          "name": "reps",
+          "label": "组数",
+          "min": 1,
+          "precision": 0,
+          "required": true
+        },
+        {
+          "type": "input-datetime",
+          "name": "at",
+          "label": "时间",
+          "format": "YYYY-MM-DD HH:mm",
+          "required": true
+        },
+        {
+          "type": "textarea",
+          "name": "note",
+          "label": "备注",
+          "placeholder": "今天的感受"
+        }
+      ],
+      "actions": [
+        {
+          "type": "button",
+          "label": "保存",
+          "actionType": "submit",
+          "level": "primary"
+        }
+      ]
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "cards",
+      "title": "总组数",
+      "body": [
+        {
+          "type": "card",
+          "body": [
+            {
+              "type": "crud",
+              "api": "get:/api/instances/{id}/data/pushups?page=1&perPage=20",
+              "perPage": 1,
+              "showHeader": false,
+              "columns": [
+                {
+                  "name": "reps",
+                  "label": "组数"
+                }
+              ],
+              "footerToolbar": [
+                "statistics",
+                "pagination"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "chart",
+      "title": "最近 7 天组数合计",
+      "api": "get:/api/instances/{id}/data/pushups?page=1&perPage=20",
+      "config": {
+        "xAxis": {
+          "type": "category",
+          "name": "日期"
+        },
+        "yAxis": {
+          "type": "value",
+          "name": "组数"
+        }
+      }
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "crud",
+      "title": "最近记录",
+      "api": "get:/api/instances/{id}/data/pushups?page=1&perPage=20",
+      "perPage": 20,
+      "columns": [
+        {
+          "name": "reps",
+          "label": "组数"
+        },
+        {
+          "name": "at",
+          "label": "时间",
+          "type": "datetime"
+        },
+        {
+          "name": "note",
+          "label": "备注"
+        }
+      ]
+    }
+  ]
+}

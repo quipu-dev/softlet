@@ -1,0 +1,282 @@
+{
+  "summary": [
+    {
+      "arm": "amis",
+      "n": 10,
+      "parsed": 10,
+      "schema": 10,
+      "usable": 10,
+      "meanBytes": 2025,
+      "meanUnits": 12,
+      "notes": {
+        "totalOutsideCrud": 8,
+        "noEnvelopeMapping": 10,
+        "noSevenDayWindow": 0
+      }
+    },
+    {
+      "arm": "slot",
+      "n": 10,
+      "parsed": 10,
+      "schema": 10,
+      "usable": 10,
+      "meanBytes": 1096,
+      "meanUnits": 4,
+      "notes": {
+        "totalOutsideCrud": 0,
+        "noEnvelopeMapping": 0,
+        "noSevenDayWindow": 0
+      }
+    }
+  ],
+  "rows": [
+    {
+      "arm": "amis",
+      "id": "01",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1743,
+      "units": 11,
+      "problems": [],
+      "notes": [
+        "uses ${total} outside a crud/list scope",
+        "chart does not map the API envelope to rows"
+      ]
+    },
+    {
+      "arm": "amis",
+      "id": "02",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1986,
+      "units": 9,
+      "problems": [],
+      "notes": [
+        "uses ${total} outside a crud/list scope",
+        "chart does not map the API envelope to rows"
+      ]
+    },
+    {
+      "arm": "amis",
+      "id": "03",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 2337,
+      "units": 14,
+      "problems": [],
+      "notes": [
+        "uses ${total} outside a crud/list scope",
+        "chart does not map the API envelope to rows"
+      ]
+    },
+    {
+      "arm": "amis",
+      "id": "04",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1864,
+      "units": 12,
+      "problems": [],
+      "notes": [
+        "uses ${total} outside a crud/list scope",
+        "chart does not map the API envelope to rows"
+      ]
+    },
+    {
+      "arm": "amis",
+      "id": "05",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1935,
+      "units": 11,
+      "problems": [],
+      "notes": [
+        "chart does not map the API envelope to rows"
+      ]
+    },
+    {
+      "arm": "amis",
+      "id": "06",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 2088,
+      "units": 14,
+      "problems": [],
+      "notes": [
+        "uses ${total} outside a crud/list scope",
+        "chart does not map the API envelope to rows"
+      ]
+    },
+    {
+      "arm": "amis",
+      "id": "07",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1917,
+      "units": 12,
+      "problems": [],
+      "notes": [
+        "uses ${total} outside a crud/list scope",
+        "chart does not map the API envelope to rows"
+      ]
+    },
+    {
+      "arm": "amis",
+      "id": "08",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 2336,
+      "units": 14,
+      "problems": [],
+      "notes": [
+        "chart does not map the API envelope to rows"
+      ]
+    },
+    {
+      "arm": "amis",
+      "id": "09",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1960,
+      "units": 11,
+      "problems": [],
+      "notes": [
+        "uses ${total} outside a crud/list scope",
+        "chart does not map the API envelope to rows"
+      ]
+    },
+    {
+      "arm": "amis",
+      "id": "10",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 2079,
+      "units": 10,
+      "problems": [],
+      "notes": [
+        "uses ${total} outside a crud/list scope",
+        "chart does not map the API envelope to rows"
+      ]
+    },
+    {
+      "arm": "slot",
+      "id": "01",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1284,
+      "units": 4,
+      "problems": [],
+      "notes": []
+    },
+    {
+      "arm": "slot",
+      "id": "02",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1049,
+      "units": 4,
+      "problems": [],
+      "notes": []
+    },
+    {
+      "arm": "slot",
+      "id": "03",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1049,
+      "units": 4,
+      "problems": [],
+      "notes": []
+    },
+    {
+      "arm": "slot",
+      "id": "04",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1051,
+      "units": 4,
+      "problems": [],
+      "notes": []
+    },
+    {
+      "arm": "slot",
+      "id": "05",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1048,
+      "units": 4,
+      "problems": [],
+      "notes": []
+    },
+    {
+      "arm": "slot",
+      "id": "06",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1046,
+      "units": 4,
+      "problems": [],
+      "notes": []
+    },
+    {
+      "arm": "slot",
+      "id": "07",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1052,
+      "units": 4,
+      "problems": [],
+      "notes": []
+    },
+    {
+      "arm": "slot",
+      "id": "08",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1048,
+      "units": 4,
+      "problems": [],
+      "notes": []
+    },
+    {
+      "arm": "slot",
+      "id": "09",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1048,
+      "units": 4,
+      "problems": [],
+      "notes": []
+    },
+    {
+      "arm": "slot",
+      "id": "10",
+      "parsed": true,
+      "schema": true,
+      "usable": true,
+      "bytes": 1286,
+      "units": 4,
+      "problems": [],
+      "notes": []
+    }
+  ]
+}

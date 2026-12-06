@@ -12,7 +12,8 @@
     "dev": "pnpm build && tsx apps/host/src/main.ts",
     "smoke": "tsx tools/smoke.ts",
     "verify": "pnpm build && pnpm typecheck && pnpm test && pnpm smoke",
-    "upstream:diff": "bash tools/upstream-diff.sh"
+    "upstream:diff": "bash tools/upstream-diff.sh",
+    "spike:d2": "tsx spikes/d2-schema/validate.ts && tsx spikes/d2-schema/repair-check.ts"
   },
   "devDependencies": {
     "@cfworker/json-schema": "^4.1.1",

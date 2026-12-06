@@ -1,0 +1,98 @@
+{
+  "type": "page",
+  "title": "每日俯卧撑记录",
+  "body": [
+    {
+      "type": "service",
+      "title": "统计",
+      "api": "get:/api/instances/{id}/data/pushups?page=1&perPage=20",
+      "body": [
+        {
+          "type": "tpl",
+          "tpl": "总组数：${total}"
+        }
+      ]
+    },
+    {
+      "type": "form",
+      "title": "记录一组俯卧撑",
+      "api": "post:/api/instances/{id}/data/pushups",
+      "resetAfterSubmit": true,
+      "body": [
+        {
+          "type": "input-number",
+          "name": "reps",
+          "label": "组数",
+          "min": 1,
+          "required": true
+        },
+        {
+          "type": "input-datetime",
+          "name": "at",
+          "label": "时间",
+          "format": "YYYY-MM-DD HH:mm:ss",
+          "required": true
+        },
+        {
+          "type": "textarea",
+          "name": "note",
+          "label": "备注"
+        },
+        {
+          "type": "button",
+          "label": "保存",
+          "actionType": "submit",
+          "level": "primary"
+        }
+      ]
+    },
+    {
+      "type": "service",
+      "api": "get:/api/instances/{id}/data/pushups?page=1&perPage=20",
+      "body": [
+        {
+          "type": "chart",
+          "title": "最近 7 天组数合计",
+          "source": "${items}",
+          "config": {
+            "xAxis": {
+              "type": "category",
+              "name": "日期"
+            },
+            "yAxis": {
+              "type": "value",
+              "name": "组数"
+            },
+            "series": [
+              {
+                "type": "bar",
+                "name": "reps"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "type": "crud",
+      "title": "最近记录",
+      "api": "get:/api/instances/{id}/data/pushups?page=1&perPage=20",
+      "perPage": 20,
+      "syncLocation": false,
+      "columns": [
+        {
+          "name": "reps",
+          "label": "组数"
+        },
+        {
+          "name": "at",
+          "label": "时间"
+        },
+        {
+          "name": "note",
+          "label": "备注"
+        }
+      ]
+    }
+  ]
+}

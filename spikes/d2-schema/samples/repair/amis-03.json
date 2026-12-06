@@ -1,0 +1,123 @@
+{
+  "type": "page",
+  "title": "俯卧撑记录",
+  "body": [
+    {
+      "type": "service",
+      "api": "get:/api/instances/{id}/data/pushups?page=1&perPage=20",
+      "body": [
+        {
+          "type": "cards",
+          "columns": 1,
+          "items": [
+            {
+              "type": "card",
+              "header": {
+                "title": "总组数"
+              },
+              "body": [
+                {
+                  "type": "tpl",
+                  "tpl": "累计组数：${items|count} 组（共 ${total} 条记录）",
+                  "className": "text-2xl font-bold"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "form",
+      "title": "记录一组",
+      "mode": "horizontal",
+      "api": "post:/api/instances/{id}/data/pushups",
+      "body": [
+        {
+          "type": "input-number",
+          "name": "reps",
+          "label": "组数",
+          "required": true,
+          "min": 1,
+          "step": 1,
+          "value": 1
+        },
+        {
+          "type": "input-datetime",
+          "name": "at",
+          "label": "时间",
+          "required": true,
+          "format": "YYYY-MM-DD HH:mm:ss"
+        },
+        {
+          "type": "textarea",
+          "name": "note",
+          "label": "备注",
+          "placeholder": "可选，例如：标准姿式 20 个"
+        },
+        {
+          "type": "button",
+          "label": "保存",
+          "actionType": "submit",
+          "level": "primary"
+        }
+      ]
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "chart",
+      "title": "最近 7 天组数合计",
+      "height": 300,
+      "api": "get:/api/instances/{id}/data/pushups?page=1&perPage=20",
+      "source": "${items}",
+      "config": {
+        "xAxis": {
+          "type": "category",
+          "name": "日期"
+        },
+        "yAxis": {
+          "type": "value",
+          "name": "组数"
+        },
+        "series": [
+          {
+            "type": "bar",
+            "name": "组数"
+          }
+        ]
+      }
+    },
+    {
+      "type": "divider"
+    },
+    {
+      "type": "crud",
+      "title": "最近记录",
+      "api": "get:/api/instances/{id}/data/pushups?page=1&perPage=20",
+      "perPage": 20,
+      "columns": [
+        {
+          "name": "reps",
+          "label": "组数",
+          "type": "text"
+        },
+        {
+          "name": "at",
+          "label": "时间",
+          "type": "datetime",
+          "format": "YYYY-MM-DD HH:mm:ss"
+        },
+        {
+          "name": "note",
+          "label": "备注",
+          "type": "text"
+        }
+      ]
+    }
+  ]
+}
