@@ -37,7 +37,6 @@ type EmittedAction = {
 
 export type AiPlannerOptions = {
   model: LanguageModel;
-  temperature?: number;
   maxRetries?: number;
   now?: () => string;
   nextId?: () => string;
@@ -105,7 +104,8 @@ export function createAiPlanner(options: AiPlannerOptions): Planner {
           })
         },
         toolChoice: { type: "tool", toolName: "emit_action" },
-        temperature: options.temperature ?? 0.2,
+        // No temperature: DeepSeek ignores it while thinking is enabled, and a
+        // silently ignored knob is worse than no knob.
         maxRetries: options.maxRetries ?? 2
       });
 
@@ -137,7 +137,6 @@ export type DeepSeekPlannerOptions = {
   apiKey: string;
   baseURL?: string;
   model: string;
-  temperature?: number;
 };
 
 /** Convenience factory so hosts do not import the provider package directly. */
@@ -147,8 +146,5 @@ export function createDeepSeekPlanner(options: DeepSeekPlannerOptions): Planner 
     ...(options.baseURL === undefined ? {} : { baseURL: options.baseURL })
   });
 
-  return createAiPlanner({
-    model: provider(options.model),
-    ...(options.temperature === undefined ? {} : { temperature: options.temperature })
-  });
+  return createAiPlanner({ model: provider(options.model) });
 }

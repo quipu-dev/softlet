@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "./api.js";
-import type { Block, FormBlock, Row, TableBlock } from "./types.js";
+import type { Block, ChartBlock, FormBlock, Row, StatBlock, TableBlock } from "./types.js";
 
 type BlockProps = {
   block: Block;
@@ -13,7 +13,8 @@ export function BlockView(props: BlockProps) {
   const { block } = props;
   if (block.type === "form") return <FormView {...props} block={block} />;
   if (block.type === "table") return <TableView {...props} block={block} />;
-  return <PlannedView block={block} />;
+  if (block.type === "chart") return <ChartView {...props} block={block} />;
+  return <StatView {...props} block={block} />;
 }
 
 function FormView({ block, instanceId, onChanged }: BlockProps & { block: FormBlock }) {
@@ -148,16 +149,138 @@ function TableView({ block, instanceId, refreshKey, onChanged }: BlockProps & { 
   );
 }
 
-function PlannedView({ block }: { block: Block }) {
+function useRows(instanceId: string, table: string, refreshKey: number) {
+  const [rows, setRows] = useState<Row[]>([]);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .rows(instanceId, table)
+      .then((result) => {
+        if (!cancelled) {
+          setRows(result.items);
+          setError(null);
+        }
+      })
+      .catch((cause: unknown) => {
+        if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [instanceId, table, refreshKey]);
+
+  return { rows, error };
+}
+
+function StatView({ block, instanceId, refreshKey }: BlockProps & { block: StatBlock }) {
+  const { rows, error } = useRows(instanceId, block.table, refreshKey);
+  const value = aggregate(withinDays(rows, block.rangeDays), block.aggregate, block.field);
+
   return (
-    <section className="card planned">
+    <section className="card stat">
       <h3>{block.title}</h3>
-      <p className="muted">
-        {block.type === "chart" ? "图表" : "统计卡"}将在 M3 实现。当前只保存了它的配置。
+      {error !== null ? <p className="error">{error}</p> : null}
+      <strong className="stat-value">{formatNumber(value)}</strong>
+      <p className="muted small">
+        最近 {block.rangeDays} 天 · {aggregateLabel(block.aggregate)}
+        {block.aggregate === "count" ? "" : ` ${block.field}`}
       </p>
-      <pre>{JSON.stringify(block, null, 2)}</pre>
     </section>
   );
+}
+
+function ChartView({ block, instanceId, refreshKey }: BlockProps & { block: ChartBlock }) {
+  const { rows, error } = useRows(instanceId, block.table, refreshKey);
+  const buckets = groupByDay(withinDays(rows, block.rangeDays), block.xField, block.yField);
+  const max = Math.max(1, ...buckets.map((bucket) => bucket.value));
+
+  return (
+    <section className="card">
+      <header className="card-head">
+        <h3>{block.title}</h3>
+        <span className="muted small">
+          {block.aggregate === "sum" ? "合计" : aggregateLabel(block.aggregate)} {block.yField} · 最近{" "}
+          {block.rangeDays} 天
+        </span>
+      </header>
+      {error !== null ? <p className="error">{error}</p> : null}
+      <div className="bars">
+        {buckets.map((bucket) => (
+          <div className="bar" key={bucket.label} title={`${bucket.label}: ${formatNumber(bucket.value)}`}>
+            <div
+              className="bar-fill"
+              style={{ height: `${Math.round((bucket.value / max) * 100)}%` }}
+            />
+            <span className="bar-label">{bucket.label.slice(5)}</span>
+          </div>
+        ))}
+      </div>
+      {buckets.every((bucket) => bucket.value === 0) ? <p className="muted small">这段时间还没有数据。</p> : null}
+    </section>
+  );
+}
+
+function withinDays(rows: Row[], days: number): Row[] {
+  const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
+  return rows.filter((row) => {
+    const date = rowDate(row);
+    return date !== null && date.getTime() >= cutoff;
+  });
+}
+
+function rowDate(row: Row): Date | null {
+  for (const key of ["at", "created_at"]) {
+    const value = row[key];
+    if (typeof value === "string") {
+      const date = new Date(value);
+      if (!Number.isNaN(date.getTime())) return date;
+    }
+  }
+  return null;
+}
+
+function aggregate(rows: Row[], mode: StatBlock["aggregate"], field: string): number {
+  const numbers = rows
+    .map((row) => Number(row[field]))
+    .filter((value) => Number.isFinite(value));
+
+  if (mode === "count") return rows.length;
+  if (numbers.length === 0) return 0;
+  const sum = numbers.reduce((total, value) => total + value, 0);
+  return mode === "avg" ? sum / numbers.length : sum;
+}
+
+function groupByDay(
+  rows: Row[],
+  xField: string,
+  yField: string
+): { label: string; value: number }[] {
+  const buckets = new Map<string, number>();
+
+  for (const row of rows) {
+    const raw = row[xField];
+    const date = typeof raw === "string" ? new Date(raw) : rowDate(row);
+    if (date === null || Number.isNaN(date.getTime())) continue;
+
+    const label = date.toISOString().slice(0, 10);
+    const value = Number(row[yField]);
+    buckets.set(label, (buckets.get(label) ?? 0) + (Number.isFinite(value) ? value : 0));
+  }
+
+  const sorted = [...buckets.entries()].sort(([left], [right]) => left.localeCompare(right));
+  return sorted.slice(-14).map(([label, value]) => ({ label, value }));
+}
+
+function formatNumber(value: number): string {
+  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+function aggregateLabel(mode: StatBlock["aggregate"]): string {
+  if (mode === "count") return "条数";
+  if (mode === "avg") return "平均";
+  return "合计";
 }
 
 function format(value: unknown): string {
