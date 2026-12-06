@@ -1,20 +1,20 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "./api.js";
-import type { Block, ChartBlock, FormBlock, Row, StatBlock, TableBlock } from "./types.js";
+import type { Block, ChartBlock, FormBlock, Row, StatBlock, TableBlock, TableInfo } from "./types.js";
 
 type BlockProps = {
   block: Block;
   instanceId: string;
+  tables: TableInfo[];
   refreshKey: number;
   onChanged: (note: string) => void;
 };
 
 export function BlockView(props: BlockProps) {
-  const { block } = props;
-  if (block.type === "form") return <FormView {...props} block={block} />;
-  if (block.type === "table") return <TableView {...props} block={block} />;
-  if (block.type === "chart") return <ChartView {...props} block={block} />;
-  return <StatView {...props} block={block} />;
+  if (props.block.type === "form") return <FormView {...props} block={props.block} />;
+  if (props.block.type === "table") return <TableView {...props} block={props.block} />;
+  if (props.block.type === "chart") return <ChartView {...props} block={props.block} />;
+  return <StatView {...props} block={props.block} />;
 }
 
 function FormView({ block, instanceId, onChanged }: BlockProps & { block: FormBlock }) {
@@ -54,7 +54,7 @@ function FormView({ block, instanceId, onChanged }: BlockProps & { block: FormBl
   }
 
   return (
-    <section className="card">
+    <section className="block">
       <h3>{block.title}</h3>
       <form onSubmit={submit} className="form">
         {block.fields.map((field) => (
@@ -67,23 +67,19 @@ function FormView({ block, instanceId, onChanged }: BlockProps & { block: FormBl
               <input
                 type="checkbox"
                 checked={values[field.name] === true}
-                onChange={(event) =>
-                  setValues((current) => ({ ...current, [field.name]: event.target.checked }))
-                }
+                onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.checked }))}
               />
             ) : (
               <input
                 type={field.kind === "number" ? "number" : field.kind === "datetime" ? "datetime-local" : "text"}
                 value={String(values[field.name] ?? "")}
-                onChange={(event) =>
-                  setValues((current) => ({ ...current, [field.name]: event.target.value }))
-                }
+                onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))}
               />
             )}
           </label>
         ))}
-        {error !== null ? <p className="error">{error}</p> : null}
-        <button type="submit" disabled={busy}>
+        {error !== null ? <p className="error-text">{error}</p> : null}
+        <button type="submit" className="primary" disabled={busy}>
           {busy ? "保存中…" : block.submitLabel}
         </button>
       </form>
@@ -91,60 +87,210 @@ function FormView({ block, instanceId, onChanged }: BlockProps & { block: FormBl
   );
 }
 
-function TableView({ block, instanceId, refreshKey, onChanged }: BlockProps & { block: TableBlock }) {
+function TableView({ block, instanceId, tables, refreshKey, onChanged }: BlockProps & { block: TableBlock }) {
+  const kinds = new Map(
+    (tables.find((entry) => entry.table === block.table)?.columns ?? []).map((column) => [column.name, column.kind])
+  );
+  const kindOf = (name: string): string => kinds.get(name) ?? "text";
   const [rows, setRows] = useState<Row[]>([]);
   const [total, setTotal] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [editing, setEditing] = useState<{ rowId: number; values: Record<string, string> } | null>(null);
+
+  const load = useCallback(
+    async (offset: number) => {
+      setLoading(true);
+      try {
+        const page = await api.rows(instanceId, block.table, { limit: block.pageSize, offset });
+        setRows((current) => (offset === 0 ? page.items : [...current, ...page.items]));
+        setTotal(page.total);
+        setError(null);
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        setLoading(false);
+      }
+    },
+    [instanceId, block.table, block.pageSize]
+  );
 
   useEffect(() => {
-    let cancelled = false;
-    api
-      .rows(instanceId, block.table)
-      .then((result) => {
-        if (cancelled) return;
-        setRows(result.items);
-        setTotal(result.total);
-        setError(null);
-      })
-      .catch((cause: unknown) => {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [instanceId, block.table, refreshKey]);
+    void load(0);
+  }, [load, refreshKey]);
+
+  async function save() {
+    if (editing === null) return;
+    const values: Record<string, unknown> = {};
+    for (const column of block.columns) {
+      const raw = editing.values[column.name];
+      if (raw === undefined) continue;
+      const kind = kindOf(column.name);
+      if (kind === "datetime") values[column.name] = new Date(raw).toISOString();
+      else if (kind === "number") values[column.name] = Number(raw);
+      else values[column.name] = raw;
+    }
+
+    try {
+      await api.updateRow(instanceId, block.table, editing.rowId, values);
+      setEditing(null);
+      await load(0);
+      onChanged("已修改一条记录");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  async function remove(rowId: number) {
+    if (!window.confirm(`删除第 ${rowId} 行？数据会保留，可以恢复。`)) return;
+    try {
+      await api.deleteRow(instanceId, block.table, rowId);
+      await load(0);
+      onChanged("已删除一条记录（可恢复）");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
 
   return (
-    <section className="card">
-      <header className="card-head">
+    <section className="block">
+      <div className="block-head">
         <h3>{block.title}</h3>
-        <span className="muted">共 {total} 条</span>
-      </header>
-      {error !== null ? <p className="error">{error}</p> : null}
+        <span className="muted small">共 {total} 条</span>
+      </div>
+      {error !== null ? <p className="error-text">{error}</p> : null}
+
       {rows.length === 0 ? (
-        <p className="muted">还没有记录。{onChanged === undefined ? "" : ""}</p>
+        <p className="empty-note">还没有记录。</p>
       ) : (
-        <div className="scroll">
-          <table>
-            <thead>
-              <tr>
-                {block.columns.map((column) => (
-                  <th key={column.name}>{column.label}</th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row) => (
+        <table className="data">
+          <thead>
+            <tr>
+              {block.columns.map((column) => (
+                <th key={column.name}>{column.label}</th>
+              ))}
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => {
+              const isEditing = editing?.rowId === row.id;
+              return (
                 <tr key={row.id}>
                   {block.columns.map((column) => (
-                    <td key={column.name}>{format(row[column.name])}</td>
+                    <td key={column.name}>
+                      {isEditing ? (
+                        <input
+                          value={editing.values[column.name] ?? ""}
+                          onChange={(event) =>
+                            setEditing({
+                              rowId: row.id,
+                              values: { ...editing.values, [column.name]: event.target.value }
+                            })
+                          }
+                        />
+                      ) : (
+                        format(row[column.name])
+                      )}
+                    </td>
                   ))}
+                  <td>
+                    <div className="row-actions">
+                      {isEditing ? (
+                        <>
+                          <button className="primary" onClick={() => void save()}>
+                            保存
+                          </button>
+                          <button className="ghost" onClick={() => setEditing(null)}>
+                            取消
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            className="ghost"
+                            onClick={() =>
+                              setEditing({
+                                rowId: row.id,
+                                values: Object.fromEntries(
+                                  block.columns.map((column) => [
+                                    column.name,
+                                    toInputValue(kindOf(column.name), row[column.name])
+                                  ])
+                                )
+                              })
+                            }
+                          >
+                            改
+                          </button>
+                          <button className="ghost" onClick={() => void remove(row.id)}>
+                            删
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </td>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              );
+            })}
+          </tbody>
+        </table>
       )}
+
+      <div className="table-foot">
+        <span>
+          显示 {rows.length} / {total}
+        </span>
+        {rows.length < total ? (
+          <button className="ghost" disabled={loading} onClick={() => void load(rows.length)}>
+            {loading ? "加载中…" : "加载更多"}
+          </button>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+function StatView({ block, instanceId, refreshKey }: BlockProps & { block: StatBlock }) {
+  const { rows, error } = useRows(instanceId, block.table, refreshKey);
+  const value = aggregate(withinDays(rows, block.rangeDays), block.aggregate, block.field);
+
+  return (
+    <section className="block">
+      <h3>{block.title}</h3>
+      {error !== null ? <p className="error-text">{error}</p> : null}
+      <strong className="stat-value">{formatNumber(value)}</strong>
+      <p className="muted small">
+        最近 {block.rangeDays} 天 · {aggregateLabel(block.aggregate)}
+        {block.aggregate === "count" ? "" : ` ${block.field}`}
+      </p>
+    </section>
+  );
+}
+
+function ChartView({ block, instanceId, refreshKey }: BlockProps & { block: ChartBlock }) {
+  const { rows, error } = useRows(instanceId, block.table, refreshKey);
+  const buckets = groupByDay(withinDays(rows, block.rangeDays), block.xField, block.yField);
+  const max = Math.max(1, ...buckets.map((bucket) => bucket.value));
+
+  return (
+    <section className="block">
+      <div className="block-head">
+        <h3>{block.title}</h3>
+        <span className="muted small">
+          {block.aggregate === "sum" ? "合计" : aggregateLabel(block.aggregate)} {block.yField} · 最近 {block.rangeDays} 天
+        </span>
+      </div>
+      {error !== null ? <p className="error-text">{error}</p> : null}
+      <div className="bars">
+        {buckets.map((bucket) => (
+          <div className="bar" key={bucket.label} title={`${bucket.label}: ${formatNumber(bucket.value)}`}>
+            <div className="bar-fill" style={{ height: `${Math.round((bucket.value / max) * 100)}%` }} />
+            <span className="bar-label">{bucket.label.slice(5)}</span>
+          </div>
+        ))}
+      </div>
+      {buckets.every((bucket) => bucket.value === 0) ? <p className="muted small">这段时间还没有数据。</p> : null}
     </section>
   );
 }
@@ -156,7 +302,7 @@ function useRows(instanceId: string, table: string, refreshKey: number) {
   useEffect(() => {
     let cancelled = false;
     api
-      .rows(instanceId, table)
+      .rows(instanceId, table, { limit: 200 })
       .then((result) => {
         if (!cancelled) {
           setRows(result.items);
@@ -174,52 +320,13 @@ function useRows(instanceId: string, table: string, refreshKey: number) {
   return { rows, error };
 }
 
-function StatView({ block, instanceId, refreshKey }: BlockProps & { block: StatBlock }) {
-  const { rows, error } = useRows(instanceId, block.table, refreshKey);
-  const value = aggregate(withinDays(rows, block.rangeDays), block.aggregate, block.field);
-
-  return (
-    <section className="card stat">
-      <h3>{block.title}</h3>
-      {error !== null ? <p className="error">{error}</p> : null}
-      <strong className="stat-value">{formatNumber(value)}</strong>
-      <p className="muted small">
-        最近 {block.rangeDays} 天 · {aggregateLabel(block.aggregate)}
-        {block.aggregate === "count" ? "" : ` ${block.field}`}
-      </p>
-    </section>
-  );
-}
-
-function ChartView({ block, instanceId, refreshKey }: BlockProps & { block: ChartBlock }) {
-  const { rows, error } = useRows(instanceId, block.table, refreshKey);
-  const buckets = groupByDay(withinDays(rows, block.rangeDays), block.xField, block.yField);
-  const max = Math.max(1, ...buckets.map((bucket) => bucket.value));
-
-  return (
-    <section className="card">
-      <header className="card-head">
-        <h3>{block.title}</h3>
-        <span className="muted small">
-          {block.aggregate === "sum" ? "合计" : aggregateLabel(block.aggregate)} {block.yField} · 最近{" "}
-          {block.rangeDays} 天
-        </span>
-      </header>
-      {error !== null ? <p className="error">{error}</p> : null}
-      <div className="bars">
-        {buckets.map((bucket) => (
-          <div className="bar" key={bucket.label} title={`${bucket.label}: ${formatNumber(bucket.value)}`}>
-            <div
-              className="bar-fill"
-              style={{ height: `${Math.round((bucket.value / max) * 100)}%` }}
-            />
-            <span className="bar-label">{bucket.label.slice(5)}</span>
-          </div>
-        ))}
-      </div>
-      {buckets.every((bucket) => bucket.value === 0) ? <p className="muted small">这段时间还没有数据。</p> : null}
-    </section>
-  );
+function toInputValue(kind: string, value: unknown): string {
+  if (value === null || value === undefined) return "";
+  if (kind === "datetime" && typeof value === "string") {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? value : date.toISOString().slice(0, 16);
+  }
+  return String(value);
 }
 
 function withinDays(rows: Row[], days: number): Row[] {
@@ -242,21 +349,14 @@ function rowDate(row: Row): Date | null {
 }
 
 function aggregate(rows: Row[], mode: StatBlock["aggregate"], field: string): number {
-  const numbers = rows
-    .map((row) => Number(row[field]))
-    .filter((value) => Number.isFinite(value));
-
+  const numbers = rows.map((row) => Number(row[field])).filter((value) => Number.isFinite(value));
   if (mode === "count") return rows.length;
   if (numbers.length === 0) return 0;
   const sum = numbers.reduce((total, value) => total + value, 0);
   return mode === "avg" ? sum / numbers.length : sum;
 }
 
-function groupByDay(
-  rows: Row[],
-  xField: string,
-  yField: string
-): { label: string; value: number }[] {
+function groupByDay(rows: Row[], xField: string, yField: string): { label: string; value: number }[] {
   const buckets = new Map<string, number>();
 
   for (const row of rows) {
@@ -269,8 +369,10 @@ function groupByDay(
     buckets.set(label, (buckets.get(label) ?? 0) + (Number.isFinite(value) ? value : 0));
   }
 
-  const sorted = [...buckets.entries()].sort(([left], [right]) => left.localeCompare(right));
-  return sorted.slice(-14).map(([label, value]) => ({ label, value }));
+  return [...buckets.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .slice(-14)
+    .map(([label, value]) => ({ label, value }));
 }
 
 function formatNumber(value: number): string {

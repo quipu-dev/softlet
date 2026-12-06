@@ -41,9 +41,47 @@ export type Block = FormBlock | TableBlock | ChartBlock | StatBlock;
 
 export type Page = { version: number; title: string; blocks: Block[] };
 
-export type InstanceMeta = { id: string; name: string; createdAt: string; schemaVersion: number };
+export type InstanceMeta = {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  schemaVersion: number;
+  formatVersion: number;
+  lastActivityAt?: string;
+};
+
+export type InstanceSummary = InstanceMeta & {
+  title: string;
+  blocks: number;
+  tables: number;
+  rows: number;
+  records: number;
+};
 
 export type Row = Record<string, unknown> & { id: number };
+
+export type SessionRecord = {
+  type: string;
+  seq: number;
+  time: number;
+  data: Record<string, unknown>;
+  eventId?: string;
+};
+
+export type HistoryEntry = {
+  at: string;
+  reason: string;
+  title: string;
+  blocks: number;
+  tables: Record<string, string[]>;
+};
+
+export type TableInfo = {
+  table: string;
+  columns: { name: string; kind: string }[];
+  rows: number;
+};
 
 export type RunSummary = {
   runId: string;
@@ -58,13 +96,27 @@ export type RunSummary = {
   steps: number;
   output?: string;
   error?: string;
-  approval?: { id: string; toolName?: string; arguments?: unknown; reason?: string };
+  approval?: {
+    id: string;
+    toolName?: string;
+    risk?: "read" | "write" | "destructive";
+    arguments?: unknown;
+    reason?: string;
+  };
   events: { type: string; payload?: unknown }[];
 };
 
 export type InstanceDetail = {
   instance: InstanceMeta;
   page: Page;
-  tables: { table: string; columns: { name: string; kind: string }[] }[];
-  history: { at: string; reason: string }[];
+  tables: TableInfo[];
+  history: HistoryEntry[];
+  session: { id: string; createdAt: number; records: SessionRecord[] };
+};
+
+export type AppSettings = {
+  home: string;
+  planner: { kind: "ai" | "script"; model?: string; source?: string };
+  versions: Record<string, string | number>;
+  instances: string[];
 };

@@ -152,7 +152,7 @@ describe("host server", () => {
     seedPage(id, "第一版");
     seedPage(id, "第二版");
 
-    const history = await call<{ history: { at: string; reason: string }[] }>(
+    const history = await call<{ history: { at: string; reason: string; title: string }[] }>(
       `/api/instances/${id}/history`
     );
     expect(history.body.history.length).toBeGreaterThanOrEqual(2);
