@@ -1,6 +1,14 @@
 import { ToolRegistry, type JsonObject } from "@softlet/kernel";
 import { applyPatch, applyPatchSchema, tablesIn, type FieldKind } from "@softlet/schema";
-import { ensureTable, type Instance } from "@softlet/store";
+import {
+  archiveRow,
+  countRows,
+  ensureTable,
+  listRows,
+  tableExists,
+  updateRow,
+  type Instance
+} from "@softlet/store";
 
 const IDENTIFIER = "^[a-z][a-z0-9_]{0,31}$";
 
@@ -80,5 +88,101 @@ export function createInstanceTools(instance: Instance): ToolRegistry {
     }
   });
 
+  registry.register({
+    name: "query_rows",
+    description: "读取某张表的数据（默认只读未删除的行）。改数据前先查一下，不要凭空猜 id。",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["table"],
+      properties: {
+        table: { type: "string", pattern: IDENTIFIER },
+        limit: { type: "integer", minimum: 1, maximum: 100 },
+        offset: { type: "integer", minimum: 0 },
+        includeArchived: { type: "boolean" }
+      }
+    },
+    sideEffectLevel: "read",
+    requiredScopes: ["data.read"],
+    execute: async (args) => {
+      const table = String(args.table);
+      if (!tablesIn(instance.page()).includes(table)) {
+        throw new Error(`unknown_table: 页面里没有表 ${table}`);
+      }
+
+      const db = instance.db();
+      if (!tableExists(db, table)) return { table, items: [], total: 0 } as unknown as JsonObject;
+
+      const limit = typeof args.limit === "number" ? args.limit : 20;
+      const offset = typeof args.offset === "number" ? args.offset : 0;
+      const includeArchived = args.includeArchived === true;
+      return {
+        table,
+        items: listRows(db, table, { limit, offset, includeArchived }),
+        total: countRows(db, table, { includeArchived })
+      } as unknown as JsonObject;
+    }
+  });
+
+  registry.register({
+    name: "update_row",
+    description: "修改某一行的一个或多个字段。只改用户明确说要改的字段。",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["table", "rowId", "values"],
+      properties: {
+        table: { type: "string", pattern: IDENTIFIER },
+        rowId: { type: "integer", minimum: 1 },
+        values: { type: "object", additionalProperties: true }
+      }
+    },
+    sideEffectLevel: "write",
+    requiredScopes: ["data.write"],
+    execute: async (args) => {
+      const table = String(args.table);
+      if (!tablesIn(instance.page()).includes(table)) {
+        throw new Error(`unknown_table: 页面里没有表 ${table}`);
+      }
+
+      const row = updateRow(instance.db(), table, Number(args.rowId), asValues(args.values));
+      if (row === undefined) throw new Error(`row_not_found: ${table}#${String(args.rowId)}`);
+      return { ok: true, row } as unknown as JsonObject;
+    }
+  });
+
+  registry.register({
+    name: "delete_row",
+    description: "删除某一行（软删除，可恢复）。这是破坏性操作，必须向用户说明将删除哪一行。",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["table", "rowId"],
+      properties: {
+        table: { type: "string", pattern: IDENTIFIER },
+        rowId: { type: "integer", minimum: 1 }
+      }
+    },
+    sideEffectLevel: "destructive",
+    requiredScopes: ["data.write"],
+    execute: async (args) => {
+      const table = String(args.table);
+      if (!tablesIn(instance.page()).includes(table)) {
+        throw new Error(`unknown_table: 页面里没有表 ${table}`);
+      }
+
+      const id = Number(args.rowId);
+      const archived = archiveRow(instance.db(), table, id);
+      if (!archived) throw new Error(`row_not_found: ${table}#${id}`);
+      return { ok: true, table, rowId: id, archived: true } as unknown as JsonObject;
+    }
+  });
+
   return registry;
+}
+
+function asValues(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
 }

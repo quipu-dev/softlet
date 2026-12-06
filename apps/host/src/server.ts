@@ -5,21 +5,36 @@ import { fileURLToPath } from "node:url";
 import type { Planner } from "@softlet/kernel";
 import { fieldsForTable, tablesIn, type FieldKind } from "@softlet/schema";
 import {
+  InstanceError,
+  StorageError,
+  archiveRow,
   countRows,
   createInstance,
   ensureTable,
+  exportInstance,
+  importInstance,
   insertRow,
   listInstances,
   listRows,
   openInstance,
   resolveHome,
   tableExists,
-  type Instance
+  updateRow,
+  type Instance,
+  type InstanceMeta
 } from "@softlet/store";
-import { InstanceRunner } from "./runner.js";
+import { listSessions } from "@softlet/session";
+import { InstanceRunner, RunConflictError } from "./runner.js";
+import {
+  APP_VERSION,
+  INSTANCE_VERSION,
+  KERNEL_VERSION,
+  SCHEMA_VERSION,
+  SESSION_VERSION
+} from "./version.js";
 
 export const DEFAULT_PORT = 4319;
-const MAX_BODY_BYTES = 1_000_000;
+const MAX_BODY_BYTES = 2_000_000;
 
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -32,13 +47,12 @@ const CONTENT_TYPES: Record<string, string> = {
   ".woff2": "font/woff2"
 };
 
-export type PlannerInfo = { kind: "ai" | "script"; model?: string };
+export type PlannerInfo = { kind: "ai" | "script"; model?: string; source?: string };
 
 export type ServerOptions = {
   home?: string;
   planner: Planner;
   plannerInfo: PlannerInfo;
-  /** Built UI directory. Defaults to apps/web/dist next to this package. */
   webRoot?: string;
 };
 
@@ -50,6 +64,14 @@ class HttpError extends Error {
     super(message);
   }
 }
+
+export type InstanceSummary = InstanceMeta & {
+  title: string;
+  blocks: number;
+  tables: number;
+  rows: number;
+  records: number;
+};
 
 async function readJson(req: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
@@ -95,14 +117,24 @@ export function createHostServer(options: ServerOptions): Server {
   function runnerFor(id: string): InstanceRunner {
     const cached = runners.get(id);
     if (cached !== undefined) return cached;
-
     const runner = new InstanceRunner(openInstance(home, id), options.planner);
     runners.set(id, runner);
     return runner;
   }
 
-  function instanceFor(id: string): Instance {
-    return runnerFor(id).instance;
+  function summaryFor(meta: InstanceMeta): InstanceSummary {
+    const instance = openInstance(home, meta.id);
+    const page = instance.page();
+    const tables = instance.tables();
+    const records = listSessions(instance.dir).reduce((total, session) => total + session.records, 0);
+    return {
+      ...meta,
+      title: page.title,
+      blocks: page.blocks.length,
+      tables: tables.length,
+      rows: tables.reduce((total, table) => total + table.rows, 0),
+      records
+    };
   }
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -110,7 +142,18 @@ export function createHostServer(options: ServerOptions): Server {
     const segments = url.pathname.split("/").filter((segment) => segment !== "");
 
     if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/api/health")) {
-      send(res, 200, { ok: true, ...options.plannerInfo, home });
+      send(res, 200, {
+        ok: true,
+        ...options.plannerInfo,
+        home,
+        versions: {
+          app: APP_VERSION,
+          kernel: KERNEL_VERSION,
+          schema: SCHEMA_VERSION,
+          session: SESSION_VERSION,
+          instance: INSTANCE_VERSION
+        }
+      });
       return;
     }
 
@@ -119,11 +162,28 @@ export function createHostServer(options: ServerOptions): Server {
       return;
     }
 
+    if (segments.length === 2 && segments[1] === "settings" && req.method === "GET") {
+      send(res, 200, {
+        home,
+        planner: options.plannerInfo,
+        versions: {
+          app: APP_VERSION,
+          kernel: KERNEL_VERSION,
+          schema: SCHEMA_VERSION,
+          session: SESSION_VERSION,
+          instance: INSTANCE_VERSION
+        },
+        instances: listInstances(home).map((instance) => instance.id)
+      });
+      return;
+    }
+
     if (segments[1] !== "instances") throw new HttpError(404, "not_found");
 
+    // /api/instances
     if (segments.length === 2) {
       if (req.method === "GET") {
-        send(res, 200, { instances: listInstances(home) });
+        send(res, 200, { instances: listInstances(home).map(summaryFor) });
         return;
       }
       if (req.method === "POST") {
@@ -137,54 +197,117 @@ export function createHostServer(options: ServerOptions): Server {
       throw new HttpError(405, "method_not_allowed");
     }
 
+    // /api/instances/import
+    if (segments.length === 3 && segments[2] === "import" && req.method === "POST") {
+      const body = (await readJson(req)) as { bundle?: unknown; name?: unknown } | undefined;
+      if (body?.bundle === undefined) throw new HttpError(400, "bundle_required");
+      const name = typeof body.name === "string" && body.name.trim() !== "" ? body.name.trim() : undefined;
+      send(res, 201, { instance: importInstance(home, body.bundle, name === undefined ? {} : { name }) });
+      return;
+    }
+
     const instanceId = segments[2] ?? "";
+    const runner = runnerFor(instanceId);
+    const instance = runner.instance;
 
-    if (segments.length === 3 && req.method === "GET") {
-      const runner = runnerFor(instanceId);
-      send(res, 200, {
-        instance: runner.instance.meta,
-        page: runner.page(),
-        tables: runner.tables(),
-        history: runner.instance.history()
-      });
-      return;
-    }
-
-    if (segments.length === 4 && segments[3] === "messages" && req.method === "POST") {
-      const body = (await readJson(req)) as { text?: unknown } | undefined;
-      if (typeof body?.text !== "string" || body.text.trim() === "") {
-        throw new HttpError(400, "text_required");
+    if (segments.length === 3) {
+      if (req.method === "GET") {
+        send(res, 200, {
+          instance,
+          page: runner.page(),
+          tables: runner.tables(),
+          history: instance.history(),
+          session: { id: runner.session().id, createdAt: runner.session().header.createdAt, records: runner.session().records() }
+        });
+        return;
       }
-      send(res, 200, await runnerFor(instanceId).run(body.text.trim()));
-      return;
-    }
-
-    if (segments.length === 4 && segments[3] === "approvals" && req.method === "POST") {
-      const body = (await readJson(req)) as { runId?: unknown; decision?: unknown } | undefined;
-      if (typeof body?.runId !== "string") throw new HttpError(400, "runId_required");
-      if (body.decision !== "approved" && body.decision !== "rejected") {
-        throw new HttpError(400, "decision_must_be_approved_or_rejected");
+      if (req.method === "PATCH") {
+        const body = (await readJson(req)) as { name?: unknown } | undefined;
+        if (typeof body?.name !== "string" || body.name.trim() === "") {
+          throw new HttpError(400, "name_required");
+        }
+        send(res, 200, { instance: instance.rename(body.name.trim()) });
+        return;
       }
-      send(res, 200, await runnerFor(instanceId).resolveApproval(body.runId, body.decision));
+      if (req.method === "DELETE") {
+        send(res, 200, { trashed: instance.toTrash() });
+        return;
+      }
+      throw new HttpError(405, "method_not_allowed");
+    }
+
+    if (segments.length === 4) {
+      const action = segments[3];
+
+      if (action === "messages" && req.method === "POST") {
+        const body = (await readJson(req)) as { text?: unknown } | undefined;
+        if (typeof body?.text !== "string" || body.text.trim() === "") {
+          throw new HttpError(400, "text_required");
+        }
+        send(res, 200, await runner.run(body.text.trim()));
+        return;
+      }
+
+      if (action === "approvals" && req.method === "POST") {
+        const body = (await readJson(req)) as { runId?: unknown; decision?: unknown } | undefined;
+        if (typeof body?.runId !== "string") throw new HttpError(400, "runId_required");
+        if (body.decision !== "approved" && body.decision !== "rejected") {
+          throw new HttpError(400, "decision_must_be_approved_or_rejected");
+        }
+        send(res, 200, await runner.resolveApproval(body.runId, body.decision));
+        return;
+      }
+
+      if (action === "session" && req.method === "GET") {
+        send(res, 200, {
+          session: {
+            id: runner.session().id,
+            createdAt: runner.session().header.createdAt,
+            records: runner.session().records()
+          }
+        });
+        return;
+      }
+
+      if (action === "history" && req.method === "GET") {
+        send(res, 200, { history: instance.history() });
+        return;
+      }
+
+      if (action === "export" && req.method === "GET") {
+        const payload = JSON.stringify(exportInstance(instance), null, 2);
+        res.writeHead(200, {
+          "content-type": "application/json; charset=utf-8",
+          "content-disposition": `attachment; filename="${instance.id}.softlet.json"`,
+          "content-length": Buffer.byteLength(payload)
+        });
+        res.end(payload);
+        return;
+      }
+    }
+
+    if (segments.length === 5 && segments[3] === "history" && segments[4] === "restore" && req.method === "POST") {
+      const body = (await readJson(req)) as { at?: unknown } | undefined;
+      if (typeof body?.at !== "string") throw new HttpError(400, "at_required");
+      send(res, 200, { page: runner.restore(body.at), history: instance.history() });
       return;
     }
 
-    // /api/instances/:id/data/:table
     if (segments.length === 5 && segments[3] === "data" && segments[4] !== undefined) {
       const table = segments[4];
-      const instance = instanceFor(instanceId);
-      const page = instance.page();
+      const page = runner.page();
       if (!tablesIn(page).includes(table)) throw new HttpError(404, "table_not_in_page");
 
       const db = instance.db();
       if (req.method === "GET") {
         const limit = Number(url.searchParams.get("limit") ?? 20);
         const offset = Number(url.searchParams.get("offset") ?? 0);
+        const includeArchived = url.searchParams.get("includeArchived") === "true";
         const exists = tableExists(db, table);
         send(res, 200, {
           table,
-          items: exists ? listRows(db, table, { limit, offset }) : [],
-          total: exists ? countRows(db, table) : 0
+          items: exists ? listRows(db, table, { limit, offset, includeArchived }) : [],
+          total: exists ? countRows(db, table, { includeArchived }) : 0
         });
         return;
       }
@@ -198,12 +321,39 @@ export function createHostServer(options: ServerOptions): Server {
           if (!columns.has(key)) columns.set(key, inferKind(value));
         }
 
-        ensureTable(
-          db,
-          table,
-          [...columns].map(([name, kind]) => ({ name, kind }))
-        );
+        ensureTable(db, table, [...columns].map(([name, kind]) => ({ name, kind })));
+        instance.touch();
         send(res, 201, { row: insertRow(db, table, body) });
+        return;
+      }
+
+      throw new HttpError(405, "method_not_allowed");
+    }
+
+    if (segments.length === 6 && segments[3] === "data" && segments[4] !== undefined) {
+      const table = segments[4];
+      const rowId = Number(segments[5]);
+      if (!Number.isInteger(rowId) || rowId < 1) throw new HttpError(400, "invalid_row_id");
+
+      const page = runner.page();
+      if (!tablesIn(page).includes(table)) throw new HttpError(404, "table_not_in_page");
+
+      const db = instance.db();
+      if (req.method === "PUT") {
+        const body = (await readJson(req)) as Record<string, unknown> | undefined;
+        if (body === undefined || Array.isArray(body)) throw new HttpError(400, "values_required");
+        const row = updateRow(db, table, rowId, body);
+        if (row === undefined) throw new HttpError(404, "row_not_found");
+        instance.touch();
+        send(res, 200, { row });
+        return;
+      }
+
+      if (req.method === "DELETE") {
+        const archived = archiveRow(db, table, rowId);
+        if (!archived) throw new HttpError(404, "row_not_found");
+        instance.touch();
+        send(res, 200, { archived: true, rowId });
         return;
       }
 
@@ -237,7 +387,16 @@ export function createHostServer(options: ServerOptions): Server {
 
   return createServer((req, res) => {
     route(req, res).catch((error: unknown) => {
-      const status = error instanceof HttpError ? error.status : 500;
+      const status =
+        error instanceof HttpError
+          ? error.status
+          : error instanceof RunConflictError
+            ? 409
+            : error instanceof InstanceError
+              ? 404
+              : error instanceof StorageError
+                ? 400
+                : 500;
       const message = error instanceof Error ? error.message : String(error);
       if (status >= 500) console.error(`[host] ${req.method} ${req.url}: ${message}`);
       if (!res.headersSent) send(res, status, { error: message });

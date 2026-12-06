@@ -152,6 +152,19 @@ describe("M1 growth loop", () => {
     expect(list.total).toBe(1);
     expect(list.items[0]).toMatchObject({ reps: 100, note: "第一组" });
 
+    // The turn is a readable record stream, not just kernel state: it survives
+    // the restarts and does not duplicate events replayed across them.
+    const session = (await (
+      await fetch(`${third.baseUrl}/api/instances/${created.instance.id}/session`)
+    ).json()) as { session: { records: { type: string }[] } };
+    const types = session.session.records.map((record) => record.type);
+
+    expect(types).toContain("turn/user");
+    expect(types).toContain("tool/call");
+    expect(types).toContain("approval/requested");
+    expect(types).toContain("approval/resolved");
+    expect(types.filter((type) => type === "turn/end")).toHaveLength(1);
+
     await close(third.server);
   });
 });

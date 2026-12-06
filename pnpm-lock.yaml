@@ -56,6 +56,9 @@ importers:
       '@softlet/schema':
         specifier: workspace:*
         version: link:../../packages/schema
+      '@softlet/session':
+        specifier: workspace:*
+        version: link:../../packages/session
       '@softlet/store':
         specifier: workspace:*
         version: link:../../packages/store
