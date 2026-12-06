@@ -1,0 +1,27 @@
+{
+  "name": "@softlet/store",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Per-instance state stores for Softlet",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@softlet/kernel": "workspace:*"
+  },
+  "devDependencies": {
+    "@agentic-kernel/conformance": "0.9.0"
+  },
+  "license": "Apache-2.0"
+}
