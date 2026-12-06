@@ -17,6 +17,7 @@ export default defineConfig({
       "packages/*/src/**/*.test.ts",
       "packages/*/test/**/*.test.ts",
       "apps/*/src/**/*.test.ts",
+      "apps/*/src/**/*.test.tsx",
       "tests/**/*.test.ts"
     ]
   }

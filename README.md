@@ -1,33 +1,73 @@
 # Softlet
 
-Self-growing software: the engine is one, every software instance is a local
-folder, and features grow at runtime through conversation.
+Self-growing software: one engine, one folder per software instance, features
+that grow at runtime through conversation.
 
-This repository currently contains the M0 skeleton:
+Current state: **M1** — the web vertical slice works end to end. Say something,
+approve the page change, fill in the form, restart the host: the page and the
+rows are still there.
 
-```
-apps/host/          local service: /health, POST /runs (in-memory state)
-packages/kernel/    agent runtime kernel, absorbed from @agentic-kernel/core
-packages/planner/   Planner implementation (M0: scripted final_answer)
-packages/store/     instance-scoped StateStore (M0: in-memory)
-tests/e2e/          kernel-level end-to-end checks
-tools/              smoke run and upstream diff helpers
-```
-
-## Commands
+## Run it
 
 ```sh
 pnpm install
-pnpm verify          # build + typecheck + tests + HTTP smoke
-pnpm dev             # build, then serve on 127.0.0.1 (PORT overrides)
+pnpm start          # builds everything, then serves http://127.0.0.1:4319
 ```
 
-`POST /runs` takes `{"input": "..."}` and returns the terminal state plus the
-event trail. There is no UI, no database and no model call yet: M0 exists to
-prove the kernel boundary compiles, runs and can be tested here.
+The planner needs a model. Put a DeepSeek key in
+`~/.config/softlet/credentials.env` (mode 600):
 
-## Kernel
+```
+DEEPSEEK_API_KEY=sk-...
+# optional: DEEPSEEK_MODEL=..., DEEPSEEK_BASE_URL=...
+```
 
-`packages/kernel` is a copy of `@agentic-kernel/core` 0.9.0 at commit
-`0980daed`, not a dependency. See `packages/kernel/PROVENANCE.md` for the
-fingerprint, the license obligations and how to diff against upstream.
+Without a key the host still boots and the whole loop still runs, but the
+planner only answers — the page does not grow. `GET /health` says which planner
+is wired.
+
+## Verify
+
+```sh
+pnpm verify      # build + typecheck + tests + HTTP smoke
+pnpm e2e:m1      # grow -> restart -> approve -> insert -> restart -> still there
+pnpm e2e:live    # the same loop against the configured model (skips without a key)
+pnpm spike:d2    # the schema comparison that chose the page format
+```
+
+## Layout
+
+```
+apps/web/           React two-pane shell: chat, canvas, approval card
+apps/host/          local host: HTTP surface, growth tools, instance runners
+packages/kernel/    agent runtime, absorbed from @agentic-kernel/core 0.9.0
+packages/planner/   AI SDK planner (one structured action per turn)
+packages/schema/    slot page schema v1: types, JSON Schema, patch helpers
+packages/store/     instance folders, node:sqlite data, durable StateStore
+spikes/d2-schema/   the AMIS-vs-slot experiment and its result
+tests/e2e/          kernel-level and growth-loop acceptance
+tests/live/         real-model acceptance
+tools/              smoke run, upstream diff
+```
+
+## How it fits together
+
+```
+browser  ──HTTP──▶  host (127.0.0.1)
+                      ├─ kernel engine + planner ──▶ DeepSeek
+                      ├─ tools: read_page / apply_page_patch (approval) / ensure_columns
+                      └─ instances/<id>/{app.json, data.sqlite, history/, state/}
+```
+
+A turn produces one structured action. Page writes require approval; approving
+resumes the same run from the persisted state, even after a restart. Every page
+write snapshots the previous `app.json` into `history/` — the UI for that
+arrives in M2.
+
+## Repository rules
+
+- `packages/kernel/src` is byte-identical to the import commit; see
+  `packages/kernel/PROVENANCE.md` and `pnpm upstream:diff`.
+- `instances/`, `.tmp/` and `dist/` are ignored; no credential ever enters git.
+- The page format is the slot schema in `packages/schema`, not AMIS; the reason
+  is in `spikes/d2-schema/RESULT.md`.
