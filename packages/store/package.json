@@ -19,7 +19,8 @@
   },
   "dependencies": {
     "@softlet/kernel": "workspace:*",
-    "@softlet/schema": "workspace:*"
+    "@softlet/schema": "workspace:*",
+    "@softlet/session": "workspace:*"
   },
   "license": "Apache-2.0"
 }

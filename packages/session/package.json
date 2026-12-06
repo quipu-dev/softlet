@@ -1,0 +1,21 @@
+{
+  "name": "@softlet/session",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Append-only execution records, one file per instance session",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "sideEffects": false,
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json"
+  },
+  "license": "Apache-2.0"
+}

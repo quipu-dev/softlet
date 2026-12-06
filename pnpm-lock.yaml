@@ -106,6 +106,8 @@ importers:
         specifier: ^4.1.1
         version: 4.1.8
 
+  packages/session: {}
+
   packages/store:
     dependencies:
       '@softlet/kernel':
@@ -114,6 +116,9 @@ importers:
       '@softlet/schema':
         specifier: workspace:*
         version: link:../schema
+      '@softlet/session':
+        specifier: workspace:*
+        version: link:../session
 
 packages:
 

@@ -11,9 +11,11 @@ import {
   type StateStore
 } from "@softlet/kernel";
 
+export * from "./bundle.js";
 export * from "./db.js";
 export * from "./file-state-store.js";
 export * from "./instance.js";
+export * from "./migrate.js";
 
 /** Raised when a run is touched through the wrong instance's store. */
 export class InstanceScopeError extends Error {

@@ -49,6 +49,8 @@ export function tableExists(db: DatabaseSync, table: string): boolean {
   return row !== undefined;
 }
 
+const INTERNAL_COLUMNS = new Set(["id", "created_at", "archived_at"]);
+
 export function describeTable(db: DatabaseSync, table: string): ColumnInfo[] {
   assertIdentifier(table, "table name");
   const rows = db.prepare(`PRAGMA table_info(${table})`).all() as {
@@ -58,8 +60,15 @@ export function describeTable(db: DatabaseSync, table: string): ColumnInfo[] {
   }[];
 
   return rows
-    .filter((row) => row.name !== "id" && row.name !== "created_at")
+    .filter((row) => !INTERNAL_COLUMNS.has(row.name))
     .map((row) => ({ name: row.name, kind: kindOf(row.type), notNull: row.notnull === 1 }));
+}
+
+export function tableNames(db: DatabaseSync): string[] {
+  const rows = db
+    .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+    .all() as { name: string }[];
+  return rows.map((row) => row.name);
 }
 
 function kindOf(sqlType: string): FieldKind {
@@ -78,7 +87,11 @@ export function ensureTable(db: DatabaseSync, table: string, columns: ColumnSpec
       assertIdentifier(column.name, "column name");
       return `${column.name} ${AFFINITY[column.kind] ?? "TEXT"}`;
     });
-    defs.push("id INTEGER PRIMARY KEY AUTOINCREMENT", "created_at TEXT NOT NULL");
+    defs.push(
+      "id INTEGER PRIMARY KEY AUTOINCREMENT",
+      "created_at TEXT NOT NULL",
+      "archived_at TEXT"
+    );
     db.exec(`CREATE TABLE ${table} (${defs.join(", ")})`);
     return describeTable(db, table);
   }
@@ -138,20 +151,85 @@ function coerce(value: unknown, kind: FieldKind): unknown {
   }
 }
 
-export type ListOptions = { limit?: number; offset?: number };
+export type ListOptions = { limit?: number; offset?: number; includeArchived?: boolean };
 
+/** Soft delete: rows keep their data and get `archived_at`; lists hide them by default. */
 export function listRows(db: DatabaseSync, table: string, options: ListOptions = {}): Row[] {
   assertIdentifier(table, "table name");
   const limit = Math.min(Math.max(options.limit ?? 20, 1), 200);
   const offset = Math.max(options.offset ?? 0, 0);
+  const where = options.includeArchived === true ? "" : "WHERE archived_at IS NULL";
 
   return db
-    .prepare(`SELECT * FROM ${table} ORDER BY id DESC LIMIT ? OFFSET ?`)
+    .prepare(`SELECT * FROM ${table} ${where} ORDER BY id DESC LIMIT ? OFFSET ?`)
     .all(limit, offset) as Row[];
 }
 
-export function countRows(db: DatabaseSync, table: string): number {
+export function dumpRows(db: DatabaseSync, table: string): Row[] {
   assertIdentifier(table, "table name");
-  const row = db.prepare(`SELECT COUNT(*) AS total FROM ${table}`).get() as { total: number };
+  return db.prepare(`SELECT * FROM ${table} ORDER BY id`).all() as Row[];
+}
+
+export function countRows(
+  db: DatabaseSync,
+  table: string,
+  options: { includeArchived?: boolean } = {}
+): number {
+  assertIdentifier(table, "table name");
+  const where = options.includeArchived === true ? "" : "WHERE archived_at IS NULL";
+  const row = db.prepare(`SELECT COUNT(*) AS total FROM ${table} ${where}`).get() as {
+    total: number;
+  };
   return Number(row.total);
+}
+
+export function updateRow(
+  db: DatabaseSync,
+  table: string,
+  id: number,
+  values: Record<string, unknown>
+): Row | undefined {
+  assertIdentifier(table, "table name");
+  const allowed = new Map(describeTable(db, table).map((column) => [column.name, column.kind]));
+
+  const assignments: string[] = [];
+  const args: unknown[] = [];
+  for (const [name, raw] of Object.entries(values)) {
+    const kind = allowed.get(name);
+    if (kind === undefined) continue;
+    assignments.push(`${name} = ?`);
+    args.push(coerce(raw, kind));
+  }
+  if (assignments.length === 0) throw new StorageError("no updatable columns in payload");
+
+  args.push(id);
+  db.prepare(`UPDATE ${table} SET ${assignments.join(", ")} WHERE id = ?`).run(
+    ...(args as never[])
+  );
+  return db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id) as Row | undefined;
+}
+
+/** Returns false when the row does not exist or is already archived. */
+export function archiveRow(db: DatabaseSync, table: string, id: number): boolean {
+  assertIdentifier(table, "table name");
+  const result = db
+    .prepare(`UPDATE ${table} SET archived_at = ? WHERE id = ? AND archived_at IS NULL`)
+    .run(new Date().toISOString(), id);
+  return Number(result.changes) > 0;
+}
+
+export function unarchiveRow(db: DatabaseSync, table: string, id: number): boolean {
+  assertIdentifier(table, "table name");
+  const result = db
+    .prepare(`UPDATE ${table} SET archived_at = NULL WHERE id = ? AND archived_at IS NOT NULL`)
+    .run(id);
+  return Number(result.changes) > 0;
+}
+
+/** Adds the soft-delete column to tables created before it existed. */
+export function ensureArchiveColumn(db: DatabaseSync, table: string): void {
+  assertIdentifier(table, "table name");
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[];
+  if (columns.some((column) => column.name === "archived_at")) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN archived_at TEXT`);
 }
