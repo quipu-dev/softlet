@@ -1,9 +1,9 @@
 /**
  * The cell host: a fixed shell (chat + preview) around one editable app.
  *
- * The shell and the agent loop are core; `app/` is the software and the only
- * thing the C2 tools may write. Every turn that writes is a growth
- * transaction: a candidate generation is checked, then `app/current` moves.
+ * Edits go straight into `app/`. The host keeps serving, records the
+ * conversation as messages, and lets errors surface; it does not judge whether
+ * a change was correct.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
@@ -12,7 +12,7 @@ import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSession, currentSession, deleteSession, listSessions, selectSession, type SessionRecord } from "@softlet/session";
 import { CellRunner, type CellProfile } from "./runner.js";
-import { CellStore } from "./transaction.js";
+import { verifyCore } from "./core.js";
 
 type Manifest = {
   manifestVersion?: number;
@@ -33,16 +33,11 @@ type Manifest = {
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const manifest = JSON.parse(readFileSync(join(ROOT, "agent.json"), "utf8")) as Manifest;
+const appRoot = join(ROOT, manifest.app?.root ?? "app");
 const shellRoot = join(ROOT, "core", "shell");
 const dataDir = process.env.SOFTLET_HOME ?? join(ROOT, "data");
 const port = Number(process.env.PORT ?? manifest.runtime?.port ?? 4319);
 let session = currentSession(dataDir, manifest.name);
-
-const store = new CellStore(ROOT);
-/** The check harness boots a candidate directly instead of through `current`. */
-const pinnedAppRoot = process.env.SOFTLET_APP_ROOT;
-const recovery = pinnedAppRoot === undefined ? store.recover() : [];
-const defaultCoreStatus = store.verifyCore();
 
 const profile: CellProfile = {
   baseURL: manifest.model?.baseURL ?? "https://api.deepseek.com",
@@ -54,6 +49,7 @@ const profile: CellProfile = {
 
 const apiKey = readApiKey();
 const runner = new CellRunner({ name: manifest.name, apiKey, profile });
+const coreStatus = verifyCore(ROOT);
 let busy = false;
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -98,10 +94,6 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown> |
   }
 }
 
-function appRoot(): string | undefined {
-  return pinnedAppRoot ?? store.currentDir();
-}
-
 function staticFile(root: string, pathname: string, fallback = "index.html"): string | undefined {
   const relative = normalize(pathname === "/" ? fallback : pathname.replace(/^\/+/, ""));
   const target = resolve(join(root, relative));
@@ -142,29 +134,9 @@ function readApiKey(): string | undefined {
   return undefined;
 }
 
-function transactionPayload(outcome: {
-  ok: boolean;
-  generation: number;
-  previous?: number;
-  checks: Array<{ name: string; ok: boolean; detail?: string }>;
-  error?: string;
-}): Record<string, unknown> {
-  return {
-    type: "transaction",
-    status: outcome.ok ? "committed" : "rejected",
-    generation: outcome.generation,
-    previous: outcome.previous,
-    checks: outcome.checks.map((check) => ({ name: check.name, ok: check.ok, detail: check.detail })),
-    error: outcome.error
-  };
-}
-
 async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (!runner.ready) throw new HttpError(503, "no_api_key");
   if (busy) throw new HttpError(409, "another_turn_is_running");
-
-  const core = store.verifyCore();
-  if (core === "mismatch") throw new HttpError(409, "core_changed");
 
   const body = await readJson(req);
   const text = typeof body?.text === "string" ? body.text.trim() : "";
@@ -184,30 +156,13 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(event)}\n\n`);
   };
 
-  const candidate = store.begin();
   try {
-    const result = await runner.run(text, { session, appRoot: candidate.dir, emit, signal: abort.signal });
-    if (!result.changed) {
-      store.discard(candidate);
-      emit({ type: "transaction", status: "unchanged", generation: candidate.generation });
-    } else {
-      const outcome = await store.commit(candidate);
-      emit(transactionPayload(outcome));
-      session.append(outcome.ok ? "transaction/commit" : "transaction/reject", {
-        generation: outcome.generation,
-        previous: outcome.previous ?? null,
-        error: outcome.error ?? null,
-        checks: outcome.checks
-      });
-      if (outcome.ok) {
-        emit({ type: "app/changed", generation: outcome.generation });
-      } else {
-        session.append("message/notice", { text: `上一轮改动未生效：${outcome.error ?? "检查未通过"}` });
-      }
-    }
+    const result = await runner.run(text, { session, appRoot, emit, signal: abort.signal });
+    if (result.changed) emit({ type: "app/changed" });
   } catch (error) {
-    store.discard(candidate);
-    emit({ type: "error", error: error instanceof Error ? error.message : String(error) });
+    const message = error instanceof Error ? error.message : String(error);
+    session.append("message/notice", { text: `这一轮中止：${message}` });
+    emit({ type: "error", error: message });
   } finally {
     busy = false;
     if (!res.writableEnded) res.end();
@@ -241,8 +196,8 @@ function historyItem(record: SessionRecord): HistoryItem | undefined {
         ok: record.data.ok === true,
         preview: typeof record.data.preview === "string" ? record.data.preview : ""
       };
-    case "transaction/reject":
-      return { kind: "transaction", ok: false, error: record.data.error ?? null, generation: record.data.generation ?? null };
+    case "message/notice":
+      return { kind: "notice", text: typeof record.data.text === "string" ? record.data.text : "" };
     default:
       return undefined;
   }
@@ -260,9 +215,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       model: runner.ready ? profile.model : undefined,
       key: apiKey === undefined ? "missing" : "configured",
       tools: ["read", "write", "edit", "shell"],
-      generation: store.currentGeneration() ?? null,
-      core: store.verifyCore(),
-      transaction: "on"
+      core: coreStatus
     });
     return;
   }
@@ -318,34 +271,6 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     return;
   }
 
-  if (req.method === "GET" && url.pathname === "/api/transactions") {
-    send(res, 200, {
-      cell: manifest.name,
-      current: store.currentGeneration() ?? null,
-      generations: store.generations(),
-      core: store.verifyCore(),
-      records: store.records(50).reverse()
-    });
-    return;
-  }
-
-  if (req.method === "POST" && url.pathname === "/api/rollback") {
-    if (busy) throw new HttpError(409, "another_turn_is_running");
-    if (store.verifyCore() === "mismatch") throw new HttpError(409, "core_changed");
-    const body = await readJson(req);
-    const to = body?.to;
-    if (to !== undefined && (typeof to !== "number" || !Number.isInteger(to))) {
-      throw new HttpError(400, "to_must_be_a_generation");
-    }
-    try {
-      const { from, to: target } = store.rollback(to);
-      send(res, 200, { ok: true, from, to: target });
-    } catch (error) {
-      throw new HttpError(409, error instanceof Error ? error.message : String(error));
-    }
-    return;
-  }
-
   if (req.method === "POST" && url.pathname === "/api/chat") {
     await chat(req, res);
     return;
@@ -364,13 +289,11 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     return;
   }
   if (url.pathname === "/app" || url.pathname === "/app/") {
-    const root = appRoot();
-    serveFile(root === undefined ? undefined : staticFile(root, "index.html"), res);
+    serveFile(staticFile(appRoot, "index.html"), res);
     return;
   }
   if (url.pathname.startsWith("/app/")) {
-    const root = appRoot();
-    serveFile(root === undefined ? undefined : staticFile(root, url.pathname.slice("/app/".length)), res);
+    serveFile(staticFile(appRoot, url.pathname.slice("/app/".length)), res);
     return;
   }
 
@@ -390,11 +313,10 @@ const server: Server = createServer((req, res) => {
 server.listen(port, "127.0.0.1", () => {
   const address = server.address();
   const actual = typeof address === "object" && address !== null ? address.port : port;
-  console.log(`cell ${manifest.name} on http://127.0.0.1:${actual} (gen ${store.currentGeneration() ?? "none"})`);
+  console.log(`cell ${manifest.name} on http://127.0.0.1:${actual}`);
   if (!runner.ready) console.warn("model: no API key; chat is disabled until DEEPSEEK_API_KEY is set");
-  if (defaultCoreStatus === "mismatch") console.warn("core: hash mismatch; growth is disabled");
-  if (defaultCoreStatus === "unrecorded") console.warn("core: no recorded hash; growth is unverified");
-  if (recovery.length > 0) console.warn(`recovered: ${recovery.join(", ")}`);
+  if (coreStatus === "mismatch") console.warn("core: hash mismatch; the cell still serves, but core changed");
+  if (coreStatus === "unrecorded") console.warn("core: no recorded hash");
 });
 
 function shutdown(): void {

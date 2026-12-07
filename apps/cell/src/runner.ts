@@ -76,7 +76,10 @@ export class CellRunner {
     if (apiKey === undefined) throw new Error("no_api_key");
 
     const { session, appRoot, emit, signal } = options;
-    const history = projectConversation(session.records());
+    const history = projectConversation(session.records(), {
+      model: this.#profile.model,
+      onDropReasoning: (count) => session.append("reasoning/dropped", { count, model: this.#profile.model })
+    });
     session.append("message/user", { text });
     session.append("turn/user", { text });
 
@@ -211,6 +214,9 @@ export class CellRunner {
           : `status=${result.status}`;
     const answer = output ?? (error === undefined ? "" : `（这一轮失败：${error}）`);
     session.append("turn/assistant", { text: answer });
+    if (result.status !== "completed") {
+      session.append("message/notice", { text: `这一轮未完成：${error ?? result.status}` });
+    }
     emit({ type: "done", status: result.status, text: answer });
     return {
       status: result.status,

@@ -9,14 +9,26 @@
 import type { ConversationMessage, ConversationToolCall } from "@softlet/planner";
 import type { SessionRecord } from "@softlet/session";
 
-export function projectConversation(records: readonly SessionRecord[]): ConversationMessage[] {
+export type ProjectionOptions = {
+  /** Target model. Reasoning produced by another model is dropped. */
+  model?: string;
+  /** Called once when cross-model reasoning is dropped. */
+  onDropReasoning?: (count: number) => void;
+};
+
+export function projectConversation(
+  records: readonly SessionRecord[],
+  options: ProjectionOptions = {}
+): ConversationMessage[] {
+  let dropped = 0;
   const messages = records.some((record) => record.type.startsWith("message/"))
-    ? fromMessages(records)
+    ? fromMessages(records, options.model, () => (dropped += 1))
     : fromLegacy(records);
+  if (dropped > 0) options.onDropReasoning?.(dropped);
   return sanitize(messages);
 }
 
-function fromMessages(records: readonly SessionRecord[]): ConversationMessage[] {
+function fromMessages(records: readonly SessionRecord[], model: string | undefined, onDrop: () => void): ConversationMessage[] {
   const messages: ConversationMessage[] = [];
   for (const record of records) {
     switch (record.type) {
@@ -29,14 +41,17 @@ function fromMessages(records: readonly SessionRecord[]): ConversationMessage[] 
         const text = string(record.data.text);
         const reasoning = string(record.data.reasoning);
         const toolCalls = parseToolCalls(record.data.toolCalls);
-        const model = string(record.data.model);
-        if (text === "" && reasoning === "" && toolCalls.length === 0) break;
+        const recordedModel = string(record.data.model);
+        const foreign = reasoning !== "" && model !== undefined && recordedModel !== "" && recordedModel !== model;
+        if (foreign) onDrop();
+        const keepReasoning = reasoning !== "" && !foreign;
+        if (text === "" && !keepReasoning && toolCalls.length === 0) break;
         messages.push({
           role: "assistant",
           ...(text === "" ? {} : { text }),
-          ...(reasoning === "" ? {} : { reasoning }),
+          ...(keepReasoning ? { reasoning } : {}),
           ...(toolCalls.length === 0 ? {} : { toolCalls }),
-          ...(model === "" ? {} : { model })
+          ...(recordedModel === "" ? {} : { model: recordedModel })
         });
         break;
       }

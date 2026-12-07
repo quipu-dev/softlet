@@ -19,7 +19,6 @@
       <div class="panel-head">
         <button class="tab" type="button" data-page="chat" data-active="true">对话</button>
         <button class="tab" type="button" data-page="sessions">会话</button>
-        <button class="tab" type="button" data-page="gens">世代</button>
         <span class="grow"></span>
         <span class="status" id="status"><i class="dot" id="dot"></i><span id="gen-label">—</span></span>
         <button class="ghost icon" id="refresh" type="button" title="刷新预览" aria-label="刷新预览">↻</button>
@@ -48,13 +47,6 @@
         <div class="gens" id="sessions"></div>
       </section>
 
-      <section class="page" id="page-gens" hidden>
-        <div class="gen-head">
-          <span>当前第 <b id="gen-current">–</b> 代</span>
-          <span class="badge" id="gen-core">core —</span>
-        </div>
-        <div class="gens" id="gens"></div>
-      </section>
     </aside>
 
     <script type="module" src="/shell.js"></script>

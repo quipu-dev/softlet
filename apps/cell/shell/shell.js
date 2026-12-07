@@ -7,7 +7,6 @@ const empty = $("empty");
 const hint = $("hint");
 const input = $("input");
 const send = $("send");
-const gens = $("gens");
 
 const SIZE = 48;
 const MARGIN = 24;
@@ -104,7 +103,6 @@ function openPanel(nextPage) {
   panelWidth = panel.offsetWidth || 384;
   placePanel();
   if (page === "chat") input.focus();
-  if (page === "gens") void loadGens();
 }
 
 function closePanel() {
@@ -123,9 +121,7 @@ function showPage(next) {
   for (const tab of panel.querySelectorAll(".tab")) tab.dataset.active = String(tab.dataset.page === next);
   $("page-chat").hidden = next !== "chat";
   $("page-sessions").hidden = next !== "sessions";
-  $("page-gens").hidden = next !== "gens";
   if (next === "sessions") void loadSessions();
-  if (next === "gens") void loadGens();
   if (open) placePanel();
 }
 
@@ -339,8 +335,8 @@ function renderHistory(messages) {
       addToolCall(item.name, item.arguments);
     } else if (item.kind === "tool" && item.phase === "result") {
       finishTool(item.name, item.ok, item.preview);
-    } else if (item.kind === "transaction") {
-      addNotice(`检查未通过，仍是当前代：${item.error ?? ""}`, true);
+    } else if (item.kind === "notice") {
+      addNotice(item.text, true);
     }
   }
   if (messages.length > 0) scroll();
@@ -350,17 +346,15 @@ async function load() {
   try {
     const health = await (await fetch("/health")).json();
     document.title = health.cell ?? "cell";
-    const generation = typeof health.generation === "number" ? `第 ${health.generation} 代` : "未初始化";
     if (health.core === "mismatch") {
-      setStatus("bad", `${generation} · core 已变`);
-      setHint("core/ 或清单与出生时记录的哈希不一致，生长已停用。旧一代仍在服务。", true);
+      setStatus("warn", "core 已变");
+      setHint("core/ 或清单与出生时记录的哈希不一致；细胞仍在服务，但 core 已不是出生时的版本。", true);
     } else if (health.key === "configured") {
-      setStatus("ok", generation);
+      setStatus("ok", "ready");
     } else {
-      setStatus("warn", generation);
+      setStatus("warn", "no key");
       setHint("没有找到 DEEPSEEK_API_KEY。密钥放在细胞外，然后重启。", true);
     }
-    $("gen-current").textContent = health.generation ?? "–";
     const history = await (await fetch("/api/history")).json();
     renderHistory(history.messages ?? []);
   } catch (error) {
@@ -425,17 +419,6 @@ async function sendMessage() {
           addToolCall(event.name, event.arguments);
         } else if (event.type === "tool" && event.phase === "result") {
           finishTool(event.name, event.ok, event.preview);
-        } else if (event.type === "transaction") {
-          if (event.status === "committed") {
-            addNotice(`已提交第 ${event.generation} 代`);
-            setStatus("ok", `第 ${event.generation} 代`);
-            $("gen-current").textContent = event.generation;
-            if (open && page === "gens") void loadGens();
-          } else if (event.status === "rejected") {
-            addNotice(`检查未通过，仍是第 ${event.previous ?? "当前"} 代：${event.error ?? ""}`, true);
-            setHint("这一轮没有生效，旧一代继续服务。可以让它再试一次。", true);
-            if (open && page === "gens") void loadGens();
-          }
         } else if (event.type === "app/changed") {
           scheduleReload();
         } else if (event.type === "done") {
@@ -516,6 +499,7 @@ async function loadSessions() {
 }
 
 async function deleteSession(id) {
+  if (!window.confirm(`删除会话 ${id}？这一会话的历史会消失。`)) return;
   try {
     const response = await fetch("/api/sessions/delete", {
       method: "POST",
@@ -550,112 +534,19 @@ async function switchSession(id) {
 }
 
 $("new-session").addEventListener("click", async () => {
+  const title = window.prompt("新会话的名字（可留空）", "") ?? "";
   try {
-    const response = await fetch("/api/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    const response = await fetch("/api/sessions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ title })
+    });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     window.location.reload();
   } catch (error) {
     setHint(`新建失败：${error instanceof Error ? error.message : error}`, true);
   }
 });
-
-/* ---------- generations ---------- */
-
-function when(iso) {
-  const time = Date.parse(iso);
-  if (Number.isNaN(time)) return "";
-  const minutes = Math.round((Date.now() - time) / 60000);
-  if (minutes < 1) return "刚刚";
-  if (minutes < 60) return `${minutes} 分钟前`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours} 小时前`;
-  return new Date(time).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
-}
-
-async function loadGens() {
-  try {
-    const data = await (await fetch("/api/transactions")).json();
-    $("gen-current").textContent = data.current ?? "–";
-    const core = $("gen-core");
-    core.textContent = `core ${data.core ?? "?"}`;
-    core.classList.toggle("bad", data.core === "mismatch");
-    renderGens(data);
-  } catch (error) {
-    gens.innerHTML = "";
-    const note = document.createElement("p");
-    note.className = "gen-empty";
-    note.textContent = `读不到世代：${error}`;
-    gens.append(note);
-  }
-}
-
-function renderGens(data) {
-  gens.innerHTML = "";
-  const records = data.records ?? [];
-  if (records.length === 0) {
-    const note = document.createElement("p");
-    note.className = "gen-empty";
-    note.textContent = "还没有世代。第一次改动通过检查后会出现在这里。";
-    gens.append(note);
-    return;
-  }
-  for (const record of records) {
-    const row = document.createElement("div");
-    row.className = `gen-item${record.kind === "reject" ? " bad" : ""}`;
-    row.dataset.current = String(record.generation === data.current);
-
-    const number = document.createElement("span");
-    number.className = "gen-n";
-    number.textContent = `第 ${record.generation} 代`;
-
-    const kind = document.createElement("span");
-    kind.className = "gen-kind";
-    kind.textContent =
-      record.kind === "commit" ? "已提交"
-      : record.kind === "reject" ? "检查未通过"
-      : record.kind === "rollback" ? "回滚到这里"
-      : "启动恢复";
-
-    const time = document.createElement("span");
-    time.className = "gen-when";
-    time.textContent = when(record.at);
-
-    row.append(number, kind, time);
-
-    if (record.kind === "reject" && record.note) row.title = record.note;
-    if (record.kind === "commit" && record.generation !== data.current) {
-      const back = document.createElement("button");
-      back.type = "button";
-      back.className = "ghost";
-      back.textContent = "回到这一代";
-      back.addEventListener("click", () => rollback(record.generation));
-      row.append(back);
-    }
-    gens.append(row);
-  }
-}
-
-async function rollback(generation) {
-  try {
-    const response = await fetch("/api/rollback", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ to: generation })
-    });
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      throw new Error(body.error ?? `HTTP ${response.status}`);
-    }
-    newTurn();
-    addNotice(`已回到第 ${generation} 代`);
-    setStatus("ok", `第 ${generation} 代`);
-    $("gen-current").textContent = generation;
-    reloadPreview();
-    await loadGens();
-  } catch (error) {
-    setHint(`回滚失败：${error instanceof Error ? error.message : error}`, true);
-  }
-}
 
 /* ---------- boot ---------- */
 
@@ -690,4 +581,4 @@ place();
 void load();
 
 const hash = window.location.hash.replace("#", "");
-if (hash === "chat" || hash === "gens") openPanel(hash);
+if (hash === "chat" || hash === "sessions") openPanel(hash);

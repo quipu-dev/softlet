@@ -4,9 +4,9 @@
  *
  *   pnpm cell:detach <cell-dir> [--live] [--keep]
  *
- * The copy is checked for repo references, then sealed core, growth
- * (commit + reject + rollback) and the HTTP surface are exercised inside an
- * environment that has no repo path and no inherited secrets.
+ * The copy is checked for repo references, then sealed core, direct edits,
+ * failure visibility and the HTTP surface are exercised inside an environment
+ * that has no repo path and no inherited secrets.
  */
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
@@ -31,25 +31,6 @@ if (!existsSync(join(source, "agent.json")) || !existsSync(join(source, "core", 
   console.error(`cell:detach: ${source} is not a cell`);
   process.exit(2);
 }
-
-const PROBE = `import { writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { CellStore } from "./core/transaction.js";
-
-const store = new CellStore(process.cwd());
-const out = { start: store.currentGeneration(), core: store.verifyCore() };
-let candidate = store.begin();
-writeFileSync(join(candidate.dir, "app.js"), "window.DETACHED = 'ok';\\n");
-out.good = (await store.commit(candidate)).ok;
-out.afterGood = store.currentGeneration();
-candidate = store.begin();
-writeFileSync(join(candidate.dir, "broken.js"), "const = ;\\n");
-out.bad = (await store.commit(candidate)).ok;
-out.afterBad = store.currentGeneration();
-out.rollback = store.rollback();
-out.afterRollback = store.currentGeneration();
-console.log("PROBE:" + JSON.stringify(out));
-`;
 
 const problems: string[] = [];
 const steps: string[] = [];
@@ -106,21 +87,6 @@ try {
   const verified = run(["core/cli.js", "verify"], env);
   check(verified.code === 0 && verified.stdout.includes("core ok"), `core verifies in the copy${verified.code === 0 ? "" : `: ${verified.stderr.slice(-200)}`}`);
 
-  const probe = join(cell, ".detach-probe.mjs");
-  writeFileSync(probe, PROBE);
-  const grown = run([".detach-probe.mjs"], env);
-  const result = parseProbe(grown.stdout);
-  check(result !== undefined, `growth probe ran${result === undefined ? `: ${grown.stderr.slice(-400)}` : ""}`);
-  if (result !== undefined) {
-    check(result.core === "ok", "core is intact after the copy");
-    check(result.good === true, "a checked generation commits");
-    check(result.afterGood === result.start + 1 || result.afterGood > result.start, `current advances (${result.start} -> ${result.afterGood})`);
-    check(result.bad === false, "a broken generation is rejected");
-    check(result.afterBad === result.afterGood, "a rejected generation leaves current alone");
-    check(result.afterRollback === result.start, `rollback returns to ${result.start}`);
-  }
-  rmSync(probe, { force: true });
-
   // 3. Boot the copy and read its surface.
   const key = live ? readKey() : undefined;
   server = spawnIn(["core/main.js"], env, {
@@ -137,10 +103,22 @@ try {
   }, 15_000);
   check(health?.ok === true, `detached cell boots${health === undefined ? `\n${output.slice(-500)}` : ""}`);
   check(health?.core === "ok", "health reports an intact core");
-  check(Number(health?.generation) >= 1, `serving generation ${String(health?.generation)}`);
 
   const app = await fetch(`http://127.0.0.1:${port}/app/`).catch(() => undefined);
   check(app?.status === 200, "app preview is served");
+
+  // Direct edits are the model's write path: they land immediately, and a
+  // broken file must not take the host down.
+  writeFileSync(join(cell, "app", "probe.txt"), "direct-edit");
+  const probeFile = await fetch(`http://127.0.0.1:${port}/app/probe.txt`).catch(() => undefined);
+  check(probeFile?.status === 200 && (await probeFile.text()) === "direct-edit", "a direct edit is served immediately");
+  writeFileSync(join(cell, "app", "broken.js"), "const = ;\n");
+  const broken = await fetch(`http://127.0.0.1:${port}/app/broken.js`).catch(() => undefined);
+  check(broken?.status === 200, "a broken file is still served");
+  const afterBroken = await fetch(`http://127.0.0.1:${port}/health`).catch(() => undefined);
+  check(afterBroken?.status === 200, "the host keeps serving after a broken edit");
+  rmSync(join(cell, "app", "probe.txt"), { force: true });
+  rmSync(join(cell, "app", "broken.js"), { force: true });
 
   if (live) {
     if (key === undefined) {
@@ -152,9 +130,9 @@ try {
         body: JSON.stringify({ text: "把首页的大标题改成「脱离验证」，其它都不要动。" })
       }).catch(() => undefined);
       const text = response === undefined ? "" : await response.text();
-      check(text.includes('"type":"transaction"') && text.includes('"status":"committed"'), "a real model turn commits through the transaction");
+      check(text.includes('"type":"done"') && text.includes('"status":"completed"'), "a real model turn completes");
       const preview = await (await fetch(`http://127.0.0.1:${port}/app/`)).text();
-      check(preview.includes("脱离验证"), "the committed generation is what the browser gets");
+      check(preview.includes("脱离验证"), "the edit is what the browser gets");
     }
   }
 } finally {
@@ -244,16 +222,6 @@ function readKey(): string | undefined {
     }
   }
   return undefined;
-}
-
-function parseProbe(stdout: string): Record<string, unknown> | undefined {
-  const line = stdout.split("\n").find((row) => row.startsWith("PROBE:"));
-  if (line === undefined) return undefined;
-  try {
-    return JSON.parse(line.slice("PROBE:".length)) as Record<string, unknown>;
-  } catch {
-    return undefined;
-  }
 }
 
 function walk(root: string): string[] {

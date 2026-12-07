@@ -261,7 +261,7 @@ details.tool.bad { border-color: var(--danger); background: var(--danger-soft); 
 }
 .composer textarea { flex: 1; font-size: 13.5px; max-height: 120px; }
 
-/* ---------- generations ---------- */
+/* ---------- session rows ---------- */
 
 .gen-head {
   display: flex;

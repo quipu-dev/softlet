@@ -7,7 +7,7 @@
  *
  *   pnpm cell:new /path/to/my-cell [--name my-cell] [--port 4319]
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -158,8 +158,7 @@ function writePackageJson(target: string, name: string, tarballs: string[]): voi
     scripts: {
       start: "node core/main.js",
       status: "node core/cli.js status",
-      log: "node core/cli.js log",
-      rollback: "node core/cli.js rollback"
+      replay: "node core/cli.js replay"
     },
     dependencies
   };
@@ -233,10 +232,7 @@ async function main(): Promise<void> {
 
     const tarballs = PACKAGES.map((name) => packPackage(name, stageRoot, join(target, "vendor")));
     compileHost(target);
-    const appTarget = join(target, "app");
-    mkdirSync(join(appTarget, "gen", "1"), { recursive: true });
-    cpSync(join(ROOT, "apps/cell/app"), join(appTarget, "gen", "1"), { recursive: true });
-    symlinkSync(join("gen", "1"), join(appTarget, "current"), "dir");
+    cpSync(join(ROOT, "apps/cell/app"), join(target, "app"), { recursive: true });
     cpSync(join(ROOT, "apps/cell/shell"), join(target, "core", "shell"), { recursive: true });
     cpSync(join(ROOT, "apps/cell/AGENTS.md"), join(target, "AGENTS.md"));
     writeManifest(target, options.name, options.port);

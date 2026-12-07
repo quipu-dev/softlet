@@ -7,7 +7,7 @@
  * generated manifest has no workspace links, absolute repo paths or secrets,
  * and the cell boots and answers /health, / and /api/history on its own.
  */
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { join, resolve } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -33,16 +33,11 @@ for (const entry of [
   "core/cli.js",
   "core/shell/index.html",
   "core/shell/shell.js",
-  "app/gen/1/index.html",
-  "app/current",
-  ".softlet/state.json",
+  "app/index.html",
   "AGENTS.md"
 ]) {
   check(existsSync(join(cell, entry)), `missing ${entry}`);
 }
-
-const pointer = join(cell, "app", "current");
-check(existsSync(pointer) && lstatSync(pointer).isSymbolicLink(), "app/current is not a symlink");
 
 
 const textFiles: string[] = [];
@@ -143,11 +138,11 @@ async function boot(): Promise<void> {
     const body = history === undefined ? undefined : ((await history.json()) as { messages?: unknown[] });
     check(Array.isArray(body?.messages), "history payload missing messages");
 
-    const transactions = await fetch(`http://127.0.0.1:${port}/api/transactions`).catch(() => undefined);
-    check(transactions?.status === 200, "transactions endpoint failed");
-    const ledger = transactions === undefined ? undefined : ((await transactions.json()) as { current?: number; records?: unknown[] });
-    check(ledger?.current === 1, `transactions current ${String(ledger?.current)}`);
-    check(Array.isArray(ledger?.records), "transactions payload missing records");
+    const sessions = await fetch(`http://127.0.0.1:${port}/api/sessions`).catch(() => undefined);
+    check(sessions?.status === 200, "sessions endpoint failed");
+    const listed = sessions === undefined ? undefined : ((await sessions.json()) as { current?: string; sessions?: unknown[] });
+    check(typeof listed?.current === "string" && listed.current !== "", "sessions current missing");
+    check(Array.isArray(listed?.sessions), "sessions payload missing list");
   } finally {
     child.kill("SIGTERM");
     await new Promise((wait) => setTimeout(wait, 300));

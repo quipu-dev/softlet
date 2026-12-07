@@ -51,6 +51,27 @@ describe("projectConversation", () => {
     expect(assistant.toolCalls?.map((call) => call.id)).toEqual(["call_1"]);
   });
 
+  it("drops reasoning produced by another model", () => {
+    let dropped = 0;
+    const messages = projectConversation(
+      [
+        record("message/user", { text: "改" }),
+        record("message/assistant", { text: "好了", reasoning: "旧模型的思考", model: "model-a", toolCalls: [] })
+      ],
+      { model: "model-b", onDropReasoning: (count) => (dropped = count) }
+    );
+    expect(dropped).toBe(1);
+    expect(messages[1]).toEqual({ role: "assistant", text: "好了", model: "model-a" });
+  });
+
+  it("keeps reasoning for the same model", () => {
+    const messages = projectConversation(
+      [record("message/assistant", { text: "好了", reasoning: "同模型", model: "model-a" })],
+      { model: "model-a" }
+    );
+    expect(messages[0]).toMatchObject({ role: "assistant", reasoning: "同模型" });
+  });
+
   it("falls back to turn records for old sessions", () => {
     const messages = projectConversation([
       record("turn/user", { text: "第一轮" }),

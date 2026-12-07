@@ -190,6 +190,8 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
           };
           break;
         }
+        case "abort":
+          throw Object.assign(new Error("aborted"), { name: "AbortError" });
         case "error":
           throw part.error instanceof Error ? part.error : new Error(String(part.error));
         default:
