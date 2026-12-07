@@ -23,6 +23,10 @@ export type AiPlannerOptions = {
   maxOutputTokens?: number;
   now?: () => string;
   nextId?: () => string;
+  /** Overrides the default page-oriented system prompt. */
+  system?: string;
+  /** Overrides the default page-oriented user prompt. */
+  buildPrompt?: (context: AgentContext) => string;
 };
 
 /**
@@ -48,8 +52,8 @@ export function createAiPlanner(options: AiPlannerOptions): Planner {
       : options.reasoning === "off" ? "disabled" : undefined;
     const result = streamText({
       model: options.model,
-      system: SYSTEM_PROMPT,
-      prompt: buildUserPrompt(context),
+      system: options.system ?? SYSTEM_PROMPT,
+      prompt: (options.buildPrompt ?? buildUserPrompt)(context),
       tools: toAiTools(context.availableTools),
       toolChoice: "auto",
       maxRetries: options.maxRetries ?? 2,
@@ -137,6 +141,8 @@ export type DeepSeekPlannerOptions = {
   reasoning?: ReasoningMode;
   temperature?: number;
   maxOutputTokens?: number;
+  system?: string;
+  buildPrompt?: (context: AgentContext) => string;
 };
 
 /** Convenience factory so hosts do not import the provider package directly. */
@@ -150,6 +156,8 @@ export function createDeepSeekPlanner(options: DeepSeekPlannerOptions): Planner 
     model: provider(options.model),
     ...(options.reasoning === undefined ? {} : { reasoning: options.reasoning }),
     ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
-    ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens })
+    ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
+    ...(options.system === undefined ? {} : { system: options.system }),
+    ...(options.buildPrompt === undefined ? {} : { buildPrompt: options.buildPrompt })
   });
 }
