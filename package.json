@@ -20,7 +20,9 @@
     "spike:d2": "tsx spikes/d2-schema/validate.ts && tsx spikes/d2-schema/repair-check.ts",
     "upstream:diff": "bash tools/upstream-diff.sh",
     "walkthrough": "tsx tools/walkthrough.ts",
-    "e2e:stream": "tsx tests/live/stream.live.ts"
+    "e2e:stream": "tsx tests/live/stream.live.ts",
+    "cell:new": "tsx tools/cell-new.ts",
+    "cell:check": "tsx tools/cell-check.ts"
   },
   "devDependencies": {
     "@cfworker/json-schema": "^4.1.1",

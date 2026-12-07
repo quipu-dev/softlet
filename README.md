@@ -8,6 +8,20 @@ the conversation and a quick switcher; the home and settings screens are full
 pages. Every turn is recorded, every page write is undoable, and instances can
 be exported, imported and migrated.
 
+## Cell
+
+A cell is one folder, one software, runnable without this repo:
+
+```sh
+pnpm cell:new ../my-cell --name my-cell
+pnpm cell:check ../my-cell     # contract + boot check
+cd ../my-cell && pnpm start
+```
+
+Layout, manifest fields and endpoints are frozen in [docs/cell-v1.md](docs/cell-v1.md).
+The cell has no build step: `app/` is plain source served directly, and the key
+stays outside the folder.
+
 ## Run it
 
 ```sh

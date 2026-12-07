@@ -1,0 +1,21 @@
+{
+  "manifestVersion": 1,
+  "name": "__NAME__",
+  "version": "0.1.0",
+  "core": {
+    "version": "0.1.0"
+  },
+  "app": {
+    "root": "app"
+  },
+  "runtime": {
+    "entry": "core/main.js",
+    "port": __PORT__
+  },
+  "model": {
+    "provider": "deepseek",
+    "baseURL": "https://api.deepseek.com",
+    "model": "deepseek-flash",
+    "reasoning": "auto"
+  }
+}

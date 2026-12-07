@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>cell</title>
+    <link rel="stylesheet" href="/shell.css" />
+  </head>
+  <body>
+    <header class="top">
+      <div class="identity">
+        <span class="dot" id="dot" data-state="loading"></span>
+        <h1 id="name">cell</h1>
+        <span class="meta" id="meta">connecting…</span>
+      </div>
+      <div class="top-actions">
+        <span class="badge" id="model">—</span>
+        <button class="ghost" id="reload" type="button">刷新预览</button>
+      </div>
+    </header>
+
+    <main class="split">
+      <section class="chat-pane">
+        <div class="chat" id="chat" aria-live="polite">
+          <section class="empty" id="empty">
+            <p class="empty-title">说一句，改一行。</p>
+            <p class="empty-body">左边对话，右边是这个软件的 <code>app/</code>。agent 只会改 <code>app/</code>。</p>
+          </section>
+        </div>
+        <form class="composer" id="composer">
+          <textarea id="input" rows="1" placeholder="例如：首页加一个点击计数按钮（Enter 发送）" autocomplete="off"></textarea>
+          <button id="send" type="submit">发送</button>
+        </form>
+        <p class="hint" id="hint"></p>
+      </section>
+
+      <section class="preview-pane">
+        <div class="preview-bar">
+          <span class="path">app/</span>
+          <span class="preview-note" id="preview-note">预览</span>
+        </div>
+        <iframe id="preview" title="app preview" src="/app/"></iframe>
+      </section>
+    </main>
+
+    <script type="module" src="/shell.js"></script>
+  </body>
+</html>
