@@ -1,16 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { Item } from "../api.js";
 import { groupTurns } from "../transcript.js";
+import { usePersistentState } from "../hooks/usePersistentState.js";
 import { TurnView } from "./Turn.js";
 
 export function Chat(props: {
+  sessionId: string;
   items: Item[];
   streaming: boolean;
   error?: string;
   onSend: (text: string) => Promise<void>;
   onStop: () => void;
 }) {
-  const [draft, setDraft] = useState("");
+  const [draft, setDraft] = usePersistentState(`cell.draft.${props.sessionId}`, "");
   const bottom = useRef<HTMLDivElement | null>(null);
   const turns = groupTurns(props.items, props.streaming);
 

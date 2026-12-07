@@ -8,6 +8,7 @@ export type Health = {
   model?: string;
   key: "configured" | "missing";
   tools: string[];
+  revision?: number;
 };
 
 export type Config = {
@@ -19,6 +20,7 @@ export type Config = {
   key: "configured" | "missing";
   dataDir: string;
   tools: string[];
+  revision?: number;
   manifest: string;
 };
 

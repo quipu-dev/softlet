@@ -10,7 +10,6 @@ A cell is one folder. `node start.js` is the whole interface.
 ```sh
 pnpm install
 node start.js            # rebuilds dist/, serves http://127.0.0.1:4319
-node start.js --watch    # same, plus rebuild + restart on source change
 pnpm dev                 # the same host from source (tsx), no build
 ```
 
@@ -27,8 +26,10 @@ directory and no instance manager — the folder is the software.
   memory, not software state — switching never changes the sources.
 - **设置**: model and key status, storage path, versions, theme, and
   *退出并重建* for the loop of editing `packages/` and restarting.
-- **编辑**: the four tools (`read`, `write`, `edit`, `shell`) work on the whole
-  cell. Writes land immediately; there is no candidate, no approval, no rollback.
+- **编辑**: the five tools (`read`, `write`, `edit`, `shell`, `apply`) work on the
+  whole cell. Writes land immediately; there is no candidate, no approval, no
+  rollback. `apply` rebuilds the artifacts and the page reloads itself — the
+  agent decides when a change becomes visible, not a file watcher.
 
 ## Making another cell
 
@@ -45,7 +46,7 @@ is the baseline for outside repair. No lineage is recorded.
 ## Verify
 
 ```sh
-pnpm verify      # build + typecheck + 311 tests + HTTP smoke
+pnpm verify      # build + typecheck + 319 tests + HTTP smoke
 pnpm test        # unit tests only; they run even when the build is broken
 pnpm walkthrough # CDP browser pass (needs a running cell and headless Chrome)
 ```

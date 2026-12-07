@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getJson, postJson, streamChat, type ChatEvent, type Config, type Item, type SessionSummary } from "./api.js";
+import { usePersistentState } from "./hooks/usePersistentState.js";
 import { Chat } from "./components/Chat.js";
 import { Sessions } from "./components/Sessions.js";
 import { Settings } from "./components/Settings.js";
@@ -48,8 +49,8 @@ export function App() {
   const [current, setCurrent] = useState("");
   const [items, setItems] = useState<Item[]>([]);
   const [streaming, setStreaming] = useState(false);
-  const [panel, setPanel] = useState(false);
-  const [tab, setTab] = useState<"chat" | "sessions">("chat");
+  const [panel, setPanel] = usePersistentState("cell.panel", false);
+  const [tab, setTab] = usePersistentState<"chat" | "sessions">("cell.tab", "chat");
   const [error, setError] = useState<string | undefined>(undefined);
   const [offline, setOffline] = useState(false);
   const abort = useRef<AbortController | null>(null);
@@ -79,15 +80,27 @@ export function App() {
     })();
   }, [refreshSessions, loadHistory]);
 
-  // A watched cell restarts under the page; the shell comes back on its own.
+  // The cell rebuilds on demand: a new revision means the shell under this page
+  // was replaced, so pick it up. A cell that restarts comes back the same way.
   useEffect(() => {
     let cancelled = false;
+    let known: number | undefined;
     let missed = false;
     const tick = async (): Promise<void> => {
       try {
         const response = await fetch("/health", { cache: "no-store" });
         if (!response.ok) throw new Error(String(response.status));
-        if (missed && !cancelled) window.location.reload();
+        const health = (await response.json()) as { revision?: number };
+        if (cancelled) return;
+        if (missed) {
+          window.location.reload();
+          return;
+        }
+        if (known !== undefined && health.revision !== known) {
+          window.location.reload();
+          return;
+        }
+        known = health.revision;
       } catch {
         if (!cancelled) {
           missed = true;
@@ -95,6 +108,7 @@ export function App() {
         }
       }
     };
+    void tick();
     const timer = setInterval(() => void tick(), 2000);
     return () => {
       cancelled = true;
@@ -225,7 +239,7 @@ export function App() {
         </header>
 
         {tab === "chat" ? (
-          <Chat items={items} streaming={streaming} error={error} onSend={send} onStop={stop} />
+          <Chat key={current} sessionId={current} items={items} streaming={streaming} error={error} onSend={send} onStop={stop} />
         ) : (
           <Sessions
             sessions={sessions}

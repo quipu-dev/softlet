@@ -12,7 +12,7 @@ import {
 import { createDeepSeekConversationPlanner, withRunSignal, type ConversationRecord } from "@softlet/planner";
 import type { SessionFile } from "@softlet/session";
 import { buildSystemPrompt } from "./prompt.js";
-import { CELL_TOOL_NAMES, createCellTools } from "./tools.js";
+import { CELL_TOOL_NAMES, createCellTools, type ApplyResult } from "./tools.js";
 import { projectConversation } from "./conversation.js";
 
 export type CellProfile = {
@@ -41,11 +41,18 @@ export class CellRunner {
   readonly #apiKey?: string;
   readonly #name: string;
   readonly #profile: CellProfile;
+  readonly #onApply?: () => Promise<ApplyResult>;
 
-  constructor(options: { name: string; apiKey?: string; profile: CellProfile }) {
+  constructor(options: {
+    name: string;
+    apiKey?: string;
+    profile: CellProfile;
+    onApply?: () => Promise<ApplyResult>;
+  }) {
     this.#name = options.name;
     this.#apiKey = options.apiKey;
     this.#profile = options.profile;
+    this.#onApply = options.onApply;
   }
 
   get ready(): boolean {
@@ -98,7 +105,11 @@ export class CellRunner {
     });
 
     let changed = false;
-    const tools = createCellTools({ cellRoot, onChange: () => (changed = true) });
+    const tools = createCellTools({
+      cellRoot,
+      onChange: () => (changed = true),
+      ...(this.#onApply === undefined ? {} : { onApply: this.#onApply })
+    });
     const engine = createAgentEngine({
       planner,
       policy: new BasicPolicy({

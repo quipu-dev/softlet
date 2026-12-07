@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { dirname, relative, resolve } from "node:path";
 import { ToolRegistry, type JsonObject } from "@softlet/kernel";
 
-export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell"] as const;
+export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell", "apply"] as const;
 
 export type CellToolName = (typeof CELL_TOOL_NAMES)[number];
 
@@ -32,8 +32,17 @@ export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: s
   shell: {
     snippet: "在 cell 根目录里跑命令，默认 30 秒超时，返回 stdout/stderr/exitCode。",
     guidelines: ["命令在 cell 根目录执行；边界是 OS 权限，不是工具。"]
+  },
+  apply: {
+    snippet: "重建产物并让页面刷新；返回构建日志。",
+    guidelines: [
+      "改完一批源码再调用 apply，它会把构建错误原样返回；失败时页面保持旧版本。",
+      "apply 只重建产物；改了服务端路由或入口要再让使用者重启（POST /api/restart）。"
+    ]
   }
 };
+
+export type ApplyResult = { ok: boolean; revision: number; log: string };
 
 const MAX_READ = 48_000;
 const MAX_WRITE = 200_000;
@@ -43,6 +52,8 @@ export type CellToolsOptions = {
   cellRoot: string;
   /** Called after a change that may affect what the browser shows. */
   onChange?: () => void;
+  /** Rebuild the artifacts and bump the revision the page watches. */
+  onApply?: () => Promise<ApplyResult>;
 };
 
 export function createCellTools(options: CellToolsOptions): ToolRegistry {
@@ -168,6 +179,20 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
         stdout: result.stdout.slice(0, MAX_SHELL_OUTPUT),
         stderr: result.stderr.slice(0, MAX_SHELL_OUTPUT)
       } as unknown as JsonObject;
+    }
+  });
+
+  registry.register({
+    name: "apply",
+    description: "重建产物并让页面刷新；返回构建日志。改完 packages/ 后调用；构建失败时页面保持旧版本。",
+    inputSchema: { type: "object", additionalProperties: false, properties: {} },
+    sideEffectLevel: "write",
+    requiredScopes: [],
+    execute: async () => {
+      if (options.onApply === undefined) throw new Error("apply_unavailable");
+      const result = await options.onApply();
+      if (result.ok) options.onChange?.();
+      return result as unknown as JsonObject;
     }
   });
 

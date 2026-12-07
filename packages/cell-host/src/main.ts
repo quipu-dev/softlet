@@ -5,13 +5,16 @@
  * conversation as messages, and lets errors surface; it does not judge whether
  * a change was correct.
  */
+import { execFile } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { promisify } from "node:util";
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSession, currentSession, deleteSession, listSessions, selectSession, type SessionRecord } from "@softlet/session";
 import { CellRunner, type CellProfile } from "./runner.js";
+import type { ApplyResult } from "./tools.js";
 
 type Manifest = {
   manifestVersion?: number;
@@ -53,9 +56,34 @@ const profile: CellProfile = {
 };
 
 const apiKey = readApiKey();
-const runner = new CellRunner({ name: manifest.name, apiKey, profile });
-const tools = ["read", "write", "edit", "shell"];
+const tools = ["read", "write", "edit", "shell", "apply"];
+const run = promisify(execFile);
+/** Bumped after a successful rebuild; the page watches it and reloads. */
+let revision = 0;
 let busy = false;
+
+/**
+ * Rebuild the artifacts through the launcher and report what happened. The
+ * running process keeps the old code, so a server change still needs a restart;
+ * what this buys is that the *page* can pick up a new shell on demand.
+ */
+async function applyBuild(): Promise<ApplyResult> {
+  try {
+    const { stdout, stderr } = await run(process.execPath, [join(CELL_ROOT, "start.js"), "--build-only"], {
+      cwd: CELL_ROOT,
+      timeout: 180_000,
+      maxBuffer: 8 * 1024 * 1024
+    });
+    revision += 1;
+    return { ok: true, revision, log: `${stdout}${stderr}`.slice(-4000) };
+  } catch (error) {
+    const failure = error as { stdout?: string; stderr?: string; message?: string };
+    const log = `${failure.stdout ?? ""}${failure.stderr ?? ""}`.slice(-4000);
+    return { ok: false, revision, log: log === "" ? String(failure.message ?? error) : log };
+  }
+}
+
+const runner = new CellRunner({ name: manifest.name, apiKey, profile, onApply: applyBuild });
 
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -230,7 +258,8 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       planner: runner.ready ? "ai" : "none",
       model: runner.ready ? profile.model : undefined,
       key: apiKey === undefined ? "missing" : "configured",
-      tools
+      tools,
+      revision
     });
     return;
   }
@@ -245,6 +274,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       key: apiKey === undefined ? "missing" : "configured",
       dataDir,
       tools,
+      revision,
       manifest: "agent.json"
     });
     return;
@@ -303,6 +333,13 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
 
   if (req.method === "POST" && url.pathname === "/api/chat") {
     await chat(req, res);
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/apply") {
+    if (busy) throw new HttpError(409, "another_turn_is_running");
+    const result = await applyBuild();
+    send(res, result.ok ? 200 : 500, result);
     return;
   }
 

@@ -9,7 +9,9 @@ export default defineConfig({
   base: "/",
   plugins: [react()],
   build: {
-    outDir: resolve(process.env.OUT_DIR ?? "dist", "shell"),
+    // Relative to this file, not to the shell that ran the build: a manual
+    // `vite build` from anywhere must land in the same artifact root.
+    outDir: process.env.OUT_DIR === undefined ? resolve(import.meta.dirname, "../../dist/cell-host/shell") : resolve(process.env.OUT_DIR, "shell"),
     emptyOutDir: true
   }
 });

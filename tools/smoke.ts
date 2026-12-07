@@ -59,7 +59,17 @@ try {
   // The current session cannot be deleted; the other one can.
   await post(`${base}/api/sessions/delete`, { id: second.current });
 
-  console.log(`smoke ok: ${health.cell} port=${port} tools=${(config.tools ?? []).length}`);
+  // The agent decides when a rebuild becomes visible; the page watches this.
+  const before = (await (await fetch(`${base}/health`)).json()) as { revision?: number };
+  const applied = (await post(`${base}/api/apply`, {})) as { ok?: boolean; revision?: number; log?: string };
+  if (applied.ok !== true) throw new Error(`apply failed: ${String(applied.log).slice(-300)}`);
+  if (typeof before.revision !== "number" || applied.revision !== before.revision + 1) {
+    throw new Error(`revision did not advance: ${String(before.revision)} -> ${String(applied.revision)}`);
+  }
+  const after = await fetch(`${base}/`);
+  if (after.status !== 200) throw new Error(`shell gone after apply: ${after.status}`);
+
+  console.log(`smoke ok: ${health.cell} port=${port} tools=${(config.tools ?? []).length} revision=${String(applied.revision)}`);
   console.log(`ui: ${ui.status} ${ui.headers.get("content-type")}`);
 } finally {
   child.kill("SIGTERM");
