@@ -16,11 +16,12 @@ A cell is one folder, one software, runnable without this repo:
 pnpm cell:new ../my-cell --name my-cell
 pnpm cell:check ../my-cell     # contract + boot check
 pnpm cell:detach ../my-cell    # copy elsewhere, mask the repo, prove it lives
-cd ../my-cell && pnpm start
+cd ../my-cell && node start.js # temporary port, address in .softlet/run.json
 ```
 
-Layout, manifest fields and endpoints of the current implementation are frozen in [docs/cell-v1.md](docs/cell-v1.md); the target contract is [docs/cell-v2.md](docs/cell-v2.md).
-The cell has no build step: `app/` is plain source served directly, and the key
+Layout, manifest fields, build and runtime contract are in [docs/cell-v2.md](docs/cell-v2.md).
+The cell ships its own `packages/` sources and real `node_modules`, rebuilds
+`dist/` on start, and keeps `app/` as plain source served directly. The key
 stays outside the folder. Writes land in `app/` immediately; the conversation is
 kept as messages, and a cell can hold several sessions and switch between them.
 
@@ -67,7 +68,7 @@ answers — the page does not grow. `GET /health` says which planner is wired.
 ## Verify
 
 ```sh
-pnpm verify      # build + typecheck + 331 tests + HTTP smoke
+pnpm verify      # build + typecheck + 378 tests + HTTP smoke
 pnpm e2e:m1      # grow -> restart -> approve -> insert -> restart -> still there
 pnpm e2e:live    # same loop against the configured model (skips without a key)
 pnpm e2e:stream  # streaming acceptance: time-to-first-token, frame mix, page grew

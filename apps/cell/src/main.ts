@@ -6,20 +6,20 @@
  * a change was correct.
  */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSession, currentSession, deleteSession, listSessions, selectSession, type SessionRecord } from "@softlet/session";
 import { CellRunner, type CellProfile } from "./runner.js";
-import { verifyCore } from "./core.js";
 
 type Manifest = {
   manifestVersion?: number;
   name: string;
   version?: string;
-  core?: { version?: string; hash?: string };
-  app?: { root?: string };
+  source?: string;
+  out?: string;
+  data?: string;
   runtime?: { entry?: string; port?: number };
   model?: {
     provider?: string;
@@ -31,12 +31,14 @@ type Manifest = {
   };
 };
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const manifest = JSON.parse(readFileSync(join(ROOT, "agent.json"), "utf8")) as Manifest;
-const appRoot = join(ROOT, manifest.app?.root ?? "app");
-const shellRoot = join(ROOT, "core", "shell");
-const dataDir = process.env.SOFTLET_HOME ?? join(ROOT, "data");
-const port = Number(process.env.PORT ?? manifest.runtime?.port ?? 4319);
+// The launcher exports this so the entry can be started from any directory;
+// the fallback walks out of `dist/<package>/`.
+const CELL_ROOT = process.env.SOFTLET_CELL_ROOT ?? resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const manifest = JSON.parse(readFileSync(join(CELL_ROOT, "agent.json"), "utf8")) as Manifest;
+const appRoot = join(CELL_ROOT, "app");
+const shellRoot = join(dirname(fileURLToPath(import.meta.url)), "shell");
+const dataDir = process.env.SOFTLET_HOME ?? join(CELL_ROOT, manifest.data ?? "data");
+const port = Number(process.env.PORT ?? manifest.runtime?.port ?? 0);
 let session = currentSession(dataDir, manifest.name);
 
 const profile: CellProfile = {
@@ -49,7 +51,6 @@ const profile: CellProfile = {
 
 const apiKey = readApiKey();
 const runner = new CellRunner({ name: manifest.name, apiKey, profile });
-const coreStatus = verifyCore(ROOT);
 let busy = false;
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -214,8 +215,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       planner: runner.ready ? "ai" : "none",
       model: runner.ready ? profile.model : undefined,
       key: apiKey === undefined ? "missing" : "configured",
-      tools: ["read", "write", "edit", "shell"],
-      core: coreStatus
+      tools: ["read", "write", "edit", "shell"]
     });
     return;
   }
@@ -313,10 +313,14 @@ const server: Server = createServer((req, res) => {
 server.listen(port, "127.0.0.1", () => {
   const address = server.address();
   const actual = typeof address === "object" && address !== null ? address.port : port;
+  // The launcher reports `starting`; the running cell reports its real address.
+  mkdirSync(join(CELL_ROOT, ".softlet"), { recursive: true });
+  writeFileSync(
+    join(CELL_ROOT, ".softlet", "run.json"),
+    `${JSON.stringify({ state: "listening", pid: process.pid, port: actual, startedAt: new Date().toISOString() }, null, 2)}\n`
+  );
   console.log(`cell ${manifest.name} on http://127.0.0.1:${actual}`);
   if (!runner.ready) console.warn("model: no API key; chat is disabled until DEEPSEEK_API_KEY is set");
-  if (coreStatus === "mismatch") console.warn("core: hash mismatch; the cell still serves, but core changed");
-  if (coreStatus === "unrecorded") console.warn("core: no recorded hash");
 });
 
 function shutdown(): void {

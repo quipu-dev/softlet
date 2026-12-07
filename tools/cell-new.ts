@@ -1,24 +1,23 @@
 /**
  * Scaffold one cell outside the repo.
  *
- * The cell is a folder that runs on its own: prebuilt runtime packages in
- * `vendor/`, a compiled `core/main.js`, an editable `app/` with no build step,
- * and an `agent.json` manifest. The repo is not referenced after scaffolding.
+ * A cell is a folder that runs with `node start.js`: `packages/` holds the
+ * runtime sources, `dist/` is rebuilt from them, `app/` is the editable
+ * software, and `node_modules/` travels with the folder. The repo is not
+ * referenced after scaffolding.
  *
  *   pnpm cell:new /path/to/my-cell [--name my-cell] [--port 4319]
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createServer as createNetServer } from "node:net";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync, spawn } from "node:child_process";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { tmpdir } from "node:os";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const PACKAGES = ["kernel", "planner", "session"] as const;
-const FILES = ["LICENSE", "NOTICE", "PROVENANCE.md", "README.md", "slot.schema.json"];
+const TEMPLATE = join(ROOT, "apps", "cell");
+const RUNTIME_PACKAGES = ["kernel", "planner", "session"] as const;
 
-type Options = { target: string; name: string; port: number };
+type Options = { target: string; name: string; port?: number };
 
 function fail(message: string): never {
   console.error(`cell:new: ${message}`);
@@ -28,7 +27,7 @@ function fail(message: string): never {
 function parseArgs(argv: string[]): Options {
   const positional: string[] = [];
   let name: string | undefined;
-  let port = 4319;
+  let port: number | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -38,7 +37,7 @@ function parseArgs(argv: string[]): Options {
       if (name === undefined || name === "") fail("--name needs a value");
     } else if (arg === "--port") {
       const value = Number(argv[++index]);
-      if (!Number.isInteger(value) || value < 0 || value > 65535) fail("--port must be an integer");
+      if (!Number.isInteger(value) || value < 1 || value > 65535) fail("--port must be an integer between 1 and 65535");
       port = value;
     } else if (arg.startsWith("--")) {
       fail(`unknown option ${arg}`);
@@ -52,143 +51,121 @@ function parseArgs(argv: string[]): Options {
   if (positional.length > 1) fail("one target directory at a time");
 
   const resolved = resolve(target);
-  if (resolved === ROOT || resolved.startsWith(ROOT + sep)) {
-    fail("target must be outside the repo");
-  }
-  if (existsSync(resolved) && readdirSync(resolved).length > 0) {
-    fail(`${resolved} is not empty`);
-  }
+  if (resolved === ROOT || resolved.startsWith(ROOT + sep)) fail("target must be outside the repo");
+  if (existsSync(resolved) && readdirSync(resolved).length > 0) fail(`${resolved} is not empty`);
 
-  return { target: resolved, name: name ?? basename(resolved), port };
+  return { target: resolved, name: name ?? basename(resolved), ...(port === undefined ? {} : { port }) };
 }
 
-function ensureBuilt(): void {
-  // Always rebuild the runtime packages: a stale dist would be packaged into
-  // the cell while the repo's source has already moved on.
-  execFileSync(
-    "pnpm",
-    ["--filter", "@softlet/kernel", "--filter", "@softlet/planner", "--filter", "@softlet/session", "build"],
-    { cwd: ROOT, stdio: "inherit" }
-  );
-}
-
-function tarballName(name: string): string {
-  return `${name.replace("@", "").replace("/", "-")}-0.0.0.tgz`;
-}
-
-function packPackage(name: string, stageRoot: string, outDir: string): string {
-  const source = join(ROOT, "packages", name);
-  const stage = join(stageRoot, name, "package");
-  mkdirSync(stage, { recursive: true });
-
-  const manifest = JSON.parse(readFileSync(join(source, "package.json"), "utf8")) as {
-    name: string;
-    version: string;
-    dependencies?: Record<string, string>;
-    peerDependencies?: Record<string, string>;
-    optionalDependencies?: Record<string, string>;
+function readRepoManifest(): { version: string; typesVersion: string } {
+  const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
     devDependencies?: Record<string, string>;
-    scripts?: Record<string, string>;
   };
-  for (const field of ["dependencies", "peerDependencies", "optionalDependencies"] as const) {
-    const deps = manifest[field];
-    if (deps === undefined) continue;
-    for (const [dep, spec] of Object.entries(deps)) {
-      if (spec.startsWith("workspace:")) deps[dep] = "0.0.0";
-    }
-  }
-  delete manifest.devDependencies;
-  delete manifest.scripts;
-  writeFileSync(join(stage, "package.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-
-  cpSync(join(source, "dist"), join(stage, "dist"), {
-    recursive: true,
-    filter: (path) => !path.includes(`${sep}__tests__${sep}`) && !path.endsWith(".map")
-  });
-  for (const file of FILES) {
-    const from = join(source, file);
-    if (existsSync(from) && statSync(from).isFile()) cpSync(from, join(stage, file));
-  }
-
-  const tarball = join(outDir, tarballName(manifest.name));
-  execFileSync("tar", ["czf", tarball, "-C", join(stageRoot, name), "package"]);
-  return tarballName(manifest.name);
+  return {
+    version: "0.1.0",
+    typesVersion: manifest.devDependencies?.["@types/node"] ?? "^24.0.0"
+  };
 }
 
-function compileHost(target: string): void {
-  mkdirSync(join(target, "core"), { recursive: true });
-  const sources = readdirSync(join(ROOT, "apps/cell/src"))
-    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
-    .map((file) => join(ROOT, "apps/cell/src", file));
-  execFileSync(
-    "pnpm",
-    [
-      "exec", "tsc",
-      ...sources,
-      "--rootDir", join(ROOT, "apps/cell/src"),
-      "--outDir", join(target, "core"),
-      "--module", "NodeNext",
-      "--moduleResolution", "NodeNext",
-      "--target", "ES2022",
-      "--lib", "ES2022",
-      "--types", "node",
-      "--skipLibCheck",
-      "--strict",
-      "--declaration", "false",
-      "--sourceMap", "false"
-    ],
-    { cwd: ROOT, stdio: "inherit" }
+/** Source trees travel; build output and installed deps do not. */
+function copySources(from: string, to: string): void {
+  cpSync(from, to, {
+    recursive: true,
+    filter: (path) => {
+      const name = basename(path);
+      if (name === "node_modules" || name === "dist") return false;
+      if (name.endsWith(".tsbuildinfo")) return false;
+      return !path.includes(`${sep}.git${sep}`);
+    }
+  });
+}
+
+function writeCellTsconfig(packageDir: string): void {
+  writeFileSync(
+    join(packageDir, "tsconfig.cell.json"),
+    `${JSON.stringify(
+      {
+        extends: "./tsconfig.json",
+        exclude: ["src/**/*.test.ts", "src/**/*.test.tsx", "src/**/__tests__/**", "test/**"]
+      },
+      null,
+      2
+    )}\n`
   );
 }
 
-function writeManifest(target: string, name: string, port: number): void {
-  const template = readFileSync(join(ROOT, "apps/cell/agent.json"), "utf8");
-  const manifest = template.replaceAll("__NAME__", name).replaceAll("__PORT__", String(port));
-  writeFileSync(join(target, "agent.json"), manifest);
+function writeCellHostPackage(target: string): void {
+  const dir = join(target, "packages", "cell-host");
+  mkdirSync(dir, { recursive: true });
+  cpSync(join(TEMPLATE, "src"), join(dir, "src"), { recursive: true });
+  cpSync(join(TEMPLATE, "shell"), join(dir, "shell"), { recursive: true });
+  cpSync(join(TEMPLATE, "package.json"), join(dir, "package.json"));
+  writeFileSync(
+    join(dir, "tsconfig.json"),
+    `${JSON.stringify(
+      {
+        extends: "../../tsconfig.base.json",
+        compilerOptions: { rootDir: "src", outDir: "dist", declaration: false, declarationMap: false, sourceMap: false },
+        include: ["src/**/*.ts"]
+      },
+      null,
+      2
+    )}\n`
+  );
 }
 
-function writePackageJson(target: string, name: string, tarballs: string[]): void {
-  const dependencies: Record<string, string> = {};
-  for (const tarball of tarballs) dependencies[`@softlet/${tarball.split("-")[1]}`] = `file:vendor/${tarball}`;
-  const pkg = {
-    name: `cell-${name}`,
-    private: true,
-    version: "0.1.0",
-    type: "module",
-    scripts: {
-      start: "node core/main.js",
-      status: "node core/cli.js status",
-      replay: "node core/cli.js replay"
-    },
-    dependencies
+function writeManifest(options: Options): void {
+  const manifest = JSON.parse(readFileSync(join(TEMPLATE, "agent.json"), "utf8")) as {
+    name: string;
+    runtime: { entry: string; port?: number };
   };
-  writeFileSync(join(target, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
-
-  const overrides = Object.entries(dependencies)
-    .map(([dep, spec]) => `  "${dep}": "${spec}"`)
-    .join("\n");
-  writeFileSync(join(target, "pnpm-workspace.yaml"), `overrides:\n${overrides}\n`);
+  manifest.name = options.name;
+  if (options.port !== undefined) manifest.runtime.port = options.port;
+  writeFileSync(join(options.target, "agent.json"), `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
-async function freePort(): Promise<number> {
-  return new Promise((resolvePort) => {
-    const server = createNetServer();
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address();
-      const port = typeof address === "object" && address !== null ? address.port : 0;
-      server.close(() => resolvePort(port));
-    });
-  });
+function writeRootPackage(options: Options): void {
+  const repo = readRepoManifest();
+  const dependencies: Record<string, string> = {};
+  for (const name of ["cell-host", ...RUNTIME_PACKAGES]) dependencies[`@softlet/${name}`] = "workspace:*";
+
+  writeFileSync(
+    join(options.target, "package.json"),
+    `${JSON.stringify(
+      {
+        name: `cell-${options.name}`,
+        private: true,
+        version: repo.version,
+        type: "module",
+        scripts: {
+          start: "node start.js",
+          status: "node dist/cell-host/cli.js status",
+          replay: "node dist/cell-host/cli.js replay"
+        },
+        dependencies,
+        devDependencies: { "@types/node": repo.typesVersion, typescript: "~5.9.3" }
+      },
+      null,
+      2
+    )}\n`
+  );
+  // Flat, real directories: the compiled code in `dist/` must resolve the same
+  // dependencies a copied folder carries, without a store to link against.
+  writeFileSync(join(options.target, "pnpm-workspace.yaml"), "packages:\n  - packages/*\nnodeLinker: hoisted\n");
 }
 
+function install(target: string): void {
+  console.log("cell:new: installing dependencies");
+  execFileSync("pnpm", ["install"], { cwd: target, stdio: "inherit" });
+}
+
+/** Run the real gesture: `node start.js`, then read the address it recorded. */
 async function smoke(target: string): Promise<void> {
-  const port = await freePort();
-  const child = spawn("node", ["core/main.js"], {
+  console.log("cell:new: smoke testing `node start.js`");
+  const child = spawn(process.execPath, ["start.js"], {
     cwd: target,
     env: {
       ...process.env,
-      PORT: String(port),
-      SOFTLET_HOME: join(target, "data"),
       SOFTLET_CREDENTIALS: join(target, "no-credentials"),
       DEEPSEEK_API_KEY: ""
     },
@@ -198,64 +175,71 @@ async function smoke(target: string): Promise<void> {
   child.stdout?.on("data", (chunk) => (output += String(chunk)));
   child.stderr?.on("data", (chunk) => (output += String(chunk)));
 
-  const deadline = Date.now() + 15_000;
   try {
+    const deadline = Date.now() + 90_000;
     while (Date.now() < deadline) {
-      try {
-        const response = await fetch(`http://127.0.0.1:${port}/health`);
-        if (response.ok) {
+      if (child.exitCode !== null) throw new Error(`start.js exited with ${child.exitCode}\n${output}`);
+      const run = readRun(target);
+      if (run?.state === "listening" && typeof run.port === "number") {
+        const response = await fetch(`http://127.0.0.1:${run.port}/health`).catch(() => undefined);
+        if (response?.ok === true) {
           const health = (await response.json()) as { ok?: boolean; cell?: string };
           if (health.ok === true) return;
         }
-      } catch {
-        // not listening yet
       }
-      await new Promise((resolveWait) => setTimeout(resolveWait, 150));
+      await new Promise((wait) => setTimeout(wait, 200));
     }
     throw new Error(`health check timed out\n${output}`);
   } finally {
     child.kill("SIGTERM");
-    await new Promise((resolveWait) => setTimeout(resolveWait, 300));
-    if (!child.killed) child.kill("SIGKILL");
+    await new Promise((wait) => setTimeout(wait, 400));
+    if (child.exitCode === null) child.kill("SIGKILL");
+  }
+}
+
+function readRun(target: string): { state?: string; port?: number } | undefined {
+  const path = join(target, ".softlet", "run.json");
+  if (!existsSync(path)) return undefined;
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as { state?: string; port?: number };
+  } catch {
+    return undefined;
   }
 }
 
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
-  ensureBuilt();
-
   const target = options.target;
-  const stageRoot = join(tmpdir(), `softlet-cell-${process.pid}-${Date.now()}`);
+
   try {
-    mkdirSync(join(target, "vendor"), { recursive: true });
+    mkdirSync(join(target, "packages"), { recursive: true });
     mkdirSync(join(target, "data"), { recursive: true });
 
-    const tarballs = PACKAGES.map((name) => packPackage(name, stageRoot, join(target, "vendor")));
-    compileHost(target);
-    cpSync(join(ROOT, "apps/cell/app"), join(target, "app"), { recursive: true });
-    cpSync(join(ROOT, "apps/cell/shell"), join(target, "core", "shell"), { recursive: true });
-    cpSync(join(ROOT, "apps/cell/AGENTS.md"), join(target, "AGENTS.md"));
-    writeManifest(target, options.name, options.port);
-    writePackageJson(target, options.name, tarballs);
+    for (const name of RUNTIME_PACKAGES) {
+      const dest = join(target, "packages", name);
+      copySources(join(ROOT, "packages", name), dest);
+      writeCellTsconfig(dest);
+    }
 
-    console.log(`cell:new: installing dependencies in ${relative(process.cwd(), target) || "."}`);
-    execFileSync("pnpm", ["install"], { cwd: target, stdio: "inherit" });
+    writeCellHostPackage(target);
+    writeCellTsconfig(join(target, "packages", "cell-host"));
+    cpSync(join(TEMPLATE, "app"), join(target, "app"), { recursive: true });
+    cpSync(join(TEMPLATE, "start.js"), join(target, "start.js"));
+    cpSync(join(ROOT, "tsconfig.base.json"), join(target, "tsconfig.base.json"));
+    cpSync(join(TEMPLATE, "AGENTS.md"), join(target, "AGENTS.md"));
+    writeManifest(options);
+    writeRootPackage(options);
 
-    // The manifest and vendor are complete now; record the hash the cell verifies at boot.
-    execFileSync("node", [join("core", "cli.js"), "seal"], { cwd: target, stdio: "inherit" });
-
-    console.log("cell:new: smoke testing");
+    install(target);
     await smoke(target);
 
     console.log(`\ncell ready: ${target}`);
-    console.log(`  cd ${target} && pnpm start`);
-    console.log(`  open http://127.0.0.1:${options.port}`);
+    console.log("  cd <cell> && node start.js");
+    console.log("  address: .softlet/run.json");
     console.log("  key: export DEEPSEEK_API_KEY=... (never inside the cell)");
   } catch (error) {
     rmSync(target, { recursive: true, force: true });
     throw error;
-  } finally {
-    rmSync(stageRoot, { recursive: true, force: true });
   }
 }
 

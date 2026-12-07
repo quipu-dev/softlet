@@ -4,12 +4,11 @@
  *
  *   pnpm cell:detach <cell-dir> [--live] [--keep]
  *
- * The copy is checked for repo references, then sealed core, direct edits,
- * failure visibility and the HTTP surface are exercised inside an environment
- * that has no repo path and no inherited secrets.
+ * The copy is checked for repo references, rebuilt from its own sources, then
+ * booted, directly edited and (with --live) driven by a real model — all inside
+ * an environment that has no repo path and no inherited secrets.
  */
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { createServer as createNetServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
@@ -27,7 +26,7 @@ if (target === undefined) {
 }
 
 const source = resolve(target);
-if (!existsSync(join(source, "agent.json")) || !existsSync(join(source, "core", "main.js"))) {
+if (!existsSync(join(source, "agent.json")) || !existsSync(join(source, "start.js"))) {
   console.error(`cell:detach: ${source} is not a cell`);
   process.exit(2);
 }
@@ -43,7 +42,6 @@ const stage = mkdtempSync(join(tmpdir(), "softlet-detach-"));
 const cell = join(stage, "cell");
 const home = join(cell, ".detach-home");
 const temp = join(cell, ".detach-tmp");
-const port = await freePort();
 const bwrap = canBwrap();
 let server: ChildProcess | undefined;
 
@@ -52,7 +50,8 @@ try {
     recursive: true,
     preserveTimestamps: true,
     verbatimSymlinks: true,
-    filter: (path) => !path.includes(`${sep}.softlet${sep}check${sep}`) && !path.includes(`${sep}.detach-`)
+    filter: (path) =>
+      !path.includes(`${sep}.softlet${sep}`) && !path.includes(`${sep}.detach-`) && !path.includes(`${sep}.git${sep}`)
   });
   mkdirSync(home, { recursive: true });
   mkdirSync(temp, { recursive: true });
@@ -68,7 +67,7 @@ try {
       continue;
     }
     if (!stat.isFile() || stat.size > 512 * 1024) continue;
-    if (/\.(tgz|png|ico|woff2)$/.test(file)) continue;
+    if (/\.(tgz|png|ico|woff2|map)$/.test(file)) continue;
     const text = readFileSync(file, "utf8");
     if (text.includes(REPO) || text.includes(REPO + sep)) referenced.push(relative(cell, file));
   }
@@ -84,25 +83,29 @@ try {
     LANG: "C.UTF-8"
   };
 
-  const verified = run(["core/cli.js", "verify"], env);
-  check(verified.code === 0 && verified.stdout.includes("core ok"), `core verifies in the copy${verified.code === 0 ? "" : `: ${verified.stderr.slice(-200)}`}`);
+  // 3. Artifacts are not shipped: the copy rebuilds them from its own sources.
+  rmSync(join(cell, "dist"), { recursive: true, force: true });
 
-  // 3. Boot the copy and read its surface.
   const key = live ? readKey() : undefined;
-  server = spawnIn(["core/main.js"], env, {
-    PORT: String(port),
+  server = spawnIn(env, {
     SOFTLET_CREDENTIALS: join(cell, "no-credentials"),
     ...(key === undefined ? {} : { DEEPSEEK_API_KEY: key })
   });
   let output = "";
   server.stdout?.on("data", (chunk) => (output += String(chunk)));
   server.stderr?.on("data", (chunk) => (output += String(chunk)));
-  const health = await waitFor(async () => {
-    const response = await fetch(`http://127.0.0.1:${port}/health`).catch(() => undefined);
-    return response?.ok === true ? ((await response.json()) as Record<string, unknown>) : undefined;
-  }, 15_000);
-  check(health?.ok === true, `detached cell boots${health === undefined ? `\n${output.slice(-500)}` : ""}`);
-  check(health?.core === "ok", "health reports an intact core");
+
+  const run = await waitFor(() => {
+    const state = readRun();
+    return state?.state === "listening" && typeof state.port === "number" ? state : undefined;
+  }, 120_000);
+  check(run !== undefined, `detached cell rebuilds and boots${run === undefined ? `\n${output.slice(-600)}` : ""}`);
+  check(existsSync(join(cell, "dist", "cell-host", "main.js")), "the build produced dist/cell-host/main.js");
+
+  const port = run?.port ?? 0;
+  const health = (await json(`http://127.0.0.1:${port}/health`)) as Record<string, unknown> | undefined;
+  check(health?.ok === true, "health answers");
+  check(health?.core === undefined, "health reports no core hash");
 
   const app = await fetch(`http://127.0.0.1:${port}/app/`).catch(() => undefined);
   check(app?.status === 200, "app preview is served");
@@ -137,7 +140,7 @@ try {
   }
 } finally {
   if (server !== undefined) await stop(server);
-  rmSync(stage, { recursive: true, force: true });
+  if (!keep) rmSync(stage, { recursive: true, force: true });
 }
 
 if (problems.length > 0) {
@@ -149,7 +152,22 @@ if (problems.length > 0) {
 for (const step of steps) console.log(`PASS ${step}`);
 console.log(`PASS ${source} detached to ${keep ? stage : "a temporary copy"}`);
 console.log(`  repo masked: ${bwrap ? "yes" : "no (bwrap unavailable)"}`);
-if (!keep) rmSync(stage, { recursive: true, force: true });
+
+function readRun(): { state?: string; port?: number } | undefined {
+  const path = join(cell, ".softlet", "run.json");
+  if (!existsSync(path)) return undefined;
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as { state?: string; port?: number };
+  } catch {
+    return undefined;
+  }
+}
+
+async function json(url: string): Promise<Record<string, unknown> | undefined> {
+  const response = await fetch(url).catch(() => undefined);
+  if (response?.ok !== true) return undefined;
+  return (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined;
+}
 
 function canBwrap(): boolean {
   const result = spawnSync("bwrap", ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"], {
@@ -176,20 +194,14 @@ function wrapper(argv: string[]): { file: string; argv: string[] } {
   };
 }
 
-function spawnIn(argv: string[], env: Record<string, string>, extra: Record<string, string> = {}): ChildProcess {
-  const spec = wrapper(argv);
+function spawnIn(env: Record<string, string>, extra: Record<string, string> = {}): ChildProcess {
+  const spec = wrapper(["start.js"]);
   return spawn(spec.file, spec.argv, {
     cwd: cell,
     env: { ...env, ...extra },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true
   });
-}
-
-function run(argv: string[], env: Record<string, string>): { code: number; stdout: string; stderr: string } {
-  const spec = wrapper(argv);
-  const result = spawnSync(spec.file, spec.argv, { cwd: cell, env, encoding: "utf8", timeout: 120_000 });
-  return { code: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
 }
 
 async function stop(child: ChildProcess): Promise<void> {
@@ -203,7 +215,7 @@ async function stop(child: ChildProcess): Promise<void> {
   };
   if (child.exitCode !== null) return;
   signal("SIGTERM");
-  await new Promise((wait) => setTimeout(wait, 400));
+  await new Promise((wait) => setTimeout(wait, 500));
   if (child.exitCode === null) signal("SIGKILL");
   child.stdout?.destroy();
   child.stderr?.destroy();
@@ -235,23 +247,12 @@ function walk(root: string): string[] {
   return files;
 }
 
-function freePort(): Promise<number> {
-  return new Promise((done) => {
-    const net = createNetServer();
-    net.listen(0, "127.0.0.1", () => {
-      const address = net.address();
-      const value = typeof address === "object" && address !== null ? address.port : 0;
-      net.close(() => done(value));
-    });
-  });
-}
-
-async function waitFor<T>(probe: () => Promise<T | undefined>, timeout: number): Promise<T | undefined> {
+async function waitFor<T>(probe: () => T | undefined, timeout: number): Promise<T | undefined> {
   const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
-    const value = await probe();
+    const value = probe();
     if (value !== undefined) return value;
-    await new Promise((wait) => setTimeout(wait, 150));
+    await new Promise((wait) => setTimeout(wait, 200));
   }
   return undefined;
 }

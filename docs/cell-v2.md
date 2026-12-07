@@ -1,20 +1,21 @@
-# Cell v2：目标契约（未实现）
+# Cell 契约（manifestVersion 2）
 
-状态：设计稿。现行实现仍是 [cell-v1](cell-v1.md)；本文件描述白皮书 3.0 的方向。
+一个文件夹就是一个软件：可读源码、可重建产物、一条命令启动。
 
 ## 目录
 
 ```text
 <cell>/
-  packages/        # 唯一源码实体（运行时、harness、软件本体）
-  dist/            # 产物根；内部结构自由，可删除重建
-  data/            # 记忆：会话与数据，明文
-  node_modules/    # 依赖；随 cell 复制或按 lock 重装
+  packages/        # 唯一源码实体：kernel、planner、session、cell-host
+  dist/            # 唯一产物根；一个目录一个包，可随时删除重建
+  data/            # 记忆：会话，明文
+  node_modules/    # 依赖；平铺的真实文件，随文件夹复制
   agent.json       # 身份与启动契约
-  start.js         # 种子：检查依赖 → 重建过期产物 → 执行入口
+  start.js         # 启动器：依赖 → 重建 → 执行入口
+  .softlet/        # 运行痕迹：run.json（pid/端口/状态）、run.log
+  app/             # 可改的软件源码，无构建步骤
+  AGENTS.md        # 给在这个文件夹里工作的 agent 的说明
 ```
-
-`core/` 与 `app/` 只是默认模板在 `dist/` 里的子目录，不是契约。
 
 ## 清单
 
@@ -23,8 +24,8 @@
 | `manifestVersion` | 是 | `2` |
 | `name` | 是 | 细胞名 |
 | `version` | 否 | 软件版本 |
-| `runtime.entry` | 是 | 产物里的入口，相对 `dist/` |
-| `runtime.port` | 否 | 端口；缺省可用临时端口并写运行痕迹 |
+| `runtime.entry` | 是 | 产物里的入口，相对 cell 根，例如 `dist/cell-host/main.js` |
+| `runtime.port` | 否 | 端口；缺省绑定临时端口并写运行痕迹 |
 | `source` / `out` / `data` | 否 | 路径覆盖，默认 `packages` / `dist` / `data` |
 | `model.*` | 否 | 模型 profile；不含密钥 |
 
@@ -36,27 +37,34 @@
 node start.js
 ```
 
-1. 依赖缺失：明确报错，或按配置离线安装；
-2. `packages/` 比 `dist/` 新：重建；
+1. 依赖缺失：明确报错，并指出要跑 `pnpm install`；
+2. `packages/` 比 `dist/` 新或产物缺失：按依赖顺序重建；
 3. 执行 `runtime.entry`；
 4. 写运行痕迹（pid、端口、启动时间）。
 
-主代与子代使用同一个启动器；启动器本身必须小到可以由外部重写。
+主代与子代使用同一个启动器；启动器是纯 ESM、只用 `node:` 内置模块，小到可以由外部整个重写。
+
+## 构建
+
+- 启动器对 `packages/*` 做拓扑排序，逐个调用 `tsc`（`tsconfig.cell.json` 优先），产物落到 `dist/<包名>/`。
+- `dist/<包名>/package.json` 保留包名，`exports` 指向编译后的入口。
+- `node_modules/@softlet/*` 是指向 `../../dist/*` 的相对链接，Node 因此加载产物而不是源码。
+- 源码比产物新即重建；构建失败时错误进入 `.softlet/run.log`，进程以非零码退出。
 
 ## 运行契约
 
-1. **统一手势**：根目录固定有 `node start.js`。`start.js` 是薄启动器，内部可改，但文件名与参数语义不变；外部工具只依赖这一个手势。
+1. **统一手势**：根目录固定有 `node start.js`。`start.js` 内部可改，但文件名与参数语义不变；外部工具只依赖这一个手势。
 2. **端口**：`runtime.port` 可选。缺省绑定临时端口，把实际地址写入 `.softlet/run.json`；显式端口被占用时报错退出，不静默换端口。
 3. **崩溃可见**：入口的 stdout/stderr 追加到 `.softlet/run.log`；`run.json` 记录 `starting / listening / exited` 与 exitCode/signal；同一 cell 的第二个实例拒绝启动。
-4. **依赖自包含**：`node_modules` 必须是真实文件或可由 cell 内离线材料重建；不依赖指向全局 store 的符号链接，保证目录复制后断网仍能启动。
+4. **依赖自包含**：`pnpm-workspace.yaml` 里 `nodeLinker: hoisted`，`node_modules` 是真实文件；目录复制后断网仍能启动，不需要重装。
 
 ## 可选接口
 
 软件可以选择提供，也可以不提供：
 
-- `GET /health`：还活着吗；
+- `GET /health`：还活着吗，以及名字、模型、密钥状态；
 - `POST /api/chat` + SSE：对话；
-- `GET /api/history` / `/api/sessions`：会话；
+- `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；
 - 任意业务 API。
 
 它们不是平台协议，只是这个软件的接口。
@@ -65,9 +73,7 @@ node start.js
 
 复制文件夹即可。可以裁剪、可以只取部分源码、可以带或清空 `data/`；不记录来源、不继承权限。
 
-## 与 v1 的差异
+## 与主仓库的关系
 
-- 不再有 `core/`、`app/` 固定位置；不再有 `app/current`、世代、事务、回滚。
-- 不再有 `vendor/*.tgz`；运行时源码在 `packages/`。
-- 启动包含构建；构建由 agent 或启动器触发。
-- 恢复依赖外部读源码，不内建通道。
+生成的 cell 满足本契约（`pnpm cell:new` → `pnpm cell:check` → `pnpm cell:detach`）。
+主仓库本身仍是旧 M 宿主加模板 `apps/cell`；把它变成同一个契约下的全能 cell 是 ADR-0028 的方向，尚未实施。

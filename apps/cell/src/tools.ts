@@ -1,4 +1,4 @@
-/** The four C2 tools. They only touch `app/`; core, manifest and vendor are out of scope. */
+/** The four tools the model gets. They only touch `app/`; packages and manifest are out of scope. */
 import { exec } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";

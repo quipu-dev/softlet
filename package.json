@@ -7,7 +7,7 @@
   "scripts": {
     "build": "pnpm --filter @softlet/kernel build && pnpm --filter @softlet/schema build && pnpm --filter @softlet/session build && pnpm --filter @softlet/planner build && pnpm --filter @softlet/store build && pnpm --filter @softlet/web build",
     "build:web": "pnpm --filter @softlet/web build",
-    "typecheck": "pnpm -r typecheck",
+    "typecheck": "pnpm -r typecheck && tsc -p tsconfig.tools.json",
     "test": "vitest run",
     "test:watch": "vitest",
     "start": "pnpm build && tsx apps/host/src/main.ts",
