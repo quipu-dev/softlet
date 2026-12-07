@@ -87,7 +87,7 @@ node start.js --build-only  # 只构建，然后退出
 
 1. **统一手势**：根目录固定有 `node start.js`。`start.js` 内部可改，但文件名与参数语义不变；外部工具只依赖这一个手势。`--watch` 与 `--build-only` 是附加参数，不带参数时行为不变。
 2. **端口**：`runtime.port` 可选。缺省绑定临时端口，把实际地址写入 `.softlet/run.json`；显式端口被占用时报错退出，不静默换端口。
-3. **崩溃可见**：启动器与入口的 stdout/stderr（含构建失败）追加到 `.softlet/run.log`；`run.json` 记录 `starting / listening / exited` 与 exitCode/signal；同一 cell 的第二个实例拒绝启动。
+3. **崩溃可见**：启动器与入口的 stdout/stderr（含构建失败）追加到 `.softlet/run.log`，超过 1 MiB 轮转成 `run.log.1`；`run.json` 记录 `starting / listening / exited` 与 exitCode/signal；同一 cell 的第二个实例拒绝启动。进程消失（`kill -9`、崩溃）后，残留的 `run.json` 会被下一次启动接管；文件本身被写坏也不影响启动。
 4. **依赖自包含**：`pnpm-workspace.yaml` 里 `nodeLinker: hoisted`，`node_modules` 是真实文件；目录复制后断网仍能启动，不需要重装。
 
 ## 可选接口
@@ -102,6 +102,8 @@ node start.js --build-only  # 只构建，然后退出
 - 任意业务 API。
 
 会话是记忆，不是软件状态：切换会话不改变源码，两个会话的 `message/*` 互不可见。
+崩溃留下半行 JSON 时，读取跳过那一行并在 `run.log` 里说一句；下一次追加会另起一行，
+不会把新记录粘到残行上。
 一轮失败或被中止时，写一条 `message/notice`，同时写一行到 `.softlet/run.log`；
 历史不截断、不摘要。
 

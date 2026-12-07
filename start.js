@@ -22,6 +22,7 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -39,6 +40,16 @@ const MANIFEST = join(CELL, "agent.json");
 const SOFTLET = join(CELL, ".softlet");
 const RUN_FILE = join(SOFTLET, "run.json");
 const LOG_FILE = join(SOFTLET, "run.log");
+/** One previous generation is enough to debug a crash loop. */
+const MAX_LOG_BYTES = 1024 * 1024;
+
+function rotateLog() {
+  try {
+    if (statSync(LOG_FILE).size > MAX_LOG_BYTES) renameSync(LOG_FILE, `${LOG_FILE}.1`);
+  } catch {
+    // no log yet
+  }
+}
 
 function fail(message) {
   console.error(`start: ${message}`);
@@ -77,6 +88,7 @@ const running = runningPid();
 if (running !== undefined) fail(`already running (pid ${running}); see ${relative(CELL, RUN_FILE)}`);
 // Links come first so the first build can resolve workspace packages by name.
 linkPackages();
+rotateLog();
 if (buildOnly) process.exit(build() ? 0 : 1);
 if (needsBuild() && !build()) process.exit(1);
 run(await choosePort());
@@ -252,7 +264,10 @@ function runningPid() {
     process.kill(state.pid, 0);
     return state.pid;
   } catch (error) {
-    return error?.code === "EPERM" ? state.pid : undefined;
+    if (error?.code === "EPERM") return state.pid;
+    // The file outlived the process (`kill -9`, a crash): take the cell over.
+    console.log(`start: taking over a stale run.json (pid ${state.pid} is gone)`);
+    return undefined;
   }
 }
 
@@ -385,6 +400,7 @@ function run(port) {
       linkPackages();
     }
     restarts += 1;
+    rotateLog();
     await stop();
     restarting = false;
     console.log(`start: restart ${restarts} (${reason})`);

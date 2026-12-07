@@ -56,6 +56,9 @@ export class SessionFile {
   readonly path: string;
   #records?: SessionRecord[];
   #eventIds?: Set<string>;
+  #torn = 0;
+  /** A crash left the last line without a newline; the next append starts fresh. */
+  #tailBroken = false;
 
   constructor(instanceDir: string, header: SessionHeader) {
     this.instanceDir = instanceDir;
@@ -92,10 +95,17 @@ export class SessionFile {
     };
     if (options.eventId !== undefined) record.eventId = options.eventId;
 
-    appendFileSync(this.path, `${JSON.stringify(record)}\n`);
+    appendFileSync(this.path, `${this.#tailBroken ? "\n" : ""}${JSON.stringify(record)}\n`);
+    this.#tailBroken = false;
     records.push(record);
     this.#eventIds?.add(record.eventId ?? "");
     return record;
+  }
+
+  /** Lines a crash cut in half; they are skipped, not repaired. */
+  get torn(): number {
+    if (this.#records === undefined) this.#load();
+    return this.#torn;
   }
 
   hasEvent(eventId: string): boolean {
@@ -106,18 +116,35 @@ export class SessionFile {
   #load(): void {
     const records: SessionRecord[] = [];
     const eventIds = new Set<string>();
+    let torn = 0;
 
     if (existsSync(this.path)) {
-      const lines = readFileSync(this.path, "utf8").split("\n");
+      const raw = readFileSync(this.path, "utf8");
+      this.#tailBroken = raw !== "" && !raw.endsWith("\n");
+      const lines = raw.split("\n");
       for (const [index, line] of lines.entries()) {
         if (line.trim() === "") continue;
-        const record = JSON.parse(line) as SessionRecord;
+        let record: SessionRecord;
+        try {
+          const parsed = JSON.parse(line) as unknown;
+          if (parsed === null || typeof parsed !== "object" || typeof (parsed as SessionRecord).type !== "string") {
+            torn += 1;
+            continue;
+          }
+          record = parsed as SessionRecord;
+        } catch {
+          // A line cut in half by a crash: skip it, keep the rest.
+          torn += 1;
+          continue;
+        }
         // Line 0 is the header, not a record.
         if (index === 0 && record.type === "session") continue;
         records.push(record);
         if (record.eventId !== undefined) eventIds.add(record.eventId);
       }
     }
+
+    if (torn > 0) console.warn(`session ${this.id}: skipped ${torn} unreadable line(s)`);
 
     // Keep seq monotonic even if a line was truncated by a crash.
     if (records.length > 0) {
@@ -129,6 +156,7 @@ export class SessionFile {
 
     this.#records = records;
     this.#eventIds = eventIds;
+    this.#torn = torn;
   }
 }
 
@@ -155,7 +183,15 @@ export function openSession(instanceDir: string, id: string): SessionFile {
   if (!existsSync(path)) throw new Error(`session not found: ${id}`);
 
   const first = readFileSync(path, "utf8").split("\n")[0] ?? "";
-  const header = JSON.parse(first) as SessionHeader;
+  let header: SessionHeader;
+  try {
+    header = JSON.parse(first) as SessionHeader;
+  } catch {
+    throw new Error(`session header unreadable: ${id}`);
+  }
+  if (header === null || typeof header !== "object" || typeof header.id !== "string") {
+    throw new Error(`session header unreadable: ${id}`);
+  }
   return new SessionFile(instanceDir, header);
 }
 
@@ -182,7 +218,14 @@ export function currentSession(instanceDir: string, instanceId: string): Session
   const pointer = join(sessionsRoot(instanceDir), CURRENT_POINTER);
   if (existsSync(pointer)) {
     const id = readFileSync(pointer, "utf8").trim();
-    if (id !== "" && existsSync(sessionPath(instanceDir, id))) return openSession(instanceDir, id);
+    if (id !== "" && existsSync(sessionPath(instanceDir, id))) {
+      try {
+        return openSession(instanceDir, id);
+      } catch {
+        // A header a crash destroyed must not keep the cell from starting.
+        console.warn(`session ${id}: unreadable header, starting a new session`);
+      }
+    }
   }
   return createSession(instanceDir, instanceId);
 }

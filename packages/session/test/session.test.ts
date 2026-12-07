@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -53,5 +53,55 @@ describe("session records", () => {
     const listed = listSessions(dir);
     expect(listed).toHaveLength(1);
     expect(listed[0]).toMatchObject({ id: first.id, title: "俯卧撑打卡", records: 1 });
+  });
+});
+
+describe("torn session files", () => {
+  it("keeps the readable records and skips a line a crash cut in half", () => {
+    const dir = instance();
+    const session = createSession(dir, "demo", { now: 1000 });
+    session.append("turn/user", { text: "hi" }, { time: 1001 });
+    session.append("turn/assistant", { text: "hello" }, { time: 1002 });
+
+    const path = join(dir, "sessions", session.id, "session.v1.jsonl");
+    appendFileSync(path, '{"type":"turn/user","seq":3,"time":1003,"data":{"text":"half');
+
+    const reopened = openSession(dir, session.id);
+    expect(reopened.records().map((record) => record.type)).toEqual(["turn/user", "turn/assistant"]);
+    expect(reopened.torn).toBe(1);
+  });
+
+  it("skips a line that is not a record at all", () => {
+    const dir = instance();
+    const session = createSession(dir, "demo");
+    session.append("turn/user", { text: "hi" });
+    appendFileSync(join(dir, "sessions", session.id, "session.v1.jsonl"), "null\n42\n");
+
+    const reopened = openSession(dir, session.id);
+    expect(reopened.records()).toHaveLength(1);
+    expect(reopened.torn).toBe(2);
+  });
+
+  it("starts a fresh line after a torn tail so the next record survives", () => {
+    const dir = instance();
+    const session = createSession(dir, "demo");
+    const path = join(dir, "sessions", session.id, "session.v1.jsonl");
+    appendFileSync(path, '{"type":"turn/user","seq":1,"time":1,"data":{"text":"hol');
+
+    const reopened = openSession(dir, session.id);
+    reopened.append("turn/user", { text: "next" }, { time: 2 });
+    const again = openSession(dir, session.id);
+    expect(again.records().map((record) => record.data.text)).toEqual(["next"]);
+    expect(again.records()[0]?.seq).toBe(1);
+  });
+
+  it("starts a new session when the current header is unreadable", () => {
+    const dir = instance();
+    const session = createSession(dir, "demo", { now: 1000 });
+    writeFileSync(join(dir, "sessions", session.id, "session.v1.jsonl"), '{"type":"sess');
+
+    const fresh = currentSession(dir, "demo");
+    expect(fresh.id).not.toBe(session.id);
+    expect(fresh.records()).toEqual([]);
   });
 });

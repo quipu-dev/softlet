@@ -13,6 +13,11 @@ export default defineConfig({
   },
   test: {
     environment: "node",
-    include: ["packages/*/src/**/*.test.ts", "packages/*/ui/**/*.test.ts", "tests/**/*.test.ts"]
+    include: [
+      "packages/*/src/**/*.test.ts",
+      "packages/*/test/**/*.test.ts",
+      "packages/*/ui/**/*.test.ts",
+      "tests/**/*.test.ts"
+    ]
   }
 });
