@@ -19,6 +19,7 @@ import type { SessionFile } from "@softlet/session";
 import { buildSystemPrompt } from "./prompt.js";
 import { CELL_TOOL_NAMES, createCellTools, type ApplyResult } from "./tools.js";
 import { projectConversation } from "./conversation.js";
+import { ensureSessionTitle } from "./title.js";
 
 export type CellProfile = ModelProfile;
 
@@ -91,6 +92,8 @@ export class CellRunner {
     });
     session.append("message/user", { text });
     session.append("turn/user", { text });
+    // The first message names the session; later turns leave the title alone.
+    ensureSessionTitle(session, text);
 
     const persist = (record: ConversationRecord): void => {
       if (record.kind === "assistant") {

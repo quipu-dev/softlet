@@ -1,7 +1,8 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { Item } from "../api.js";
 import { groupTurns } from "../transcript.js";
 import { usePersistentState } from "../hooks/usePersistentState.js";
+import { isNearBottom } from "../scroll.js";
 import { TurnView } from "./Turn.js";
 
 export function Chat(props: {
@@ -16,30 +17,76 @@ export function Chat(props: {
 }) {
   const [draft, setDraft] = usePersistentState(`cell.draft.${props.sessionId}`, "");
   const messages = useRef<HTMLDivElement | null>(null);
+  /** The reader is at the bottom, so new output may move the view. */
+  const stick = useRef(true);
+  const lastHeight = useRef(0);
+  const [unseen, setUnseen] = useState(false);
   const turns = groupTurns(props.items, props.streaming);
   const busy = props.streaming || props.running;
 
-  useEffect(() => {
-    if (!props.active) return;
+  const jumpToBottom = useCallback((): void => {
+    const element = messages.current;
+    stick.current = true;
+    lastHeight.current = element?.scrollHeight ?? 0;
+    setUnseen(false);
+    if (element !== null) element.scrollTop = element.scrollHeight;
+  }, []);
+
+  // A new session starts at its latest line, not wherever the old one sat.
+  useLayoutEffect(() => {
+    stick.current = true;
+    lastHeight.current = 0;
+    setUnseen(false);
     const element = messages.current;
     if (element !== null) element.scrollTop = element.scrollHeight;
+  }, [props.sessionId]);
+
+  // Scrolling follows the reader: only a reader already at the bottom is moved.
+  useLayoutEffect(() => {
+    const element = messages.current;
+    if (element === null || !props.active) return;
+    const grew = element.scrollHeight > lastHeight.current;
+    lastHeight.current = element.scrollHeight;
+    if (stick.current) {
+      element.scrollTop = element.scrollHeight;
+      return;
+    }
+    if (grew) setUnseen(true);
   }, [props.items, props.streaming, props.active]);
+
+  const onScroll = (): void => {
+    const element = messages.current;
+    if (element === null) return;
+    const near = isNearBottom(element);
+    stick.current = near;
+    if (near) setUnseen(false);
+  };
 
   const submit = (): void => {
     const text = draft.trim();
     if (text === "" || busy) return;
     setDraft("");
+    stick.current = true;
+    setUnseen(false);
     void props.onSend(text);
   };
 
   return (
     <div className="chat">
-      <div className="messages" ref={messages}>
-        {turns.length === 0 ? <p className="empty">还没有对话。说一句你想让这个软件变成什么样。</p> : null}
-        {turns.map((turn) => (
-          <TurnView key={turn.index} turn={turn} />
-        ))}
-        {props.streaming ? <div className="thinking-dot">···</div> : null}
+      <div className="messages-wrap">
+        <div className="messages" ref={messages} onScroll={onScroll}>
+          {turns.length === 0 ? <p className="empty">还没有对话。说一句你想让这个软件变成什么样。</p> : null}
+          {turns.map((turn) => (
+            <TurnView key={turn.index} turn={turn} />
+          ))}
+          {props.streaming ? <div className="thinking-dot">···</div> : null}
+        </div>
+        {unseen ? (
+          <button type="button" className="jump-bottom" onClick={jumpToBottom}>
+            新内容
+            <span aria-hidden="true"> ↓</span>
+          </button>
+        ) : null}
       </div>
 
       {props.error === undefined ? null : <p className="error">{props.error}</p>}

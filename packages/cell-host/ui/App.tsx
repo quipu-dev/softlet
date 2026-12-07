@@ -119,6 +119,17 @@ export function App() {
     return () => clearInterval(timer);
   }, [running, streaming, loadHistory]);
 
+  // A follower's last poll can land just before the turn's final records; when
+  // the host stops running, take one more look and pick up the new title.
+  const wasRunning = useRef(false);
+  useEffect(() => {
+    if (wasRunning.current && !running) {
+      void refreshSessions();
+      void loadHistory();
+    }
+    wasRunning.current = running;
+  }, [running, refreshSessions, loadHistory]);
+
   const handle = (event: ChatEvent): void => {
     setItems((previous) => {
       if (event.type === "text") {

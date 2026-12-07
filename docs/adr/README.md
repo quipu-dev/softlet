@@ -38,3 +38,5 @@
 | [0030](0030-cell-ships-git.md) | cell 默认自带 git 仓库 | 已接受 |
 | [0031](0031-floating-overlay-settings-tab.md) | 可拖动悬浮球 + 非抽屉浮层 + 设置 tab | 已接受 |
 | [0032](0032-model-profile-in-manifest.md) | 模型 profile 存在 agent.json | 已接受 |
+| [0033](0033-scroll-follows-reader.md) | 对话滚动跟随读者，不强制吸底 | 已接受 |
+| [0034](0034-session-title-from-first-message.md) | 会话按首条用户消息取名 | 已接受 |
