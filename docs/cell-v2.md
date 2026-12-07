@@ -31,7 +31,7 @@
 | `runtime.entry` | 是 | 产物里的入口，相对 cell 根，例如 `dist/cell-host/main.js` |
 | `runtime.port` | 否 | 端口；缺省绑定临时端口并写运行痕迹 |
 | `source` / `out` / `data` | 否 | 路径覆盖，默认 `packages` / `dist` / `data` |
-| `model.*` | 否 | 模型 profile；不含密钥 |
+| `model.*` | 否 | 模型 profile（`provider/baseURL/model/reasoning/temperature/maxOutputTokens`）；不含密钥 |
 
 没有 `check`、`core.hash`、`lineage`。
 
@@ -96,7 +96,9 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `GET /health`：还活着吗，以及名字、模型、密钥状态；
 - `POST /api/chat` + SSE：对话；
 - `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；
-- `GET /api/config`：外壳渲染设置页需要的清单与模型信息；
+- `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile 与密钥状态；
+- `PUT /api/model`：校验并写回 `agent.json` 的 `model`；下一轮对话生效；
+- `POST /api/model/test`：用当前 profile 请求 `/models`，只测连接，不写配置；
 - `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；页面靠 `/health.revision` 判断要不要刷新；
 - `POST /api/stop`：停止当前回合；没有任何回合在跑时返回 409；
 - `POST /api/restart`：正常退出，由外部重新拉起（不是恢复通道）；

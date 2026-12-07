@@ -1,15 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getJson, postJson, streamChat, type ChatEvent, type Config, type Item, type SessionSummary } from "./api.js";
-import { usePersistentState } from "./hooks/usePersistentState.js";
-import { Chat } from "./components/Chat.js";
-import { Sessions } from "./components/Sessions.js";
-import { Settings } from "./components/Settings.js";
-
-type Route = "chat" | "settings";
-
-function routeOf(hash: string): Route {
-  return hash.replace(/^#/, "") === "/settings" ? "settings" : "chat";
-}
+import {
+  getJson,
+  postJson,
+  saveModel as saveModelRequest,
+  streamChat,
+  testModel as testModelRequest,
+  type ChatEvent,
+  type Config,
+  type Item,
+  type ModelProfile,
+  type ModelTestResult,
+  type SessionSummary
+} from "./api.js";
+import { CellShell } from "./shell/CellShell.js";
 
 function itemOf(record: Record<string, unknown>): Item | undefined {
   const kind = record.kind;
@@ -43,14 +46,11 @@ function itemOf(record: Record<string, unknown>): Item | undefined {
 }
 
 export function App() {
-  const [route, setRoute] = useState<Route>(() => routeOf(window.location.hash));
   const [config, setConfig] = useState<Config | undefined>(undefined);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [current, setCurrent] = useState("");
   const [items, setItems] = useState<Item[]>([]);
   const [streaming, setStreaming] = useState(false);
-  const [panel, setPanel] = usePersistentState("cell.panel", false);
-  const [tab, setTab] = usePersistentState<"chat" | "sessions">("cell.tab", "chat");
   const [error, setError] = useState<string | undefined>(undefined);
   const [offline, setOffline] = useState(false);
   const [running, setRunning] = useState(false);
@@ -65,12 +65,6 @@ export function App() {
   const loadHistory = useCallback(async () => {
     const body = await getJson<{ messages?: Array<Record<string, unknown>> }>("/api/history").catch(() => undefined);
     setItems((body?.messages ?? []).map(itemOf).filter((item): item is Item => item !== undefined));
-  }, []);
-
-  useEffect(() => {
-    const onChange = (): void => setRoute(routeOf(window.location.hash));
-    window.addEventListener("hashchange", onChange);
-    return () => window.removeEventListener("hashchange", onChange);
   }, []);
 
   useEffect(() => {
@@ -189,14 +183,12 @@ export function App() {
     await postJson("/api/sessions");
     await refreshSessions();
     await loadHistory();
-    setTab("chat");
   };
 
   const selectSession = async (id: string): Promise<void> => {
     await postJson("/api/sessions/select", { id });
     await refreshSessions();
     await loadHistory();
-    setTab("chat");
   };
 
   const deleteSession = async (id: string): Promise<void> => {
@@ -204,6 +196,14 @@ export function App() {
     await refreshSessions();
     await loadHistory();
   };
+
+  const saveModel = async (profile: ModelProfile): Promise<ModelProfile> => {
+    const body = await saveModelRequest(profile);
+    setConfig((current) => (current === undefined ? current : { ...current, profile: body.profile }));
+    return body.profile;
+  };
+
+  const testModel = (profile: ModelProfile): Promise<ModelTestResult> => testModelRequest(profile);
 
   const restart = async (): Promise<void> => {
     await postJson("/api/restart").catch(() => undefined);
@@ -216,54 +216,34 @@ export function App() {
         <div className="stage-mark">
           <h1>{config?.name ?? "cell"}</h1>
           <p>{config?.version ?? ""} · 一个文件夹就是一个软件</p>
-          <p className="stage-hint">点右下角的球开始对话。改的是这个 cell 自己的源码。</p>
+          <p className="stage-hint">拖动悬浮球到顺手的位置，点它开始对话。改的是这个 cell 自己的源码。</p>
         </div>
       </div>
 
-      {route === "settings" ? (
-        <Settings config={config} onClose={() => (window.location.hash = "#/")} onRestart={restart} />
-      ) : null}
-
       {offline ? <div className="offline">cell 正在重启，页面会在它回来时自动刷新…</div> : null}
 
-      <div className={`panel ${panel ? "open" : ""}`} aria-hidden={!panel}>
-        <header className="panel-head">
-          <div className="tabs">
-            <button className={tab === "chat" ? "on" : ""} onClick={() => setTab("chat")}>
-              对话
-            </button>
-            <button className={tab === "sessions" ? "on" : ""} onClick={() => setTab("sessions")}>
-              会话
-            </button>
-          </div>
-          <div className="head-right">
-            <a className="link" href="#/settings" onClick={() => setPanel(false)}>
-              设置
-            </a>
-            <button className="icon" onClick={() => setPanel(false)} aria-label="收起">
-              ×
-            </button>
-          </div>
-        </header>
-
-        {tab === "chat" ? (
-          <Chat key={current} sessionId={current} items={items} streaming={streaming} error={error} onSend={send} onStop={stop} />
-        ) : (
-          <Sessions
-            sessions={sessions}
-            current={current}
-            onSelect={selectSession}
-            onNew={newSession}
-            onDelete={deleteSession}
-          />
-        )}
-      </div>
-
-      {panel ? null : (
-        <button className="ball" onClick={() => setPanel(true)} title="开始对话" aria-label="对话">
-          <span />
-        </button>
-      )}
+      <CellShell
+        config={config}
+        chat={{
+          sessionId: current,
+          items,
+          streaming,
+          running,
+          ...(error === undefined ? {} : { error }),
+          onSend: send,
+          onStop: stop
+        }}
+        sessions={{
+          sessions,
+          current,
+          onSelect: selectSession,
+          onNew: newSession,
+          onDelete: deleteSession
+        }}
+        onSaveModel={saveModel}
+        onTestModel={testModel}
+        onRestart={restart}
+      />
     </div>
   );
 }

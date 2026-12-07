@@ -16,7 +16,7 @@
 | [0008](0008-undo-as-snapshots.md) | 撤销 = 页面版本快照，表结构只记录 | 已废弃 |
 | [0009](0009-instance-format-v1.md) | 实例格式 v1，启动迁移且先备份 | 已废弃 |
 | [0010](0010-single-run-lock.md) | 同实例并发 run 用锁拒绝，不排队 | 已接受 |
-| [0011](0011-floating-ball-shell.md) | 全屏画布 + 悬浮球两层浮层，无顶栏侧栏 | 已接受 |
+| [0011](0011-floating-ball-shell.md) | 全屏画布 + 悬浮球两层浮层，无顶栏侧栏 | 已取代 |
 | [0012](0012-remove-approval-gate.md) | 取消审批门，用快照与软删除补偿 | 已接受 |
 | [0013](0013-multi-step-undo.md) | 多步撤销用版本游标，实例格式升到 v2 | 已废弃 |
 | [0014](0014-recycle-bins.md) | 行与实例的回收站，替代删除前确认 | 已废弃 |
@@ -24,7 +24,7 @@
 | [0016](0016-no-step-cap.md) | 取消宿主层步数上限，只留内核保险丝 | 已接受 |
 | [0017](0017-streaming-drafts.md) | 流式草稿落盘，断线不中断本轮 | 已接受 |
 | [0018](0018-execution-transcript.md) | 执行细节是可重建的会话转录 | 已接受 |
-| [0019](0019-model-profile.md) | 模型配置是可复制的 profile，密钥分离 | 已接受 |
+| [0019](0019-model-profile.md) | 模型配置是可复制的 profile，密钥分离 | 已取代 |
 | [0020](0020-no-core-periphery.md) | 取消核心/外围，细胞只有源码与产物 | 已接受 |
 | [0021](0021-source-and-artifact.md) | packages 是源码实体，dist 是可重建产物 | 已接受 |
 | [0022](0022-no-permissions.md) | 取消权限、授予与受体，只留软约定 | 已接受 |
@@ -36,3 +36,5 @@
 | [0028](0028-main-repo-as-cell.md) | 主仓库是一个全能 cell | 已接受 |
 | [0029](0029-no-app-root.md) | 取消 app/ 与 apps/，源码根就是软件 | 已接受 |
 | [0030](0030-cell-ships-git.md) | cell 默认自带 git 仓库 | 已接受 |
+| [0031](0031-floating-overlay-settings-tab.md) | 可拖动悬浮球 + 非抽屉浮层 + 设置 tab | 已接受 |
+| [0032](0032-model-profile-in-manifest.md) | 模型 profile 存在 agent.json | 已接受 |

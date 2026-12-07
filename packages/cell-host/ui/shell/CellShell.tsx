@@ -1,0 +1,173 @@
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import type {
+  Config,
+  Item,
+  ModelProfile,
+  ModelTestResult,
+  SessionSummary
+} from "../api.js";
+import { Chat } from "../components/Chat.js";
+import { Sessions } from "../components/Sessions.js";
+import { FloatingBall } from "./FloatingBall.js";
+import { Overlay, type ShellTab } from "./Overlay.js";
+import { SettingsPane } from "./SettingsPane.js";
+import { dockStyle, type Viewport } from "./geometry.js";
+import { useDock } from "./useDock.js";
+import "./shell.css";
+
+type Theme = "dark" | "light";
+
+const STORAGE = {
+  open: "cell.panel",
+  tab: "cell.tab",
+  theme: "cell.theme"
+} as const;
+
+function readTheme(): Theme {
+  try {
+    return localStorage.getItem(STORAGE.theme) === "light" ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
+
+function readOpen(): boolean {
+  try {
+    return sessionStorage.getItem(STORAGE.open) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function readTab(): ShellTab {
+  try {
+    const value = sessionStorage.getItem(STORAGE.tab);
+    return value === "sessions" || value === "settings" ? value : "chat";
+  } catch {
+    return "chat";
+  }
+}
+
+function write(storage: Storage, key: string, value: string): void {
+  try {
+    storage.setItem(key, value);
+  } catch {
+    // Private mode: the state still works for this page.
+  }
+}
+
+function useViewport(): Viewport {
+  const [viewport, setViewport] = useState<Viewport>(() => ({
+    width: typeof window === "undefined" ? 1200 : window.innerWidth,
+    height: typeof window === "undefined" ? 800 : window.innerHeight
+  }));
+
+  useEffect(() => {
+    const onResize = (): void => setViewport({ width: window.innerWidth, height: window.innerHeight });
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  return viewport;
+}
+
+export type CellShellProps = {
+  config?: Config;
+  chat: {
+    sessionId: string;
+    items: Item[];
+    streaming: boolean;
+    running: boolean;
+    error?: string;
+    onSend: (text: string) => Promise<void>;
+    onStop: () => void;
+  };
+  sessions: {
+    sessions: SessionSummary[];
+    current: string;
+    onSelect: (id: string) => Promise<void>;
+    onNew: () => Promise<void>;
+    onDelete: (id: string) => Promise<void>;
+  };
+  onSaveModel: (profile: ModelProfile) => Promise<ModelProfile>;
+  onTestModel: (profile: ModelProfile) => Promise<ModelTestResult>;
+  onRestart: () => Promise<void>;
+};
+
+export function CellShell(props: CellShellProps) {
+  const [open, setOpen] = useState(readOpen);
+  const [tab, setTab] = useState<ShellTab>(readTab);
+  const [theme, setTheme] = useState<Theme>(readTheme);
+  const [mounted, setMounted] = useState(false);
+  const viewport = useViewport();
+  const dock = useDock(useCallback(() => setOpen(true), []));
+
+  useEffect(() => setMounted(true), []);
+
+  useLayoutEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    write(localStorage, STORAGE.theme, theme);
+  }, [theme]);
+
+  useEffect(() => write(sessionStorage, STORAGE.open, String(open)), [open]);
+  useEffect(() => write(sessionStorage, STORAGE.tab, tab), [tab]);
+
+  const selectSession = async (id: string): Promise<void> => {
+    await props.sessions.onSelect(id);
+    setTab("chat");
+  };
+
+  const newSession = async (): Promise<void> => {
+    await props.sessions.onNew();
+    setTab("chat");
+  };
+
+  if (!mounted) return null;
+
+  const panelStyle = dockStyle(dock.state, viewport);
+  return createPortal(
+    <div className="cell-layer" style={panelStyle}>
+      <FloatingBall open={open} dock={dock} />
+      <Overlay
+        open={open}
+        tab={tab}
+        onTab={setTab}
+        onClose={() => setOpen(false)}
+        style={panelStyle}
+        chat={
+          <Chat
+            sessionId={props.chat.sessionId}
+            items={props.chat.items}
+            streaming={props.chat.streaming}
+            running={props.chat.running}
+            active={open && tab === "chat"}
+            error={props.chat.error}
+            onSend={props.chat.onSend}
+            onStop={props.chat.onStop}
+          />
+        }
+        sessions={
+          <Sessions
+            sessions={props.sessions.sessions}
+            current={props.sessions.current}
+            onSelect={selectSession}
+            onNew={newSession}
+            onDelete={props.sessions.onDelete}
+          />
+        }
+        settings={
+          <SettingsPane
+            config={props.config}
+            theme={theme}
+            onTheme={setTheme}
+            onSave={props.onSaveModel}
+            onTest={props.onTestModel}
+            onRestart={props.onRestart}
+          />
+        }
+      />
+    </div>,
+    document.body
+  );
+}

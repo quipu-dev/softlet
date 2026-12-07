@@ -9,19 +9,34 @@ export type Health = {
   key: "configured" | "missing";
   tools: string[];
   revision?: number;
+  running?: boolean;
+};
+
+export type ModelProvider = "deepseek";
+export type ReasoningMode = "auto" | "on" | "off";
+
+export type ModelProfile = {
+  provider: ModelProvider;
+  baseURL: string;
+  model: string;
+  reasoning: ReasoningMode;
+  temperature?: number;
+  maxOutputTokens?: number;
+};
+
+export type ModelTestResult = {
+  ok: boolean;
+  models: string[];
+  latencyMs?: number;
+  error?: string;
 };
 
 export type Config = {
   name: string;
   version: string;
-  model?: string;
-  baseURL?: string;
-  reasoning?: string;
+  profile: ModelProfile;
   key: "configured" | "missing";
-  dataDir: string;
-  tools: string[];
   revision?: number;
-  manifest: string;
 };
 
 export type SessionSummary = { id: string; title?: string; createdAt: number; records: number };
@@ -45,24 +60,56 @@ export type ChatEvent =
   | { type: "done"; status: string; text: string }
   | { type: "error"; error: string };
 
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
 async function readJson<T>(response: Response): Promise<T> {
-  const body = (await response.json().catch(() => undefined)) as T | undefined;
-  if (!response.ok || body === undefined) throw new Error(`HTTP ${response.status}`);
+  const body = (await response.json().catch(() => undefined)) as (T & { error?: string }) | undefined;
+  if (!response.ok) {
+    throw new ApiError(response.status, typeof body?.error === "string" ? body.error : `HTTP ${response.status}`);
+  }
+  if (body === undefined) throw new Error(`HTTP ${response.status}`);
   return body;
 }
 
+async function requestJson<T>(method: string, url: string, body?: unknown): Promise<T> {
+  return readJson<T>(
+    await fetch(url, {
+      method,
+      headers: {
+        accept: "application/json",
+        ...(body === undefined ? {} : { "content-type": "application/json" })
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    })
+  );
+}
+
 export async function getJson<T>(url: string): Promise<T> {
-  return readJson<T>(await fetch(url, { headers: { accept: "application/json" } }));
+  return requestJson<T>("GET", url);
 }
 
 export async function postJson<T>(url: string, body?: unknown): Promise<T> {
-  return readJson<T>(
-    await fetch(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(body ?? {})
-    })
-  );
+  return requestJson<T>("POST", url, body ?? {});
+}
+
+export async function putJson<T>(url: string, body?: unknown): Promise<T> {
+  return requestJson<T>("PUT", url, body ?? {});
+}
+
+export async function saveModel(profile: ModelProfile): Promise<{ profile: ModelProfile }> {
+  return putJson<{ profile: ModelProfile }>("/api/model", { profile });
+}
+
+export async function testModel(profile: ModelProfile): Promise<ModelTestResult> {
+  return postJson<ModelTestResult>("/api/model/test", { profile });
 }
 
 /** Stream one turn; `onEvent` sees each SSE frame before the request ends. */
@@ -79,7 +126,7 @@ export async function streamChat(
   });
   if (!response.ok) {
     const body = (await response.json().catch(() => ({ error: `HTTP ${response.status}` }))) as { error?: string };
-    throw new Error(body.error ?? `HTTP ${response.status}`);
+    throw new ApiError(response.status, body.error ?? `HTTP ${response.status}`);
   }
   if (response.body === null) throw new Error("no stream");
 

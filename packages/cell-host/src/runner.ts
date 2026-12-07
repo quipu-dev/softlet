@@ -9,19 +9,18 @@ import {
   type AgentResult,
   type Planner
 } from "@softlet/kernel";
-import { createDeepSeekConversationPlanner, withRunSignal, type ConversationRecord } from "@softlet/planner";
+import {
+  createDeepSeekConversationPlanner,
+  withRunSignal,
+  type ConversationRecord,
+  type ModelProfile
+} from "@softlet/planner";
 import type { SessionFile } from "@softlet/session";
 import { buildSystemPrompt } from "./prompt.js";
 import { CELL_TOOL_NAMES, createCellTools, type ApplyResult } from "./tools.js";
 import { projectConversation } from "./conversation.js";
 
-export type CellProfile = {
-  baseURL: string;
-  model: string;
-  reasoning: "auto" | "on" | "off";
-  temperature?: number;
-  maxOutputTokens?: number;
-};
+export type CellProfile = ModelProfile;
 
 export type CellRunResult = {
   status: AgentResult["status"];
@@ -66,6 +65,9 @@ export class CellRunner {
     const apiKey = this.#apiKey;
     if (apiKey === undefined) throw new Error("no_api_key");
 
+    // Snapshot the profile for this turn: saving a new profile only affects the
+    // next turn, never a run that is already using the old planner settings.
+    const profile = this.#profile;
     const { session, cellRoot, emit, signal } = options;
     const runId = `run-${Date.now()}`;
     let draftId = 0;
@@ -84,8 +86,8 @@ export class CellRunner {
     };
 
     const history = projectConversation(session.records(), {
-      model: this.#profile.model,
-      onDropReasoning: (count) => session.append("reasoning/dropped", { count, model: this.#profile.model })
+      model: profile.model,
+      onDropReasoning: (count) => session.append("reasoning/dropped", { count, model: profile.model })
     });
     session.append("message/user", { text });
     session.append("turn/user", { text });
@@ -96,7 +98,7 @@ export class CellRunner {
           text: record.text,
           ...(record.reasoning === undefined ? {} : { reasoning: record.reasoning }),
           ...(record.toolCalls === undefined ? {} : { toolCalls: record.toolCalls }),
-          model: this.#profile.model,
+          model: profile.model,
           // The message owns the text this draft was accumulating.
           draftId: `${runId}:${draftId}`
         });
@@ -115,13 +117,13 @@ export class CellRunner {
 
     const planner: Planner = createDeepSeekConversationPlanner({
       apiKey,
-      baseURL: this.#profile.baseURL,
-      model: this.#profile.model,
-      reasoning: this.#profile.reasoning,
+      baseURL: profile.baseURL,
+      model: profile.model,
+      reasoning: profile.reasoning,
       system: buildSystemPrompt({ cellRoot, name: this.#name }),
       history,
-      ...(this.#profile.temperature === undefined ? {} : { temperature: this.#profile.temperature }),
-      ...(this.#profile.maxOutputTokens === undefined ? {} : { maxOutputTokens: this.#profile.maxOutputTokens }),
+      ...(profile.temperature === undefined ? {} : { temperature: profile.temperature }),
+      ...(profile.maxOutputTokens === undefined ? {} : { maxOutputTokens: profile.maxOutputTokens }),
       onRecord: persist
     });
 

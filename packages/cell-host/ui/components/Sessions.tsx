@@ -33,7 +33,6 @@ export function Sessions(props: {
           </li>
         ))}
       </ul>
-      <p className="hint">会话是记忆，不是软件状态。切换会话不会改变源码。</p>
     </div>
   );
 }

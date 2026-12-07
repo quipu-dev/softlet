@@ -8,34 +8,38 @@ export function Chat(props: {
   sessionId: string;
   items: Item[];
   streaming: boolean;
+  running: boolean;
+  active: boolean;
   error?: string;
   onSend: (text: string) => Promise<void>;
   onStop: () => void;
 }) {
   const [draft, setDraft] = usePersistentState(`cell.draft.${props.sessionId}`, "");
-  const bottom = useRef<HTMLDivElement | null>(null);
+  const messages = useRef<HTMLDivElement | null>(null);
   const turns = groupTurns(props.items, props.streaming);
+  const busy = props.streaming || props.running;
 
   useEffect(() => {
-    bottom.current?.scrollIntoView({ block: "end" });
-  }, [props.items, props.streaming]);
+    if (!props.active) return;
+    const element = messages.current;
+    if (element !== null) element.scrollTop = element.scrollHeight;
+  }, [props.items, props.streaming, props.active]);
 
   const submit = (): void => {
     const text = draft.trim();
-    if (text === "" || props.streaming) return;
+    if (text === "" || busy) return;
     setDraft("");
     void props.onSend(text);
   };
 
   return (
     <div className="chat">
-      <div className="messages">
+      <div className="messages" ref={messages}>
         {turns.length === 0 ? <p className="empty">还没有对话。说一句你想让这个软件变成什么样。</p> : null}
         {turns.map((turn) => (
           <TurnView key={turn.index} turn={turn} />
         ))}
         {props.streaming ? <div className="thinking-dot">···</div> : null}
-        <div ref={bottom} />
       </div>
 
       {props.error === undefined ? null : <p className="error">{props.error}</p>}
@@ -52,8 +56,9 @@ export function Chat(props: {
           }}
           placeholder="说说要改什么"
           rows={3}
+          disabled={busy}
         />
-        {props.streaming ? (
+        {busy ? (
           <button className="stop" onClick={props.onStop}>
             停止
           </button>

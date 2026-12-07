@@ -20,12 +20,15 @@ directory and no instance manager — the folder is the software.
 
 ## What you can do
 
-- **对话**: the floating ball opens the transcript. Replies stream token by
-  token; tool calls and reasoning are collapsed cards. 停止 aborts the turn.
+- **对话**: the draggable floating ball opens the transcript. Replies stream
+  token by token; tool calls and reasoning are collapsed cards. 停止 aborts the
+  turn. Clicking outside the floating layer does not dismiss it; the `×` does.
 - **会话**: several sessions per cell, switchable and deletable. Sessions are
   memory, not software state — switching never changes the sources.
-- **设置**: model and key status, storage path, versions, theme, and
-  *退出并重建* for the loop of editing `packages/` and restarting.
+- **设置**: the third tab edits the DeepSeek model profile (model, thinking,
+  base URL, temperature, max output tokens), tests the connection, switches the
+  theme, and offers *退出并重建* for the loop of editing `packages/`. The
+  profile lives in `agent.json`; the key stays outside the folder.
 - **编辑**: the five tools (`read`, `write`, `edit`, `shell`, `apply`) work on the
   whole cell. Writes land immediately; there is no candidate, no approval, no
   rollback. `apply` rebuilds the artifacts and the page reloads itself — the
@@ -46,7 +49,7 @@ is the baseline for outside repair. No lineage is recorded.
 ## Verify
 
 ```sh
-pnpm verify      # build + typecheck + 319 tests + HTTP smoke
+pnpm verify      # build + typecheck + tests + HTTP smoke
 pnpm test        # unit tests only; they run even when the build is broken
 pnpm walkthrough # CDP browser pass (needs a running cell and headless Chrome)
 ```

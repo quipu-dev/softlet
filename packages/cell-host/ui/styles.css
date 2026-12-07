@@ -1,23 +1,29 @@
 :root {
+  color-scheme: dark;
   --bg: #0e0f12;
   --fg: #e6e6e6;
   --muted: #8b8f98;
   --line: #24262c;
   --card: #16181d;
   --accent: #6ea8fe;
+  --accent-fg: #0b0c0f;
   --warn: #f0a35e;
   --ok: #63c48a;
+  --shadow: 0 18px 50px rgb(0 0 0 / 0.32);
 }
 
 :root[data-theme="light"] {
+  color-scheme: light;
   --bg: #f7f7f5;
   --fg: #1d1e22;
   --muted: #6b6f78;
   --line: #e0e0dc;
   --card: #ffffff;
   --accent: #2563eb;
+  --accent-fg: #ffffff;
   --warn: #b45309;
   --ok: #15803d;
+  --shadow: 0 18px 50px rgb(0 0 0 / 0.16);
 }
 
 * { box-sizing: border-box; }
@@ -47,76 +53,6 @@ body {
 .stage-mark h1 { margin: 0 0 8px; font-size: 34px; font-weight: 600; letter-spacing: -0.02em; }
 .stage-mark p { margin: 0; color: var(--muted); }
 .stage-hint { margin-top: 12px !important; font-size: 13px; }
-
-.ball {
-  position: fixed;
-  right: 28px;
-  bottom: 28px;
-  width: 52px;
-  height: 52px;
-  border-radius: 50%;
-  border: 1px solid var(--line);
-  background: var(--card);
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
-  transition: transform 120ms ease, background 120ms ease;
-  z-index: 20;
-}
-
-.ball span {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-.ball:hover { transform: translateY(-2px); }
-.ball.open { background: var(--accent); }
-.ball.open span { background: var(--bg); }
-
-.panel {
-  position: fixed;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  width: min(460px, 100vw);
-  display: flex;
-  flex-direction: column;
-  background: var(--card);
-  border-left: 1px solid var(--line);
-  transform: translateX(102%);
-  transition: transform 180ms ease;
-  z-index: 10;
-}
-
-.panel.open { transform: translateX(0); }
-
-.panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 12px;
-  border-bottom: 1px solid var(--line);
-}
-
-.tabs { display: flex; gap: 4px; }
-
-.tabs button, .head-right button, .head-right .link {
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--muted);
-  padding: 4px 10px;
-  border-radius: 6px;
-  cursor: pointer;
-  font: inherit;
-  text-decoration: none;
-}
-
-.tabs button.on { color: var(--fg); border-color: var(--line); }
-.head-right { display: flex; align-items: center; gap: 4px; }
-.icon { font-size: 18px; line-height: 1; }
 
 .chat { display: flex; flex-direction: column; min-height: 0; flex: 1; }
 
@@ -150,7 +86,7 @@ body {
   align-self: flex-end;
   border: 1px solid var(--line);
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-fg);
   border-radius: 8px;
   padding: 8px 14px;
   cursor: pointer;
@@ -170,26 +106,6 @@ body {
 .pick span { color: var(--muted); font-size: 12px; }
 .drop { color: var(--muted); padding: 0 8px; }
 .drop:disabled { opacity: 0.3; cursor: default; }
-
-.settings {
-  position: fixed;
-  inset: 0;
-  overflow-y: auto;
-  background: var(--bg);
-  padding: 32px max(28px, 12vw);
-  z-index: 15;
-}
-
-.settings header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
-.settings h1 { margin: 0; font-size: 22px; }
-.settings h2 { font-size: 14px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 26px 0 8px; }
-.settings dl { display: grid; grid-template-columns: 120px 1fr; gap: 6px 12px; margin: 0; }
-.settings dt { color: var(--muted); }
-.settings dd { margin: 0; }
-.settings code { background: color-mix(in srgb, var(--fg) 8%, transparent); padding: 1px 6px; border-radius: 5px; }
-.settings button { background: transparent; color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; cursor: pointer; font: inherit; }
-.settings button.on { border-color: var(--accent); color: var(--accent); }
-.settings .row { display: flex; gap: 8px; }
 
 /* One turn: user line, foldable process, answer, usage. */
 .turn { display: flex; flex-direction: column; gap: 8px; }
@@ -291,7 +207,7 @@ body {
   color: #101010;
   font-size: 13px;
   text-align: center;
-  z-index: 30;
+  z-index: 100;
 }
 
 @keyframes pulse {

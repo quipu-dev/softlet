@@ -1,6 +1,6 @@
 # ADR-0011：全屏画布 + 悬浮球两层浮层
 
-- 状态：已接受
+- 状态：已取代（由 ADR-0031 取代）
 - 日期：2026-12-07
 - 相关：`packages/web/src/hooks/useDock.ts`、`packages/web/src/components/Overlay.tsx`
 

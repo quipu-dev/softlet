@@ -1,6 +1,7 @@
 /**
  * Browser walkthrough over the DevTools protocol: open the shell, open the ball
- * panel, visit settings, and fail on console errors.
+ * panel, visit the settings tab, click outside, close it, and fail on console
+ * errors.
  *
  *   pnpm start          # cell on 4319
  *   chrome --headless=new --remote-debugging-port=9222 ...
@@ -97,23 +98,61 @@ await send("Page.enable");
 await send("Runtime.enable");
 await send("Log.enable");
 await send("Page.navigate", { url: BASE });
-await waitFor("document.querySelector('.ball')");
+await waitFor("document.querySelector('.cell-ball')");
 
 const steps: string[] = [];
 steps.push(`title: ${await evaluate<string>("document.title")}`);
 await shot("01-stage");
 
-await evaluate("document.querySelector('.ball').click()");
-await waitFor("document.querySelector('.panel.open')");
+await evaluate("document.querySelector('.cell-ball').click()");
+await waitFor("!document.querySelector('.cell-panel').hidden");
 await shot("02-panel");
 
-await evaluate("window.location.hash = '#/settings'");
-await waitFor("document.querySelector('.settings')");
-steps.push(`settings: ${await evaluate<string>("document.querySelector('.settings h1').textContent")}`);
+await evaluate("document.querySelector('#cell-tab-settings').click()");
+await waitFor("!document.querySelector('#cell-pane-settings').hidden");
+steps.push(
+  `settings: ${await evaluate<string>(
+    "Array.from(document.querySelectorAll('#cell-pane-settings h2')).map((node) => node.textContent).join(' / ')"
+  )}`
+);
 await shot("03-settings");
 
-await evaluate("document.querySelector('.settings header button').click()");
-await waitFor("!document.querySelector('.settings')");
+// Clicking outside must not close the floating layer; only the x does.
+await evaluate("document.querySelector('.stage').click()");
+await waitFor("!document.querySelector('.cell-panel').hidden");
+await evaluate("document.querySelector('.cell-close').click()");
+await waitFor("document.querySelector('.cell-panel').hidden");
+
+// Drag the ball to the upper-left and prove the position survives a reload.
+const ball = await evaluate<{ x: number; y: number }>(
+  "(() => { const rect = document.querySelector('.cell-ball').getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }; })()"
+);
+await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: ball.x, y: ball.y });
+await send("Input.dispatchMouseEvent", {
+  type: "mousePressed",
+  x: ball.x,
+  y: ball.y,
+  button: "left",
+  clickCount: 1
+});
+await send("Input.dispatchMouseEvent", {
+  type: "mouseMoved",
+  x: 120,
+  y: 120,
+  button: "left",
+  buttons: 1
+});
+await send("Input.dispatchMouseEvent", {
+  type: "mouseReleased",
+  x: 120,
+  y: 120,
+  button: "left",
+  clickCount: 1
+});
+await new Promise((wait) => setTimeout(wait, 200));
+const stored = await evaluate<string | null>("localStorage.getItem('cell.ball.v1')");
+if (stored === null || !stored.includes('"x"')) throw new Error(`ball position was not saved: ${String(stored)}`);
+steps.push(`ball: ${stored}`);
 
 if (consoleErrors.length > 0) {
   console.error(`FAIL ${consoleErrors.length} console error(s)`);

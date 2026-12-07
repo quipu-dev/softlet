@@ -1,0 +1,262 @@
+import { useEffect, useState } from "react";
+import type {
+  Config,
+  ModelProfile,
+  ModelTestResult,
+  ReasoningMode
+} from "../api.js";
+
+type Theme = "dark" | "light";
+type Notice = { text: string; tone: "muted" | "ok" | "warn" };
+
+const REASONING_LABELS: Record<ReasoningMode, string> = {
+  auto: "自动",
+  on: "开启",
+  off: "关闭"
+};
+
+export function SettingsPane({
+  config,
+  theme,
+  onTheme,
+  onSave,
+  onTest,
+  onRestart
+}: {
+  config?: Config;
+  theme: Theme;
+  onTheme: (theme: Theme) => void;
+  onSave: (profile: ModelProfile) => Promise<ModelProfile>;
+  onTest: (profile: ModelProfile) => Promise<ModelTestResult>;
+  onRestart: () => Promise<void>;
+}) {
+  const [draft, setDraft] = useState<ModelProfile | undefined>(config?.profile);
+  const [dirty, setDirty] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [notice, setNotice] = useState<Notice | undefined>(undefined);
+  const [models, setModels] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (config === undefined) return;
+    setDraft((current) => (dirty ? current : config.profile));
+    // `dirty` is intentionally not a dependency: a config refresh must not
+    // overwrite an unsaved edit, but saving should move the draft forward.
+  }, [config]);
+
+  const update = (patch: Partial<ModelProfile>): void => {
+    setDraft((current) => (current === undefined ? current : { ...current, ...patch }));
+    setDirty(true);
+    setNotice(undefined);
+  };
+
+  const save = async (): Promise<void> => {
+    if (draft === undefined || saving) return;
+    setSaving(true);
+    setNotice({ text: "保存中…", tone: "muted" });
+    try {
+      const next = await onSave(draft);
+      setDraft(next);
+      setDirty(false);
+      setNotice({ text: "已保存，下一轮生效", tone: "ok" });
+    } catch (error) {
+      setNotice({ text: messageOf(error), tone: "warn" });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const test = async (): Promise<void> => {
+    if (draft === undefined || testing) return;
+    setTesting(true);
+    setNotice({ text: "测试连接中…", tone: "muted" });
+    try {
+      const result = await onTest(draft);
+      if (result.models.length > 0) setModels(result.models);
+      setNotice(
+        result.ok
+          ? {
+              text: `连接正常${result.latencyMs === undefined ? "" : `（${result.latencyMs}ms）`}`,
+              tone: "ok"
+            }
+          : {
+              text: `连接失败：${result.error === "no_api_key" ? "未配置密钥" : result.error ?? "未知错误"}`,
+              tone: "warn"
+            }
+      );
+    } catch (error) {
+      setNotice({ text: `连接失败：${messageOf(error)}`, tone: "warn" });
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const restart = async (): Promise<void> => {
+    setNotice({ text: "正在退出…", tone: "muted" });
+    try {
+      await onRestart();
+    } catch (error) {
+      setNotice({ text: messageOf(error), tone: "warn" });
+    }
+  };
+
+  const profile = draft;
+  return (
+    <div className="cell-settings">
+      <div className="cell-settings-body">
+        <section className="cell-section">
+          <h2>模型</h2>
+          {profile === undefined ? (
+            <p className="cell-note">读取配置…</p>
+          ) : (
+            <>
+              <label className="cell-field">
+                <input
+                  aria-label="模型"
+                  list="cell-model-options"
+                  maxLength={128}
+                  placeholder="deepseek-flash"
+                  value={profile.model}
+                  onChange={(event) => update({ model: event.target.value })}
+                />
+                <datalist id="cell-model-options">
+                  {models.map((id) => (
+                    <option key={id} value={id} />
+                  ))}
+                </datalist>
+              </label>
+
+              <div className="cell-field">
+                <span>思考</span>
+                <div className="cell-segmented" role="radiogroup" aria-label="思考模式">
+                  {(Object.keys(REASONING_LABELS) as ReasoningMode[]).map((value) => (
+                    <button
+                      key={value}
+                      type="button"
+                      role="radio"
+                      aria-checked={profile.reasoning === value}
+                      data-active={profile.reasoning === value}
+                      onClick={() => update({ reasoning: value })}
+                    >
+                      {REASONING_LABELS[value]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <details className="cell-advanced">
+                <summary>高级参数</summary>
+                <label className="cell-field">
+                  <span>接口地址</span>
+                  <input
+                    aria-label="接口地址"
+                    type="url"
+                    value={profile.baseURL}
+                    onChange={(event) => update({ baseURL: event.target.value })}
+                  />
+                </label>
+                <label className="cell-field">
+                  <span>温度</span>
+                  <input
+                    aria-label="Temperature"
+                    type="number"
+                    min={0}
+                    max={2}
+                    step={0.1}
+                    placeholder="默认"
+                    value={profile.temperature ?? ""}
+                    onChange={(event) =>
+                      update({
+                        temperature:
+                          event.target.value === "" ? undefined : Number(event.target.value)
+                      })
+                    }
+                  />
+                </label>
+                <label className="cell-field">
+                  <span>最大输出 tokens</span>
+                  <input
+                    aria-label="最大输出 tokens"
+                    type="number"
+                    min={1}
+                    max={65536}
+                    step={1}
+                    placeholder="默认"
+                    value={profile.maxOutputTokens ?? ""}
+                    onChange={(event) =>
+                      update({
+                        maxOutputTokens:
+                          event.target.value === "" ? undefined : Number(event.target.value)
+                      })
+                    }
+                  />
+                </label>
+              </details>
+
+              {config?.key === "missing" ? (
+                <p className="cell-note cell-note-warn">未配置密钥，保存后仍无法对话。</p>
+              ) : null}
+            </>
+          )}
+        </section>
+
+        <section className="cell-section">
+          <h2>外观</h2>
+          <div className="cell-segmented" role="radiogroup" aria-label="主题">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={theme === "dark"}
+              data-active={theme === "dark"}
+              onClick={() => onTheme("dark")}
+            >
+              深色
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={theme === "light"}
+              data-active={theme === "light"}
+              onClick={() => onTheme("light")}
+            >
+              浅色
+            </button>
+          </div>
+        </section>
+
+        <section className="cell-section">
+          <h2>重启</h2>
+          <button type="button" className="cell-button" onClick={() => void restart()}>
+            退出并重建
+          </button>
+        </section>
+      </div>
+
+      <footer className="cell-settings-actions">
+        <button
+          type="button"
+          className="cell-button cell-button-primary"
+          onClick={() => void save()}
+          disabled={profile === undefined || saving || !dirty}
+        >
+          保存
+        </button>
+        <button
+          type="button"
+          className="cell-button"
+          onClick={() => void test()}
+          disabled={profile === undefined || testing}
+        >
+          测试连接
+        </button>
+        <span className="cell-status" data-tone={notice?.tone ?? "muted"} aria-live="polite">
+          {notice?.text ?? ""}
+        </span>
+      </footer>
+    </div>
+  );
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

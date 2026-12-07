@@ -12,33 +12,18 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeF
 import { homedir } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createSession, currentSession, deleteSession, listSessions, selectSession, type SessionRecord } from "@softlet/session";
+import { createSession, currentSession, deleteSession, listSessions, selectSession } from "@softlet/session";
+import { parseModelProfile } from "@softlet/planner";
 import { historyItems } from "./history.js";
+import { listModels, readManifest, resolveProfile, writeManifestModel, type CellManifest } from "./models.js";
 import { CellRunner, type CellProfile } from "./runner.js";
 import type { ApplyResult } from "./tools.js";
-
-type Manifest = {
-  manifestVersion?: number;
-  name: string;
-  version?: string;
-  source?: string;
-  out?: string;
-  data?: string;
-  runtime?: { entry?: string; port?: number };
-  model?: {
-    provider?: string;
-    baseURL?: string;
-    model?: string;
-    reasoning?: "auto" | "on" | "off";
-    temperature?: number;
-    maxOutputTokens?: number;
-  };
-};
 
 // The launcher exports this; `pnpm dev` runs from the cell root, which is the
 // same thing.
 const CELL_ROOT = process.env.SOFTLET_CELL_ROOT ?? process.cwd();
-const manifest = JSON.parse(readFileSync(join(CELL_ROOT, "agent.json"), "utf8")) as Manifest;
+const manifestPath = join(CELL_ROOT, "agent.json");
+let manifest: CellManifest = readManifest(manifestPath);
 // Artifact layout: `<cell>/dist/cell-host/shell`. A source checkout has no
 // shell until it is built; `pnpm dev:shell` serves it from Vite instead.
 const builtShell = join(CELL_ROOT, "dist", "cell-host", "shell");
@@ -48,13 +33,7 @@ const dataDir = process.env.SOFTLET_HOME ?? join(CELL_ROOT, manifest.data ?? "da
 const port = Number(process.env.PORT ?? manifest.runtime?.port ?? 0);
 let session = currentSession(dataDir, manifest.name);
 
-const profile: CellProfile = {
-  baseURL: manifest.model?.baseURL ?? "https://api.deepseek.com",
-  model: manifest.model?.model ?? "deepseek-flash",
-  reasoning: manifest.model?.reasoning ?? "auto",
-  ...(manifest.model?.temperature === undefined ? {} : { temperature: manifest.model.temperature }),
-  ...(manifest.model?.maxOutputTokens === undefined ? {} : { maxOutputTokens: manifest.model.maxOutputTokens })
-};
+let profile: CellProfile = resolveProfile(manifest);
 
 const apiKey = readApiKey();
 const tools = ["read", "write", "edit", "shell", "apply"];
@@ -85,7 +64,36 @@ async function applyBuild(): Promise<ApplyResult> {
   }
 }
 
-const runner = new CellRunner({ name: manifest.name, apiKey, profile, onApply: applyBuild });
+let runner = new CellRunner({ name: manifest.name, apiKey, profile, onApply: applyBuild });
+
+function rebuildRunner(): void {
+  runner = new CellRunner({ name: manifest.name, apiKey, profile, onApply: applyBuild });
+}
+
+/**
+ * Local host, but still reachable from a browser page on another origin. Every
+ * mutating request therefore has to look same-origin; a command-line client
+ * without Origin/Sec-Fetch-Site is allowed.
+ */
+function assertSameOrigin(req: IncomingMessage): void {
+  const site = req.headers["sec-fetch-site"];
+  if (typeof site === "string" && site !== "same-origin" && site !== "none") {
+    throw new HttpError(403, "cross_site_request");
+  }
+  // A same-origin browser request is trustworthy even when a dev proxy changes
+  // the Host header. Only fall back to comparing Origin when the browser did
+  // not classify the request.
+  if (site === "same-origin" || site === "none") return;
+  const origin = req.headers.origin;
+  if (typeof origin !== "string" || origin === "") return;
+  let host: string;
+  try {
+    host = new URL(origin).host;
+  } catch {
+    throw new HttpError(403, "cross_site_request");
+  }
+  if (host !== (req.headers.host ?? "")) throw new HttpError(403, "cross_site_request");
+}
 
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -210,6 +218,7 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
 
 async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
+  if (req.method !== "GET" && req.method !== "HEAD") assertSameOrigin(req);
 
   if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/api/health")) {
     send(res, 200, {
@@ -230,15 +239,48 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     send(res, 200, {
       name: manifest.name,
       version: manifest.version ?? "0.1.0",
-      model: profile.model,
-      baseURL: profile.baseURL,
-      reasoning: profile.reasoning,
+      profile,
       key: apiKey === undefined ? "missing" : "configured",
-      dataDir,
-      tools,
-      revision,
-      manifest: "agent.json"
+      revision
     });
+    return;
+  }
+
+  if (req.method === "PUT" && url.pathname === "/api/model") {
+    const body = await readJson(req);
+    const parsed = parseModelProfile(body?.profile);
+    if (!parsed.ok) throw new HttpError(400, parsed.errors.join("；"));
+    try {
+      writeManifestModel(manifestPath, parsed.profile);
+    } catch (error) {
+      throw new HttpError(500, `无法写入 agent.json：${error instanceof Error ? error.message : String(error)}`);
+    }
+    manifest = readManifest(manifestPath);
+    profile = parsed.profile;
+    rebuildRunner();
+    send(res, 200, { profile });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/model/test") {
+    const body = await readJson(req);
+    const parsed = parseModelProfile(body?.profile ?? profile);
+    if (!parsed.ok) throw new HttpError(400, parsed.errors.join("；"));
+    if (apiKey === undefined) {
+      send(res, 200, { ok: false, models: [], error: "no_api_key" });
+      return;
+    }
+    const started = Date.now();
+    try {
+      const models = await listModels(parsed.profile.baseURL, apiKey);
+      send(res, 200, { ok: true, models, latencyMs: Date.now() - started });
+    } catch (error) {
+      send(res, 200, {
+        ok: false,
+        models: [],
+        error: error instanceof Error ? error.message : String(error)
+      });
+    }
     return;
   }
 

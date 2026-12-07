@@ -34,8 +34,15 @@ try {
   const health = (await (await fetch(`${base}/health`)).json()) as { ok?: boolean; cell?: string };
   if (health.ok !== true) throw new Error(`health failed: ${JSON.stringify(health)}`);
 
-  const config = (await (await fetch(`${base}/api/config`)).json()) as { name?: string; tools?: unknown[] };
+  const config = (await (await fetch(`${base}/api/config`)).json()) as {
+    name?: string;
+    profile?: { model?: string; baseURL?: string; reasoning?: string };
+    key?: string;
+  };
   if (typeof config.name !== "string") throw new Error("config has no name");
+  if (typeof config.profile?.model !== "string") throw new Error("config has no model profile");
+  if (typeof config.profile?.baseURL !== "string") throw new Error("config has no model base URL");
+  if (config.key !== "missing" && config.key !== "configured") throw new Error("config has an invalid key state");
 
   const ui = await fetch(`${base}/`);
   if (ui.status !== 200 || !(ui.headers.get("content-type") ?? "").includes("text/html")) {
@@ -73,7 +80,27 @@ try {
   const after = await fetch(`${base}/`);
   if (after.status !== 200) throw new Error(`shell gone after apply: ${after.status}`);
 
-  console.log(`smoke ok: ${health.cell} port=${port} tools=${(config.tools ?? []).length} revision=${String(applied.revision)}`);
+  // The profile is validated before it is written; an invalid body must not
+  // touch agent.json.
+  const invalid = await fetch(`${base}/api/model`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ profile: { ...config.profile, baseURL: "" } })
+  });
+  if (invalid.status !== 400) throw new Error(`invalid model profile should be 400, got ${invalid.status}`);
+
+  const test = (await (
+    await fetch(`${base}/api/model/test`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ profile: config.profile })
+    })
+  ).json()) as { ok?: boolean; error?: string };
+  if (test.ok !== false || test.error !== "no_api_key") {
+    throw new Error(`model test without a key should report no_api_key: ${JSON.stringify(test)}`);
+  }
+
+  console.log(`smoke ok: ${health.cell} port=${port} model=${config.profile.model} revision=${String(applied.revision)}`);
   console.log(`ui: ${ui.status} ${ui.headers.get("content-type")}`);
 } finally {
   child.kill("SIGTERM");
