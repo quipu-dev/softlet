@@ -7,22 +7,22 @@
 | 编号 | 决定 | 状态 |
 |---|---|---|
 | [0001](0001-absorb-kernel-source.md) | 收编 agentic-kernel core 源码，不 vendor、不依赖 | 已接受 |
-| [0002](0002-slot-json-over-amis.md) | 生长面用槽位 JSON v1，AMIS 只作语义参考 | 已接受 |
+| [0002](0002-slot-json-over-amis.md) | 生长面用槽位 JSON v1，AMIS 只作语义参考 | 已废弃 |
 | [0003](0003-local-node-host.md) | 宿主是本地 Node 进程，密钥不进浏览器 | 已接受 |
-| [0004](0004-full-page-replacement.md) | 页面全量替换，不做 JSON Patch | 已接受 |
-| [0005](0005-instance-as-folder.md) | 实例即文件夹，tenant 即实例 id | 已接受 |
-| [0006](0006-sqlite-and-soft-delete.md) | node:sqlite + 加法式 DDL + 软删除 | 已接受 |
+| [0004](0004-full-page-replacement.md) | 页面全量替换，不做 JSON Patch | 已废弃 |
+| [0005](0005-instance-as-folder.md) | 实例即文件夹，tenant 即实例 id | 已废弃 |
+| [0006](0006-sqlite-and-soft-delete.md) | node:sqlite + 加法式 DDL + 软删除 | 已废弃 |
 | [0007](0007-session-jsonl-records.md) | 执行记录用追加式 JSONL，eventId 去重 | 已接受 |
-| [0008](0008-undo-as-snapshots.md) | 撤销 = 页面版本快照，表结构只记录 | 已接受（单步部分由 0013 取代） |
-| [0009](0009-instance-format-v1.md) | 实例格式 v1，启动迁移且先备份 | 已接受 |
+| [0008](0008-undo-as-snapshots.md) | 撤销 = 页面版本快照，表结构只记录 | 已废弃 |
+| [0009](0009-instance-format-v1.md) | 实例格式 v1，启动迁移且先备份 | 已废弃 |
 | [0010](0010-single-run-lock.md) | 同实例并发 run 用锁拒绝，不排队 | 已接受 |
 | [0011](0011-floating-ball-shell.md) | 全屏画布 + 悬浮球两层浮层，无顶栏侧栏 | 已接受 |
 | [0012](0012-remove-approval-gate.md) | 取消审批门，用快照与软删除补偿 | 已接受 |
-| [0013](0013-multi-step-undo.md) | 多步撤销用版本游标，实例格式升到 v2 | 已接受 |
-| [0014](0014-recycle-bins.md) | 行与实例的回收站，替代删除前确认 | 已接受 |
+| [0013](0013-multi-step-undo.md) | 多步撤销用版本游标，实例格式升到 v2 | 已废弃 |
+| [0014](0014-recycle-bins.md) | 行与实例的回收站，替代删除前确认 | 已废弃 |
 | [0015](0015-streaming-output.md) | 流式输出走 SSE，planner 改原生工具调用 | 已接受 |
 | [0016](0016-no-step-cap.md) | 取消宿主层步数上限，只留内核保险丝 | 已接受 |
-| [0017](0017-streaming-drafts.md) | 流式草稿落盘，断线不中断本轮 | 已接受 |
+| [0017](0017-streaming-drafts.md) | 流式草稿落盘，断线不中断本轮 | 已废弃 |
 | [0018](0018-execution-transcript.md) | 执行细节是可重建的会话转录 | 已接受 |
 | [0019](0019-model-profile.md) | 模型配置是可复制的 profile，密钥分离 | 已接受 |
 | [0020](0020-no-core-periphery.md) | 取消核心/外围，细胞只有源码与产物 | 已接受 |
@@ -33,4 +33,6 @@
 | [0025](0025-external-repair.md) | 取消内置恢复通道，修复由外部完成 | 已接受 |
 | [0026](0026-one-command.md) | 一条命令启动，主代子代同构，依赖随 cell | 已接受 |
 | [0027](0027-messages-and-sessions.md) | 会话是消息日志，完整发送，可切换，不默认压缩 | 已接受 |
-| [0028](0028-main-repo-as-cell.md) | 主仓库是一个全能 cell | 已接受（方向） |
+| [0028](0028-main-repo-as-cell.md) | 主仓库是一个全能 cell | 已接受 |
+| [0029](0029-no-app-root.md) | 取消 app/ 与 apps/，源码根就是软件 | 已接受 |
+| [0030](0030-cell-ships-git.md) | cell 默认自带 git 仓库 | 已接受 |

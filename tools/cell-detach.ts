@@ -107,35 +107,31 @@ try {
   check(health?.ok === true, "health answers");
   check(health?.core === undefined, "health reports no core hash");
 
-  const app = await fetch(`http://127.0.0.1:${port}/app/`).catch(() => undefined);
-  check(app?.status === 200, "app preview is served");
+  const shell = await fetch(`http://127.0.0.1:${port}/`).catch(() => undefined);
+  check(shell?.status === 200, "the shell is served");
+  check((shell?.headers.get("content-type") ?? "").includes("text/html"), "the shell is html");
 
-  // Direct edits are the model's write path: they land immediately, and a
-  // broken file must not take the host down.
-  writeFileSync(join(cell, "app", "probe.txt"), "direct-edit");
-  const probeFile = await fetch(`http://127.0.0.1:${port}/app/probe.txt`).catch(() => undefined);
-  check(probeFile?.status === 200 && (await probeFile.text()) === "direct-edit", "a direct edit is served immediately");
-  writeFileSync(join(cell, "app", "broken.js"), "const = ;\n");
-  const broken = await fetch(`http://127.0.0.1:${port}/app/broken.js`).catch(() => undefined);
-  check(broken?.status === 200, "a broken file is still served");
-  const afterBroken = await fetch(`http://127.0.0.1:${port}/health`).catch(() => undefined);
-  check(afterBroken?.status === 200, "the host keeps serving after a broken edit");
-  rmSync(join(cell, "app", "probe.txt"), { force: true });
-  rmSync(join(cell, "app", "broken.js"), { force: true });
+  // The copy is editable from outside: a write into its sources lands on disk,
+  // and the next `node start.js` rebuilds it there.
+  const probe = join(cell, "packages", "cell-host", "ui", "probe.txt");
+  writeFileSync(probe, "direct-edit");
+  check(existsSync(probe), "a direct edit lands in the copy");
+  rmSync(probe, { force: true });
 
   if (live) {
     if (key === undefined) {
       problems.push("--live asked for a model turn but no key is configured outside the cell");
     } else {
+      const token = `DETACH-${Date.now()}`;
       const response = await fetch(`http://127.0.0.1:${port}/api/chat`, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ text: "把首页的大标题改成「脱离验证」，其它都不要动。" })
+        body: JSON.stringify({ text: `写一个文件 docs/detach-probe.md，内容只有一行：${token}。其它什么都不要改。` })
       }).catch(() => undefined);
       const text = response === undefined ? "" : await response.text();
       check(text.includes('"type":"done"') && text.includes('"status":"completed"'), "a real model turn completes");
-      const preview = await (await fetch(`http://127.0.0.1:${port}/app/`)).text();
-      check(preview.includes("脱离验证"), "the edit is what the browser gets");
+      const written = join(cell, "docs", "detach-probe.md");
+      check(existsSync(written) && readFileSync(written, "utf8").includes(token), "the turn wrote into the copy");
     }
   }
 } finally {

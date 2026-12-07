@@ -1,6 +1,6 @@
 # ADR-0002：生长面用槽位 JSON v1
 
-- 状态：已接受
+- 状态：已废弃（页面/实例模型已删，ADR-0029）
 - 日期：2026-12-07
 - 相关：`spikes/d2-schema/RESULT.md`、`packages/schema/slot.schema.json`
 

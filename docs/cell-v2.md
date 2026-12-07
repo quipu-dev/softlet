@@ -13,9 +13,13 @@
   agent.json       # 身份与启动契约
   start.js         # 启动器：依赖 → 重建 → 执行入口
   .softlet/        # 运行痕迹：run.json（pid/端口/状态）、run.log
-  app/             # 可改的软件源码，无构建步骤
-  AGENTS.md        # 给在这个文件夹里工作的 agent 的说明
+  docs/            # 契约与决策记录
+  tools/           # 造 cell 的手势（cell:new / cell:check / cell:detach / smoke）
+  tests/           # 端到端测试
+  .git/            # 可选；默认由 cell:new 初始化
 ```
+
+没有 `app/`：软件的界面由入口提供，源码就在 `packages/` 里（ADR-0029）。
 
 ## 清单
 
@@ -49,13 +53,14 @@ node start.js
 - 启动器对 `packages/*` 做拓扑排序，逐个运行该包自己的 `build` 脚本，并用 `OUT_DIR`
   指定产物位置；启动器不认识 `tsc`，也不认识 Vite。
 - 默认产物落到 `dist/<包名>/`；`dist/<包名>/package.json` 保留包名，`exports` 指向编译后的入口。
+- `cell-host` 的 `build` 先 `tsc` 再 `vite build`，外壳落到 `dist/cell-host/shell/`。
 - `node_modules/@softlet/*` 是指向 `../../dist/*` 的相对链接，Node 因此加载产物而不是源码。
 - 源码比产物新即重建；构建失败时错误进入 `.softlet/run.log`，进程以非零码退出。
 
 ## 工具作用域
 
 模型拿到四个工具：`read`、`write`、`edit`、`shell`。相对路径从 cell 根算起，不是从
-`app/`：`packages/`、`agent.json`、`start.js`、`app/` 都能读写——没有只读内核。
+`app/`：`packages/`、`agent.json`、`start.js` 都能读写——没有只读内核。
 
 绝对路径原样使用，所以一个 cell 可以直接读写另一个 cell 的源码（修复坏掉的细胞）。
 没有路径守卫：`shell` 本来就能 `cd ..`、联网、删文件夹，保留一个能被绕过的阻断只是
@@ -78,29 +83,21 @@ node start.js
 - `GET /health`：还活着吗，以及名字、模型、密钥状态；
 - `POST /api/chat` + SSE：对话；
 - `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；
+- `GET /api/config`：外壳渲染设置页需要的清单与模型信息；
+- `POST /api/restart`：正常退出，由外部重新拉起（不是恢复通道）；
 - 任意业务 API。
 
 会话是记忆，不是软件状态：切换会话不改变源码，两个会话的 `message/*` 互不可见。
 一轮失败或被中止时，写一条 `message/notice`，同时写一行到 `.softlet/run.log`；
 历史不截断、不摘要。
 
-它们不是平台协议，只是这个软件的接口。
-
 ## 复制与自举
 
 复制文件夹即可。可以裁剪、可以只取部分源码、可以带或清空 `data/`；不记录来源、不继承权限、不接受升级。
 
-`pnpm cell:trim <dir>` 从主仓库裁出一个全能子代：带源码、文档与已装依赖，丢掉 VCS 元数据、
-`dist/`、`instances/` 与 `.softlet/`，换新名字和临时端口，然后跑一次 `node start.js` 证明它能起。
-子代与主代是同一个契约下的两个 cell。
+`pnpm cell:new <dir>` 复制当前 cell：带源码、文档、`tools/`、`tests/` 与已装依赖，丢掉
+VCS 元数据、`dist/`、`data/` 与 `.softlet/`，换新名字和临时端口，跑一次 `node start.js`
+证明它能起，最后 `git init` 出一个新仓库并做初始提交。子代与主代是同一个契约下的两个 cell。
 
-写坏子代之后只有一条修复路径：外部读它的源码改好，再重启。没有内置恢复通道，也没有回滚。
-
-## 与主仓库的关系
-
-生成的 cell 满足本契约（`pnpm cell:new` → `pnpm cell:check` → `pnpm cell:detach`）。
-
-主仓库本身也是同一契约下的 cell：根目录有 `agent.json`（`runtime.entry` 是
-`dist/host/main.js`，显式端口 4319）与 `start.js`，源码在 `packages/`（运行时、宿主、web），
-产物在 `dist/`。`pnpm start` 只是 `node start.js` 的别名；`pnpm dev` 仍用 `tsx` 直接跑源码。
-旧 M 宿主冻结为 donor，行为不再演进。从主仓库裁出子代（自举）尚未实施。
+写坏子代之后只有一条修复路径：外部读它的源码改好（或 `git checkout -- <file>` 回到基线），
+再重启。没有内置恢复通道，也没有回滚。

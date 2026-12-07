@@ -1,60 +1,97 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import type { AddressInfo } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { createScriptPlanner } from "@softlet/planner";
-import { createHostServer } from "../packages/host/src/server.ts";
-
 /**
- * Boots the host on an ephemeral port and walks the HTTP surface the browser
- * uses. Run with `pnpm smoke`.
+ * Boots this cell through its only gesture (`node start.js`) and walks the HTTP
+ * surface the shell uses. Run with `pnpm smoke`.
  */
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { spawn, type ChildProcess } from "node:child_process";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const home = mkdtempSync(join(tmpdir(), "softlet-smoke-"));
-const server = createHostServer({
-  home,
-  planner: createScriptPlanner(),
-  plannerInfo: { kind: "script" }
+const runFile = join(ROOT, ".softlet", "run.json");
+
+rmSync(runFile, { force: true });
+const child: ChildProcess = spawn(process.execPath, ["start.js"], {
+  cwd: ROOT,
+  env: {
+    ...process.env,
+    SOFTLET_HOME: home,
+    SOFTLET_CREDENTIALS: join(home, "no-credentials"),
+    DEEPSEEK_API_KEY: ""
+  },
+  stdio: ["ignore", "pipe", "pipe"]
 });
+let output = "";
+child.stdout?.on("data", (chunk) => (output += String(chunk)));
+child.stderr?.on("data", (chunk) => (output += String(chunk)));
 
 try {
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  const baseUrl = `http://127.0.0.1:${port}`;
+  const port = await waitForPort();
+  const base = `http://127.0.0.1:${port}`;
 
-  const health = (await (await fetch(`${baseUrl}/health`)).json()) as { ok?: boolean; kind?: string };
-  if (health.ok !== true || health.kind !== "script") {
-    throw new Error(`health failed: ${JSON.stringify(health)}`);
+  const health = (await (await fetch(`${base}/health`)).json()) as { ok?: boolean; cell?: string };
+  if (health.ok !== true) throw new Error(`health failed: ${JSON.stringify(health)}`);
+
+  const config = (await (await fetch(`${base}/api/config`)).json()) as { name?: string; tools?: unknown[] };
+  if (typeof config.name !== "string") throw new Error("config has no name");
+
+  const ui = await fetch(`${base}/`);
+  if (ui.status !== 200 || !(ui.headers.get("content-type") ?? "").includes("text/html")) {
+    throw new Error(`shell not served: ${ui.status}`);
   }
 
-  const created = (await (
-    await fetch(`${baseUrl}/api/instances`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name: "smoke" })
-    })
-  ).json()) as { instance: { id: string } };
+  const history = (await (await fetch(`${base}/api/history`)).json()) as { messages?: unknown[] };
+  if (!Array.isArray(history.messages)) throw new Error("history has no messages");
 
-  const run = (await (
-    await fetch(`${baseUrl}/api/instances/${created.instance.id}/messages`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text: "hello from smoke" })
-    })
-  ).json()) as { runId: string; status: string; output?: string; events: { type: string }[] };
+  const first = (await post(`${base}/api/sessions`, { title: "smoke" })) as { current?: string };
+  if (typeof first.current !== "string") throw new Error("session was not created");
+  const second = (await post(`${base}/api/sessions`, { title: "smoke-2" })) as { current?: string };
+  if (typeof second.current !== "string") throw new Error("second session was not created");
 
-  if (run.status !== "completed" || run.events.at(-1)?.type !== "task_completed") {
-    throw new Error(`run failed: ${JSON.stringify(run)}`);
-  }
+  const selected = (await post(`${base}/api/sessions/select`, { id: first.current })) as { current?: string };
+  if (selected.current !== first.current) throw new Error("session was not selected");
 
-  const ui = await fetch(`${baseUrl}/`);
-  const uiType = ui.headers.get("content-type") ?? "";
-  if (ui.status !== 200 || !uiType.includes("text/html")) {
-    throw new Error(`ui not served: ${ui.status} ${uiType}`);
-  }
+  const sessions = (await (await fetch(`${base}/api/sessions`)).json()) as { sessions?: unknown[] };
+  if (!Array.isArray(sessions.sessions) || sessions.sessions.length < 2) throw new Error("sessions list is short");
 
-  console.log(`smoke ok: ${run.runId} status=${run.status} events=${run.events.length}`);
-  console.log(`ui: ${ui.status} ${uiType}`);
+  // The current session cannot be deleted; the other one can.
+  await post(`${base}/api/sessions/delete`, { id: second.current });
+
+  console.log(`smoke ok: ${health.cell} port=${port} tools=${(config.tools ?? []).length}`);
+  console.log(`ui: ${ui.status} ${ui.headers.get("content-type")}`);
 } finally {
-  await new Promise<void>((resolve) => server.close(() => resolve()));
+  child.kill("SIGTERM");
+  await new Promise((wait) => setTimeout(wait, 500));
+  if (child.exitCode === null) child.kill("SIGKILL");
   rmSync(home, { recursive: true, force: true });
+  rmSync(runFile, { force: true });
+}
+
+async function post(url: string, body: unknown): Promise<unknown> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body)
+  });
+  if (!response.ok) throw new Error(`POST ${url} -> ${response.status}`);
+  return response.json();
+}
+
+async function waitForPort(): Promise<number> {
+  const deadline = Date.now() + 180_000;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`start.js exited ${child.exitCode}\n${output}`);
+    if (existsSync(runFile)) {
+      try {
+        const state = JSON.parse(readFileSync(runFile, "utf8")) as { state?: string; port?: number };
+        if (state.state === "listening" && typeof state.port === "number") return state.port;
+      } catch {
+        // still writing
+      }
+    }
+    await new Promise((wait) => setTimeout(wait, 150));
+  }
+  throw new Error(`cell never listened\n${output}`);
 }

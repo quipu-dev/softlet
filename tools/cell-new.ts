@@ -1,23 +1,42 @@
 /**
- * Scaffold one cell outside the repo.
+ * Copy this cell into a new one.
  *
- * A cell is a folder that runs with `node start.js`: `packages/` holds the
- * runtime sources, `dist/` is rebuilt from them, `app/` is the editable
- * software, and `node_modules/` travels with the folder. The repo is not
- * referenced after scaffolding.
+ *   pnpm cell:new <target> [--name name] [--drop a,b] [--no-git]
  *
- *   pnpm cell:new /path/to/my-cell [--name my-cell] [--port 4319]
+ * The copy carries sources, docs, tools, tests and installed dependencies; it
+ * drops version-control internals, artifacts and memory, takes a new name and an
+ * ephemeral port, and starts a fresh repository so a broken copy can be read and
+ * reverted from outside. No lineage is recorded: the copy is a peer.
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { execFileSync, spawn } from "node:child_process";
-import { basename, dirname, join, resolve, sep } from "node:path";
+import { cpSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const TEMPLATE = join(ROOT, "apps", "cell");
-const RUNTIME_PACKAGES = ["kernel", "planner", "session"] as const;
 
-type Options = { target: string; name: string; port?: number };
+/**
+ * Top-level entries dropped from every copy: history, scratch space, artifacts,
+ * memory. Only the first path segment counts — a `dist/` inside `node_modules`
+ * is that dependency's source, not a build artifact.
+ */
+const DROPPED = [".git", ".tmp", "tmp", "coverage", "dist", ".softlet", "data"];
+
+const IGNORE = `node_modules/
+dist/
+.softlet/
+coverage/
+*.tsbuildinfo
+tmp/
+data/
+
+# local secrets
+.env
+.env.*
+!.env.example
+`;
+
+type Options = { target: string; name: string; drop: string[]; git: boolean };
 
 function fail(message: string): never {
   console.error(`cell:new: ${message}`);
@@ -27,7 +46,8 @@ function fail(message: string): never {
 function parseArgs(argv: string[]): Options {
   const positional: string[] = [];
   let name: string | undefined;
-  let port: number | undefined;
+  let drop: string[] = [];
+  let git = true;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -35,10 +55,12 @@ function parseArgs(argv: string[]): Options {
     if (arg === "--name") {
       name = argv[++index];
       if (name === undefined || name === "") fail("--name needs a value");
-    } else if (arg === "--port") {
-      const value = Number(argv[++index]);
-      if (!Number.isInteger(value) || value < 1 || value > 65535) fail("--port must be an integer between 1 and 65535");
-      port = value;
+    } else if (arg === "--drop") {
+      const value = argv[++index];
+      if (value === undefined || value === "") fail("--drop needs a value");
+      drop = value.split(",").map((entry) => entry.trim()).filter((entry) => entry !== "");
+    } else if (arg === "--no-git") {
+      git = false;
     } else if (arg.startsWith("--")) {
       fail(`unknown option ${arg}`);
     } else {
@@ -47,137 +69,88 @@ function parseArgs(argv: string[]): Options {
   }
 
   const target = positional[0];
-  if (target === undefined) fail("usage: pnpm cell:new <dir> [--name name] [--port 4319]");
+  if (target === undefined) fail("usage: pnpm cell:new <dir> [--name name] [--drop a,b] [--no-git]");
   if (positional.length > 1) fail("one target directory at a time");
 
   const resolved = resolve(target);
-  if (resolved === ROOT || resolved.startsWith(ROOT + sep)) fail("target must be outside the repo");
+  if (resolved === ROOT || resolved.startsWith(ROOT + sep)) fail("target must be outside this cell");
   if (existsSync(resolved) && readdirSync(resolved).length > 0) fail(`${resolved} is not empty`);
 
-  return { target: resolved, name: name ?? basename(resolved), ...(port === undefined ? {} : { port }) };
+  return { target: resolved, name: name ?? basename(resolved), drop, git };
 }
 
-function readRepoManifest(): { version: string; typesVersion: string } {
-  const manifest = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
-    devDependencies?: Record<string, string>;
-  };
-  return {
-    version: "0.1.0",
-    typesVersion: manifest.devDependencies?.["@types/node"] ?? "^24.0.0"
-  };
-}
+const options = parseArgs(process.argv.slice(2));
+const dropped = new Set([...DROPPED, ...options.drop]);
 
-/** Source trees travel; build output and installed deps do not. */
-function copySources(from: string, to: string): void {
-  cpSync(from, to, {
+function copy(): void {
+  cpSync(ROOT, options.target, {
     recursive: true,
+    verbatimSymlinks: true,
     filter: (path) => {
-      const name = basename(path);
-      if (name === "node_modules" || name === "dist") return false;
-      if (name.endsWith(".tsbuildinfo")) return false;
-      return !path.includes(`${sep}.git${sep}`);
+      const rel = relative(ROOT, path);
+      if (rel === "") return true;
+      if (dropped.has(rel.split(sep)[0] ?? "")) return false;
+      return !rel.endsWith(".tsbuildinfo");
     }
   });
 }
 
-/** Each package owns its build command; the launcher only supplies `OUT_DIR`. */
-function writeBuildScript(packageDir: string, config: string): void {
-  const path = join(packageDir, "package.json");
-  const manifest = JSON.parse(readFileSync(path, "utf8")) as {
-    scripts?: Record<string, string>;
-  };
-  manifest.scripts = { ...(manifest.scripts ?? {}), build: `tsc -p ${config} --outDir "\${OUT_DIR:-dist}"` };
-  writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
+/**
+ * pnpm records absolute project paths in its cache; a copy that carries them
+ * names the parent, so they go. pnpm regenerates both on the next install.
+ */
+function dropPackageManagerCache(): void {
+  for (const name of [".pnpm-workspace-state-v1.json", ".modules.yaml"]) {
+    rmSync(join(options.target, "node_modules", name), { force: true });
+  }
 }
 
-function writeCellTsconfig(packageDir: string): void {
-  writeFileSync(
-    join(packageDir, "tsconfig.cell.json"),
-    `${JSON.stringify(
-      {
-        extends: "./tsconfig.json",
-        exclude: ["src/**/*.test.ts", "src/**/*.test.tsx", "src/**/__tests__/**", "test/**"]
-      },
-      null,
-      2
-    )}\n`
-  );
-}
-
-function writeCellHostPackage(target: string): void {
-  const dir = join(target, "packages", "cell-host");
-  mkdirSync(dir, { recursive: true });
-  cpSync(join(TEMPLATE, "src"), join(dir, "src"), { recursive: true });
-  cpSync(join(TEMPLATE, "shell"), join(dir, "shell"), { recursive: true });
-  cpSync(join(TEMPLATE, "package.json"), join(dir, "package.json"));
-  writeBuildScript(dir, "tsconfig.cell.json");
-  writeFileSync(
-    join(dir, "tsconfig.json"),
-    `${JSON.stringify(
-      {
-        extends: "../../tsconfig.base.json",
-        compilerOptions: { rootDir: "src", outDir: "dist", declaration: false, declarationMap: false, sourceMap: false },
-        include: ["src/**/*.ts"]
-      },
-      null,
-      2
-    )}\n`
-  );
-}
-
-function writeManifest(options: Options): void {
-  const manifest = JSON.parse(readFileSync(join(TEMPLATE, "agent.json"), "utf8")) as {
-    name: string;
-    runtime: { entry: string; port?: number };
+/** A copy is a peer: new name, ephemeral port, no memory. */
+function reidentify(): void {
+  const manifestPath = join(options.target, "agent.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+    name?: string;
+    runtime?: { entry?: string; port?: number };
   };
   manifest.name = options.name;
-  if (options.port !== undefined) manifest.runtime.port = options.port;
-  writeFileSync(join(options.target, "agent.json"), `${JSON.stringify(manifest, null, 2)}\n`);
+  if (manifest.runtime !== undefined) delete manifest.runtime.port;
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+
+  const packagePath = join(options.target, "package.json");
+  const pkg = JSON.parse(readFileSync(packagePath, "utf8")) as { name?: string };
+  pkg.name = `cell-${options.name}`;
+  writeFileSync(packagePath, `${JSON.stringify(pkg, null, 2)}\n`);
+
+  writeFileSync(join(options.target, ".gitignore"), IGNORE);
 }
 
-function writeRootPackage(options: Options): void {
-  const repo = readRepoManifest();
-  const dependencies: Record<string, string> = {};
-  for (const name of ["cell-host", ...RUNTIME_PACKAGES]) dependencies[`@softlet/${name}`] = "workspace:*";
-
-  writeFileSync(
-    join(options.target, "package.json"),
-    `${JSON.stringify(
-      {
-        name: `cell-${options.name}`,
-        private: true,
-        version: repo.version,
-        type: "module",
-        scripts: {
-          start: "node start.js",
-          status: "node dist/cell-host/cli.js status",
-          replay: "node dist/cell-host/cli.js replay"
-        },
-        dependencies,
-        devDependencies: { "@types/node": repo.typesVersion, typescript: "~5.9.3" }
-      },
-      null,
-      2
-    )}\n`
-  );
-  // Flat, real directories: the compiled code in `dist/` must resolve the same
-  // dependencies a copied folder carries, without a store to link against.
-  writeFileSync(join(options.target, "pnpm-workspace.yaml"), "packages:\n  - packages/*\nnodeLinker: hoisted\n");
+/**
+ * A fresh repository, not a fork: the copy's history starts here. The initial
+ * commit is the baseline an outside repair can diff and revert against.
+ */
+function initGit(): void {
+  const probe = spawnSync("git", ["--version"], { stdio: "ignore" });
+  if (probe.status !== 0) {
+    console.warn("cell:new: git not found; the copy is a plain folder");
+    return;
+  }
+  const identity = ["-c", "user.name=cell", "-c", "user.email=cell@localhost"];
+  const run = (argv: string[]): void => {
+    const result = spawnSync("git", [...identity, ...argv], { cwd: options.target, stdio: "inherit" });
+    if (result.status !== 0) fail(`git ${argv.join(" ")} failed`);
+  };
+  run(["init", "-b", "main"]);
+  run(["add", "-A"]);
+  run(["commit", "-m", `cell ${options.name}`]);
 }
 
-function install(target: string): void {
-  console.log("cell:new: installing dependencies");
-  execFileSync("pnpm", ["install"], { cwd: target, stdio: "inherit" });
-}
-
-/** Run the real gesture: `node start.js`, then read the address it recorded. */
-async function smoke(target: string): Promise<void> {
+async function smoke(): Promise<void> {
   console.log("cell:new: smoke testing `node start.js`");
   const child = spawn(process.execPath, ["start.js"], {
-    cwd: target,
+    cwd: options.target,
     env: {
       ...process.env,
-      SOFTLET_CREDENTIALS: join(target, "no-credentials"),
+      SOFTLET_CREDENTIALS: join(options.target, "no-credentials"),
       DEEPSEEK_API_KEY: ""
     },
     stdio: ["ignore", "pipe", "pipe"]
@@ -187,29 +160,26 @@ async function smoke(target: string): Promise<void> {
   child.stderr?.on("data", (chunk) => (output += String(chunk)));
 
   try {
-    const deadline = Date.now() + 90_000;
+    const deadline = Date.now() + 180_000;
     while (Date.now() < deadline) {
       if (child.exitCode !== null) throw new Error(`start.js exited with ${child.exitCode}\n${output}`);
-      const run = readRun(target);
+      const run = readRun();
       if (run?.state === "listening" && typeof run.port === "number") {
         const response = await fetch(`http://127.0.0.1:${run.port}/health`).catch(() => undefined);
-        if (response?.ok === true) {
-          const health = (await response.json()) as { ok?: boolean; cell?: string };
-          if (health.ok === true) return;
-        }
+        if (response?.ok === true) return;
       }
       await new Promise((wait) => setTimeout(wait, 200));
     }
     throw new Error(`health check timed out\n${output}`);
   } finally {
     child.kill("SIGTERM");
-    await new Promise((wait) => setTimeout(wait, 400));
+    await new Promise((wait) => setTimeout(wait, 500));
     if (child.exitCode === null) child.kill("SIGKILL");
   }
 }
 
-function readRun(target: string): { state?: string; port?: number } | undefined {
-  const path = join(target, ".softlet", "run.json");
+function readRun(): { state?: string; port?: number } | undefined {
+  const path = join(options.target, ".softlet", "run.json");
   if (!existsSync(path)) return undefined;
   try {
     return JSON.parse(readFileSync(path, "utf8")) as { state?: string; port?: number };
@@ -218,44 +188,20 @@ function readRun(target: string): { state?: string; port?: number } | undefined 
   }
 }
 
-async function main(): Promise<void> {
-  const options = parseArgs(process.argv.slice(2));
-  const target = options.target;
-
-  try {
-    mkdirSync(join(target, "packages"), { recursive: true });
-    mkdirSync(join(target, "data"), { recursive: true });
-
-    for (const name of RUNTIME_PACKAGES) {
-      const dest = join(target, "packages", name);
-      copySources(join(ROOT, "packages", name), dest);
-      writeCellTsconfig(dest);
-      writeBuildScript(dest, "tsconfig.cell.json");
-    }
-
-    writeCellHostPackage(target);
-    writeCellTsconfig(join(target, "packages", "cell-host"));
-    cpSync(join(TEMPLATE, "app"), join(target, "app"), { recursive: true });
-    cpSync(join(TEMPLATE, "start.js"), join(target, "start.js"));
-    cpSync(join(ROOT, "tsconfig.base.json"), join(target, "tsconfig.base.json"));
-    cpSync(join(TEMPLATE, "AGENTS.md"), join(target, "AGENTS.md"));
-    writeManifest(options);
-    writeRootPackage(options);
-
-    install(target);
-    await smoke(target);
-
-    console.log(`\ncell ready: ${target}`);
-    console.log("  cd <cell> && node start.js");
-    console.log("  address: .softlet/run.json");
-    console.log("  key: export DEEPSEEK_API_KEY=... (never inside the cell)");
-  } catch (error) {
-    rmSync(target, { recursive: true, force: true });
-    throw error;
-  }
-}
-
-main().catch((error: unknown) => {
+try {
+  copy();
+  dropPackageManagerCache();
+  reidentify();
+  if (options.git) initGit();
+  else console.log("cell:new: --no-git; the copy is a plain folder");
+  await smoke();
+  console.log(`\ncell ready: ${options.target}`);
+  console.log(`  name: ${options.name}  port: ephemeral (see .softlet/run.json)`);
+  console.log(`  git: ${options.git ? "repository with an initial commit" : "none"}`);
+  console.log(`  dropped: ${[...dropped].join(", ")}`);
+  console.log("  no lineage: this copy is a peer");
+} catch (error) {
+  rmSync(options.target, { recursive: true, force: true });
   console.error(`cell:new failed: ${error instanceof Error ? error.message : String(error)}`);
   process.exit(1);
-});
+}

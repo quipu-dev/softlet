@@ -9,7 +9,7 @@
  * contract: two sessions stay apart, a real turn changes the app, an aborted
  * turn leaves a notice, and history survives a restart.
  */
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -74,6 +74,10 @@ try {
     check(health.core === undefined, "health still reports a core hash");
   }
 
+  const shell = await fetch(`${base}/`).catch(() => undefined);
+  check(shell?.status === 200, "the shell is served");
+  check((shell?.headers.get("content-type") ?? "").includes("text/html"), "the shell is html");
+
   const history = (await json(`${base}/api/history`)) as { messages?: unknown[] } | undefined;
   if (history !== undefined) check(Array.isArray(history.messages), "history payload missing messages");
 
@@ -113,7 +117,7 @@ if (problems.length > 0) {
 console.log(`PASS ${CELL}`);
 console.log(`  cell=${String(manifest.name)} entry=${String(manifest.runtime?.entry)}`);
 console.log(`  port=${String(readRun()?.port ?? "?")} trace=.softlet/run.json`);
-if (live) console.log("  live: sessions isolated, app edited by the model, abort noticed, history survived restart");
+if (live) console.log("  live: sessions isolated, the model wrote into the cell, abort noticed, history survived restart");
 
 /** Real model turns against the running cell. */
 async function liveAcceptance(base: string): Promise<void> {
@@ -141,9 +145,14 @@ async function liveAcceptance(base: string): Promise<void> {
   check(textA.includes(alpha), "session A keeps its own message");
   check(!textA.includes(beta), "session A does not see session B");
 
-  await chat(base, "把 app/index.html 里的大标题改成「v2 会话验证」，其它都不要动。");
-  const preview = await (await fetch(`${base}/app/`)).text();
-  check(preview.includes("v2 会话验证"), "a real turn changes what the browser gets");
+  const token = `LIVE-${Date.now()}`;
+  await chat(base, `写一个文件 docs/live-probe.md，内容只有一行：${token}。其它什么都不要改。`);
+  const probe = join(CELL, "docs", "live-probe.md");
+  check(
+    existsSync(probe) && readFileSync(probe, "utf8").includes(token),
+    "a real turn writes into the cell"
+  );
+  rmSync(probe, { force: true });
 
   const began = await chatAndAbort(base, "写一个 5000 行的 Markdown 文件，越详细越好。");
   check(began, "the stream started before the abort");

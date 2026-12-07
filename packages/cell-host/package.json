@@ -1,0 +1,33 @@
+{
+  "name": "@softlet/cell-host",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cell runtime: one HTTP server, one conversation, one editable software",
+  "main": "./dist/main.js",
+  "exports": {
+    ".": {
+      "types": "./dist/main.d.ts",
+      "import": "./dist/main.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.cell.json --outDir \"${OUT_DIR:-dist}\" && vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.ui.json --noEmit",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "@softlet/kernel": "workspace:*",
+    "@softlet/planner": "workspace:*",
+    "@softlet/session": "workspace:*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "vite": "^8.4.1"
+  },
+  "license": "Apache-2.0"
+}

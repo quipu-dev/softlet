@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { currentSession, openSession } from "@softlet/session";
-import { projectConversation } from "../apps/cell/src/conversation.js";
+import { projectConversation } from "../packages/cell-host/src/conversation.js";
 
 const [dir, id] = process.argv.slice(2);
 if (dir === undefined) {

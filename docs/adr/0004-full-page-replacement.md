@@ -1,6 +1,6 @@
 # ADR-0004：页面全量替换，不做 JSON Patch
 
-- 状态：已接受
+- 状态：已废弃（页面/实例模型已删，ADR-0029）
 - 日期：2026-12-07
 - 相关：`packages/schema/src/index.ts`
 

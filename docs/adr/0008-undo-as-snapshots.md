@@ -1,6 +1,6 @@
 # ADR-0008：撤销 = 页面版本快照
 
-- 状态：已接受（单步撤销部分由 ADR-0013 取代）
+- 状态：已废弃（页面/实例模型已删，ADR-0029）（单步撤销部分由 ADR-0013 取代）
 - 日期：2026-12-07
 - 相关：`packages/store/src/instance.ts`、`packages/web/src/routes/Software.tsx`
 

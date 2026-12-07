@@ -3,13 +3,8 @@ dist/
 .softlet/
 coverage/
 *.tsbuildinfo
-
-# scratch space for upstream clones and local experiments
-.tmp/
-tmp
-
-# runtime instance data
-instances/
+tmp/
+data/
 
 # local secrets
 .env
