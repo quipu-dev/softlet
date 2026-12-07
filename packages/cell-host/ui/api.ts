@@ -25,12 +25,13 @@ export type Config = {
 export type SessionSummary = { id: string; title?: string; createdAt: number; records: number };
 
 export type Item =
-  | { kind: "user"; text: string }
-  | { kind: "assistant"; text: string; open?: boolean }
-  | { kind: "thinking"; text: string; open?: boolean }
-  | { kind: "tool"; phase: "call"; name: string; arguments: unknown }
-  | { kind: "tool"; phase: "result"; name: string; ok: boolean; preview: string }
-  | { kind: "notice"; text: string };
+  | { kind: "user"; text: string; time?: number }
+  | { kind: "assistant"; text: string; time?: number }
+  | { kind: "thinking"; text: string; time?: number }
+  | { kind: "tool"; phase: "call"; name: string; arguments: unknown; time?: number }
+  | { kind: "tool"; phase: "result"; name: string; ok: boolean; preview: string; time?: number }
+  | { kind: "notice"; text: string; time?: number }
+  | { kind: "usage"; input?: number; output?: number; time?: number };
 
 export type ChatEvent =
   | { type: "text"; text: string }

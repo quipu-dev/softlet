@@ -12,19 +12,30 @@ function routeOf(hash: string): Route {
 
 function itemOf(record: Record<string, unknown>): Item | undefined {
   const kind = record.kind;
-  if (kind === "user") return { kind: "user", text: String(record.text ?? "") };
-  if (kind === "assistant") return { kind: "assistant", text: String(record.text ?? "") };
-  if (kind === "thinking") return { kind: "thinking", text: String(record.text ?? "") };
-  if (kind === "notice") return { kind: "notice", text: String(record.text ?? "") };
+  const time = typeof record.time === "number" ? record.time : undefined;
+  const stamp = time === undefined ? {} : { time };
+  if (kind === "user") return { kind: "user", text: String(record.text ?? ""), ...stamp };
+  if (kind === "assistant") return { kind: "assistant", text: String(record.text ?? ""), ...stamp };
+  if (kind === "thinking") return { kind: "thinking", text: String(record.text ?? ""), ...stamp };
+  if (kind === "notice") return { kind: "notice", text: String(record.text ?? ""), ...stamp };
+  if (kind === "usage") {
+    return {
+      kind: "usage",
+      ...(typeof record.input === "number" ? { input: record.input } : {}),
+      ...(typeof record.output === "number" ? { output: record.output } : {}),
+      ...stamp
+    };
+  }
   if (kind === "tool") {
     return record.phase === "call"
-      ? { kind: "tool", phase: "call", name: String(record.name ?? "tool"), arguments: record.arguments }
+      ? { kind: "tool", phase: "call", name: String(record.name ?? "tool"), arguments: record.arguments, ...stamp }
       : {
           kind: "tool",
           phase: "result",
           name: String(record.name ?? "tool"),
           ok: record.ok === true,
-          preview: String(record.preview ?? "")
+          preview: String(record.preview ?? ""),
+          ...stamp
         };
   }
   return undefined;
@@ -40,6 +51,7 @@ export function App() {
   const [panel, setPanel] = useState(false);
   const [tab, setTab] = useState<"chat" | "sessions">("chat");
   const [error, setError] = useState<string | undefined>(undefined);
+  const [offline, setOffline] = useState(false);
   const abort = useRef<AbortController | null>(null);
 
   const refreshSessions = useCallback(async () => {
@@ -67,38 +79,64 @@ export function App() {
     })();
   }, [refreshSessions, loadHistory]);
 
-  const closeOpen = (list: Item[]): Item[] =>
-    list.map((item) => (item.kind === "assistant" || item.kind === "thinking" ? { ...item, open: false } : item));
+  // A watched cell restarts under the page; the shell comes back on its own.
+  useEffect(() => {
+    let cancelled = false;
+    let missed = false;
+    const tick = async (): Promise<void> => {
+      try {
+        const response = await fetch("/health", { cache: "no-store" });
+        if (!response.ok) throw new Error(String(response.status));
+        if (missed && !cancelled) window.location.reload();
+      } catch {
+        if (!cancelled) {
+          missed = true;
+          setOffline(true);
+        }
+      }
+    };
+    const timer = setInterval(() => void tick(), 2000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
 
   const handle = (event: ChatEvent): void => {
     setItems((previous) => {
       if (event.type === "text") {
         const last = previous.at(-1);
-        if (last?.kind === "assistant" && last.open === true) {
+        if (last?.kind === "assistant") {
           return [...previous.slice(0, -1), { ...last, text: last.text + event.text }];
         }
-        return [...closeOpen(previous), { kind: "assistant", text: event.text, open: true }];
+        return [...previous, { kind: "assistant", text: event.text, time: Date.now() }];
       }
       if (event.type === "thinking") {
         const last = previous.at(-1);
-        if (last?.kind === "thinking" && last.open === true) {
+        if (last?.kind === "thinking") {
           return [...previous.slice(0, -1), { ...last, text: last.text + event.text }];
         }
-        return [...closeOpen(previous), { kind: "thinking", text: event.text, open: true }];
+        return [...previous, { kind: "thinking", text: event.text, time: Date.now() }];
+      }
+      if (event.type === "usage") {
+        return [
+          ...previous,
+          { kind: "usage", ...(event.input === undefined ? {} : { input: event.input }), ...(event.output === undefined ? {} : { output: event.output }), time: Date.now() }
+        ];
       }
       if (event.type === "tool" && event.phase === "call") {
-        return [...closeOpen(previous), { kind: "tool", phase: "call", name: event.name, arguments: event.arguments }];
+        return [...previous, { kind: "tool", phase: "call", name: event.name, arguments: event.arguments, time: Date.now() }];
       }
       if (event.type === "tool") {
         return [
-          ...closeOpen(previous),
-          { kind: "tool", phase: "result", name: event.name, ok: event.ok, preview: event.preview }
+          ...previous,
+          { kind: "tool", phase: "result", name: event.name, ok: event.ok, preview: event.preview, time: Date.now() }
         ];
       }
       if (event.type === "error") {
-        return [...closeOpen(previous), { kind: "notice", text: `这一轮中止：${event.error}` }];
+        return [...previous, { kind: "notice", text: `这一轮中止：${event.error}`, time: Date.now() }];
       }
-      return closeOpen(previous);
+      return previous;
     });
   };
 
@@ -106,7 +144,7 @@ export function App() {
     if (streaming) return;
     setError(undefined);
     setStreaming(true);
-    setItems((previous) => [...closeOpen(previous), { kind: "user", text }]);
+    setItems((previous) => [...previous, { kind: "user", text, time: Date.now() }]);
     const controller = new AbortController();
     abort.current = controller;
     try {
@@ -116,7 +154,6 @@ export function App() {
     } finally {
       abort.current = null;
       setStreaming(false);
-      setItems((previous) => closeOpen(previous));
       await refreshSessions();
     }
   };
@@ -164,6 +201,8 @@ export function App() {
       {route === "settings" ? (
         <Settings config={config} onClose={() => (window.location.hash = "#/")} onRestart={restart} />
       ) : null}
+
+      {offline ? <div className="offline">cell 正在重启，页面会在它回来时自动刷新…</div> : null}
 
       <div className={`panel ${panel ? "open" : ""}`} aria-hidden={!panel}>
         <header className="panel-head">

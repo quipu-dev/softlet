@@ -21,12 +21,14 @@
 ## 命令
 
 ```sh
-pnpm install        # 第一次，或依赖变化时
-node start.js       # 重建 dist/，起在 4319（子代用临时端口）
-pnpm dev            # 同一条宿主，从源码跑（tsx），不构建
-pnpm dev:shell      # Vite 开发服务器，代理 /api 到 4319
-pnpm test           # 单元测试；构建坏了也跑得动
-pnpm verify         # build + typecheck + 测试 + HTTP smoke
+pnpm install             # 第一次，或依赖变化时
+node start.js            # 重建 dist/，起在 4319（子代用临时端口）
+node start.js --watch    # 同上，改了源码自动重建 + 重启（同一个端口）
+node start.js --build-only  # 只构建（pnpm build 就是它）
+pnpm dev                 # 同一条宿主，从源码跑（tsx），不构建
+pnpm dev:shell           # Vite 开发服务器，代理 /api 到 4319
+pnpm test                # 单元测试；构建坏了也跑得动
+pnpm verify              # build + typecheck + 测试 + HTTP smoke
 ```
 
 ## 造一个 cell
@@ -42,7 +44,7 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 ## 房子规矩
 
 - 写进去就是当前状态：改 `packages/` 直接生效，写错了再改。
-- 重建发生在启动时：改完源码要重启（设置页「退出并重建」，或 Ctrl-C 后 `node start.js`）。
+- 重建发生在启动时：改完源码要重启——`--watch` 下自动，否则设置页「退出并重建」或 Ctrl-C 后 `node start.js`。
 - 改 `dist/` 会在下次启动时被源码重建覆盖。
 - 密钥只在文件夹外：环境变量 `DEEPSEEK_API_KEY`，或 `<home>/.config/softlet/credentials.env`。
 - 子代是 peer：`cell:new` 复制出独立的一份，身份由它自己的 `agent.json` 决定，初始提交是它的基线。修复在外部完成——读源码改好，或 `git checkout -- <file>` 回到基线。

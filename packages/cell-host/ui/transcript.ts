@@ -1,0 +1,230 @@
+/**
+ * Pure projection from the flat record stream to turns, process rows and
+ * one-line summaries. The same function runs for a live turn and for a
+ * reloaded session, so both render identically.
+ */
+import type { Item } from "./api.js";
+
+export type ThinkingRow = { kind: "thinking"; text: string; summary: string; time?: number };
+export type NarrationRow = { kind: "narration"; text: string; time?: number };
+export type NoticeRow = { kind: "notice"; text: string; time?: number };
+export type ToolRow = {
+  kind: "tool";
+  name: string;
+  summary: string;
+  arguments: unknown;
+  ok?: boolean;
+  preview?: string;
+  time?: number;
+};
+
+export type ProcessRow = ThinkingRow | NarrationRow | NoticeRow | ToolRow;
+
+export type Turn = {
+  index: number;
+  running: boolean;
+  status: "running" | "done" | "stopped";
+  user?: string;
+  rows: ProcessRow[];
+  answer: string[];
+  usage?: { input?: number; output?: number };
+  startedAt?: number;
+  endedAt?: number;
+  steps: number;
+  tools: string[];
+};
+
+const TOOL_TITLES: Record<string, string> = {
+  read: "读取",
+  write: "写入",
+  edit: "编辑",
+  shell: "命令"
+};
+
+/** Model reasoning may carry a `<signature>` block; it never reaches the UI. */
+export function reasoningText(text: string): string {
+  const opening = "<signature>";
+  const closing = "</signature>";
+  if (!text.startsWith(opening)) return text;
+  const end = text.indexOf(closing, opening.length);
+  if (end === -1) return "";
+  let start = end + closing.length;
+  while (start < text.length && (text[start] === "\n" || text[start] === "\r")) start += 1;
+  return text.slice(start);
+}
+
+export function firstLine(text: string): string {
+  const newline = text.indexOf("\n");
+  return newline === -1 ? text : text.slice(0, newline);
+}
+
+/** The leading line of the most recent finished paragraph, so a streaming summary advances. */
+export function latestCompletedParagraphFirstLine(text: string): string {
+  let summary = "";
+  let paragraphStart = 0;
+  const separator = /\r?\n(?:[\t ]*\r?\n)+/g;
+  for (;;) {
+    const next = separator.exec(text);
+    const paragraphEnd = next === null ? text.length : next.index + next[0].indexOf("\n");
+    const newline = text.indexOf("\n", paragraphStart);
+    if (newline !== -1 && newline <= paragraphEnd) {
+      const candidate = text.slice(paragraphStart, newline).trim();
+      if (candidate !== "") summary = candidate;
+    }
+    if (next === null) return summary;
+    paragraphStart = next.index + next[0].length;
+  }
+}
+
+export function thinkingSummary(text: string, running: boolean): string {
+  const source = running ? latestCompletedParagraphFirstLine(text) : firstLine(text);
+  return source.replaceAll("**", "").trim();
+}
+
+export function toolTitle(name: string): string {
+  return TOOL_TITLES[name] ?? name;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+function asString(value: unknown): string | undefined {
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/** One line of what a tool call was about; the body has the rest. */
+export function toolSummary(name: string, args: unknown): string {
+  const record = asRecord(args);
+  switch (name) {
+    case "read":
+      return asString(record.path) ?? ".";
+    case "write":
+      return asString(record.path) ?? "?";
+    case "edit":
+      return asString(record.path) ?? "?";
+    case "shell": {
+      const command = asString(record.command) ?? "";
+      return firstLine(command).slice(0, 60);
+    }
+    default: {
+      const first = Object.values(record)[0];
+      return typeof first === "string" ? first.slice(0, 60) : "";
+    }
+  }
+}
+
+export function formatDuration(ms: number): string | undefined {
+  if (!Number.isFinite(ms) || ms < 0) return undefined;
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
+  const minutes = Math.floor(ms / 60_000);
+  const seconds = Math.round((ms % 60_000) / 1000);
+  return `${minutes}m${seconds}s`;
+}
+
+function rowsOf(body: Item[], running: boolean, limit: number): ProcessRow[] {
+  const rows: ProcessRow[] = [];
+  for (const [index, item] of body.entries()) {
+    if (index > limit) break;
+    if (item.kind === "thinking") {
+      const text = reasoningText(item.text);
+      if (text.trim() === "") continue;
+      rows.push({ kind: "thinking", text, summary: thinkingSummary(text, running), ...(item.time === undefined ? {} : { time: item.time }) });
+      continue;
+    }
+    if (item.kind === "assistant") {
+      rows.push({ kind: "narration", text: item.text, ...(item.time === undefined ? {} : { time: item.time }) });
+      continue;
+    }
+    if (item.kind === "notice") {
+      rows.push({ kind: "notice", text: item.text, ...(item.time === undefined ? {} : { time: item.time }) });
+      continue;
+    }
+    if (item.kind !== "tool") continue;
+    if (item.phase === "call") {
+      rows.push({
+        kind: "tool",
+        name: item.name,
+        summary: toolSummary(item.name, item.arguments),
+        arguments: item.arguments,
+        ...(item.time === undefined ? {} : { time: item.time })
+      });
+      continue;
+    }
+    const last = rows.at(-1);
+    if (last !== undefined && last.kind === "tool" && last.ok === undefined) {
+      last.ok = item.ok;
+      last.preview = item.preview;
+      continue;
+    }
+    rows.push({ kind: "tool", name: item.name, summary: "", arguments: {}, ok: item.ok, preview: item.preview });
+  }
+  return rows;
+}
+
+/** Fold the flat stream into turns: one per user message, trailing answer outside the process. */
+type UserItem = Extract<Item, { kind: "user" }>;
+
+export function groupTurns(items: Item[], streaming: boolean): Turn[] {
+  const drafts: Array<{ user?: UserItem; body: Item[] }> = [];
+  let user: UserItem | undefined;
+  let body: Item[] = [];
+  for (const item of items) {
+    if (item.kind === "user") {
+      drafts.push({ user, body });
+      user = item;
+      body = [];
+      continue;
+    }
+    body.push(item);
+  }
+  drafts.push({ user, body });
+
+  const leading = drafts[0];
+  if (leading !== undefined && leading.user === undefined && leading.body.length === 0) drafts.shift();
+
+  return drafts.map((draft, index) => buildTurn(draft, index, streaming && index === drafts.length - 1));
+}
+
+function buildTurn(draft: { user?: UserItem; body: Item[] }, index: number, running: boolean): Turn {
+  let lastProcess = -1;
+  for (const [position, item] of draft.body.entries()) {
+    if (item.kind === "thinking" || item.kind === "tool" || item.kind === "notice") lastProcess = position;
+  }
+
+  const rows = rowsOf(draft.body, running, lastProcess);
+  const answer = draft.body
+    .filter((item, position) => position > lastProcess && item.kind === "assistant")
+    .map((item) => (item as { text: string }).text);
+  const usageItem = draft.body.find((item) => item.kind === "usage");
+  const times = draft.body.map((item) => item.time).filter((time): time is number => typeof time === "number");
+  const calls = draft.body.filter((item): item is Extract<Item, { kind: "tool"; phase: "call" }> =>
+    item.kind === "tool" && item.phase === "call"
+  );
+  const stopped = rows.some((row) => row.kind === "notice" && /未完成|中止/.test(row.text));
+
+  return {
+    index,
+    running,
+    status: running ? "running" : stopped ? "stopped" : "done",
+    ...(draft.user === undefined ? {} : { user: draft.user.text }),
+    rows,
+    answer,
+    ...(usageItem?.kind === "usage" ? { usage: { input: usageItem.input, output: usageItem.output } } : {}),
+    ...(times.length === 0 ? {} : { startedAt: times[0], endedAt: times[times.length - 1] }),
+    steps: calls.length,
+    tools: [...new Set(calls.map((call) => call.name))]
+  };
+}
+
+/** The collapsed header: state, duration, size of the work. */
+export function turnLabel(turn: Turn): string {
+  const parts = [turn.running ? "正在执行" : turn.status === "stopped" ? "已停止" : "已完成"];
+  const duration =
+    turn.startedAt === undefined || turn.endedAt === undefined ? undefined : formatDuration(Math.max(0, turn.endedAt - turn.startedAt));
+  if (duration !== undefined && !turn.running) parts.push(duration);
+  if (turn.steps > 0) parts.push(`${turn.steps} 步`);
+  if (turn.tools.length > 0) parts.push(`${turn.tools.map(toolTitle).join("、")}`);
+  return parts.join(" · ");
+}

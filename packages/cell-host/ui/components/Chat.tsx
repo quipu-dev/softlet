@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Item } from "../api.js";
+import { groupTurns } from "../transcript.js";
+import { TurnView } from "./Turn.js";
 
 export function Chat(props: {
   items: Item[];
@@ -10,6 +12,7 @@ export function Chat(props: {
 }) {
   const [draft, setDraft] = useState("");
   const bottom = useRef<HTMLDivElement | null>(null);
+  const turns = groupTurns(props.items, props.streaming);
 
   useEffect(() => {
     bottom.current?.scrollIntoView({ block: "end" });
@@ -25,9 +28,9 @@ export function Chat(props: {
   return (
     <div className="chat">
       <div className="messages">
-        {props.items.length === 0 ? <p className="empty">还没有对话。说一句你想让这个软件变成什么样。</p> : null}
-        {props.items.map((item, index) => (
-          <Message key={index} item={item} />
+        {turns.length === 0 ? <p className="empty">还没有对话。说一句你想让这个软件变成什么样。</p> : null}
+        {turns.map((turn) => (
+          <TurnView key={turn.index} turn={turn} />
         ))}
         {props.streaming ? <div className="thinking-dot">···</div> : null}
         <div ref={bottom} />
@@ -59,30 +62,5 @@ export function Chat(props: {
         )}
       </div>
     </div>
-  );
-}
-
-function Message({ item }: { item: Item }) {
-  if (item.kind === "user") return <div className="msg user">{item.text}</div>;
-  if (item.kind === "assistant") return <div className="msg assistant">{item.text}</div>;
-  if (item.kind === "notice") return <div className="msg notice">{item.text}</div>;
-  if (item.kind === "thinking") return <details className="msg thinking"><summary>思考</summary>{item.text}</details>;
-  if (item.phase === "call") {
-    return (
-      <details className="msg tool">
-        <summary>
-          调用 <code>{item.name}</code>
-        </summary>
-        <pre>{JSON.stringify(item.arguments ?? {}, null, 2)}</pre>
-      </details>
-    );
-  }
-  return (
-    <details className={`msg tool ${item.ok ? "ok" : "failed"}`}>
-      <summary>
-        {item.ok ? "✓" : "✕"} <code>{item.name}</code>
-      </summary>
-      <pre>{item.preview}</pre>
-    </details>
   );
 }

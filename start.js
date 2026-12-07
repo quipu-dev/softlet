@@ -5,7 +5,9 @@
  * Plain ESM with no imports outside `node:` so a cell whose source is broken
  * can still be repaired from outside. `agent.json` is the only contract read.
  *
- *   node start.js
+ *   node start.js                 # build if stale, then run
+ *   node start.js --watch         # ... and rebuild + restart on source changes
+ *   node start.js --build-only    # build, then exit
  *
  * Artifacts land in one root (`out`, default `dist/`), one directory per
  * package, and `node_modules/@softlet/*` points at them so Node resolves the
@@ -24,11 +26,12 @@ import {
   statSync,
   symlinkSync,
   unlinkSync,
+  watch,
   writeFileSync,
   writeSync
 } from "node:fs";
 import { createServer } from "node:net";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CELL = dirname(fileURLToPath(import.meta.url));
@@ -62,12 +65,20 @@ const outRoot = resolve(CELL, manifest.out ?? "dist");
 const packages = sortByDependencies(listPackages(sourceRoot));
 if (packages.length === 0) fail(`no packages under ${relative(CELL, sourceRoot)}/`);
 
+const flags = new Set(process.argv.slice(2));
+for (const flag of flags) {
+  if (flag !== "--watch" && flag !== "--build-only") fail(`unknown option ${flag}`);
+}
+const watchMode = flags.has("--watch");
+const buildOnly = flags.has("--build-only");
+
 checkDependencies();
 const running = runningPid();
 if (running !== undefined) fail(`already running (pid ${running}); see ${relative(CELL, RUN_FILE)}`);
 // Links come first so the first build can resolve workspace packages by name.
 linkPackages();
-if (needsBuild()) build();
+if (buildOnly) process.exit(build() ? 0 : 1);
+if (needsBuild() && !build()) process.exit(1);
 run(await choosePort());
 
 function listPackages(root) {
@@ -169,8 +180,11 @@ function build() {
           stdio: ["inherit", log, log]
         });
       } catch (error) {
+        console.error(
+          `start: build failed in ${basename(pkg.dir)}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`
+        );
         closeSync(log);
-        fail(`build failed in ${basename(pkg.dir)}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+        return false;
       }
     }
     writeArtifactManifest(pkg, outDir);
@@ -178,6 +192,7 @@ function build() {
     if (existsSync(shell)) cpSync(shell, join(outDir, "shell"), { recursive: true });
   }
   closeSync(log);
+  return true;
 }
 
 /** The artifact keeps the package identity but points at the compiled files. */
@@ -210,7 +225,9 @@ function linkPackages() {
 
 async function choosePort() {
   const configured = manifest.runtime.port;
-  if (configured === undefined || configured === null) return 0;
+  // A watched cell restarts, and the browser tab must keep talking to the same
+  // address, so pin the first free port instead of asking for a new one each time.
+  if (configured === undefined || configured === null) return watchMode ? await freePort() : 0;
   const port = Number(configured);
   if (!Number.isInteger(port) || port < 1 || port > 65535) fail(`agent.json: runtime.port ${String(configured)} is not a port`);
   await new Promise((done, reject) => {
@@ -244,68 +261,158 @@ function writeRun(state) {
   writeFileSync(RUN_FILE, `${JSON.stringify(state, null, 2)}\n`);
 }
 
+function freePort() {
+  return new Promise((done) => {
+    const probe = createServer();
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      probe.close(() => done(port));
+    });
+  });
+}
+
+function debounce(fn, ms) {
+  let timer;
+  return () => {
+    clearTimeout(timer);
+    timer = setTimeout(fn, ms);
+  };
+}
+
 function run(port) {
   const entry = resolve(CELL, manifest.runtime.entry);
   if (!existsSync(entry)) fail(`runtime.entry not found: ${manifest.runtime.entry} (run the build with a valid source tree)`);
 
   mkdirSync(SOFTLET, { recursive: true });
   const log = openSync(LOG_FILE, "a");
-  const startedAt = new Date().toISOString();
-  const child = spawn(process.execPath, [entry], {
-    cwd: CELL,
-    env: {
-      ...process.env,
-      SOFTLET_CELL_ROOT: CELL,
-      // 0 asks the software for an ephemeral port; explicit ports are honoured.
-      PORT: String(port)
-    },
-    stdio: ["inherit", "pipe", "pipe"]
-  });
+  const exits = [];
+  let restarts = 0;
+  let child;
+  let restarting = false;
+  let stopping = false;
 
-  const tee = (stream, sink) => {
+  function writeState(state, extra = {}) {
+    writeRun({ ...state, port: port === 0 ? null : port, restarts, ...extra });
+  }
+
+  function tee(stream, sink) {
     stream?.on("data", (chunk) => {
       writeSync(log, chunk);
       sink.write(chunk);
     });
-  };
-  tee(child.stdout, process.stdout);
-  tee(child.stderr, process.stderr);
+  }
 
-  writeRun({ state: "starting", pid: child.pid ?? null, port: port === 0 ? null : port, startedAt });
+  function start() {
+    const startedAt = new Date().toISOString();
+    const me = spawn(process.execPath, [entry], {
+      cwd: CELL,
+      env: {
+        ...process.env,
+        SOFTLET_CELL_ROOT: CELL,
+        // 0 asks the software for an ephemeral port; explicit ports are honoured.
+        PORT: String(port)
+      },
+      stdio: ["inherit", "pipe", "pipe"]
+    });
+    child = me;
+    tee(me.stdout, process.stdout);
+    tee(me.stderr, process.stderr);
+    writeState({ state: "starting", pid: me.pid ?? null, startedAt });
+
+    me.on("error", (error) => {
+      writeState({ state: "exited", startedAt, endedAt: new Date().toISOString(), error: String(error) });
+      closeSync(log);
+      fail(`cannot start ${manifest.runtime.entry}: ${error.message}`);
+    });
+
+    me.on("exit", (code, signal) => {
+      writeState({ state: "exited", pid: me.pid ?? null, startedAt, exitCode: code, signal, endedAt: new Date().toISOString() });
+      if (stopping) {
+        closeSync(log);
+        process.exit(code ?? (signal === null ? 0 : 1));
+      }
+      // A restart already owns bringing the child back; do not race it.
+      if (restarting) return;
+      if (!watchMode) {
+        closeSync(log);
+        process.exit(code ?? (signal === null ? 0 : 1));
+      }
+      // A watched cell comes back by itself; a loop of deaths is a real error.
+      const now = Date.now();
+      exits.push(now);
+      while (exits.length > 0 && now - (exits[0] ?? 0) > 10_000) exits.shift();
+      if (exits.length > 5) {
+        console.error("start: the cell keeps exiting; stopping");
+        closeSync(log);
+        process.exit(1);
+      }
+      setTimeout(() => void restart("exit"), 300);
+    });
+  }
+
+  function stop() {
+    // Capture the process: by the time the deadline fires, `child` may be the next one.
+    const me = child;
+    return new Promise((done) => {
+      if (me === undefined || me.exitCode !== null) return done();
+      const deadline = setTimeout(() => {
+        try {
+          me.kill("SIGKILL");
+        } catch {
+          // already gone
+        }
+      }, 3000);
+      deadline.unref();
+      me.once("exit", () => {
+        clearTimeout(deadline);
+        done();
+      });
+      me.kill("SIGTERM");
+    });
+  }
+
+  async function restart(reason) {
+    if (restarting || stopping) return;
+    restarting = true;
+    if (reason === "source") {
+      console.log("start: source changed, rebuilding");
+      if (!build()) {
+        console.warn("start: build failed; the running cell keeps its artifact");
+        restarting = false;
+        return;
+      }
+      linkPackages();
+    }
+    restarts += 1;
+    await stop();
+    restarting = false;
+    console.log(`start: restart ${restarts} (${reason})`);
+    start();
+  }
 
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.on(signal, () => {
+      stopping = true;
       try {
-        child.kill(signal);
+        child?.kill(signal);
       } catch {
         // already gone
       }
     });
   }
 
-  child.on("error", (error) => {
-    writeRun({ state: "exited", exitCode: null, signal: null, startedAt, endedAt: new Date().toISOString(), error: String(error) });
-    closeSync(log);
-    fail(`cannot start ${manifest.runtime.entry}: ${error.message}`);
-  });
+  start();
 
-  child.on("exit", (code, signal) => {
-    let listening = null;
-    try {
-      listening = JSON.parse(readFileSync(RUN_FILE, "utf8")).port ?? null;
-    } catch {
-      // no run file left
-    }
-    writeRun({
-      state: "exited",
-      pid: child.pid ?? null,
-      port: listening,
-      startedAt,
-      exitCode: code,
-      signal,
-      endedAt: new Date().toISOString()
+  if (watchMode) {
+    const onChange = debounce(() => void restart("source"), 250);
+    watch(sourceRoot, { recursive: true }, (_event, path) => {
+      if (typeof path !== "string") return;
+      // Sources and the package manifest rebuild; build output and dependencies do not.
+      if (path.split(sep).some((segment) => segment === "dist" || segment === "node_modules" || segment.startsWith("."))) return;
+      onChange();
     });
-    closeSync(log);
-    process.exit(code ?? (signal === null ? 0 : 1));
-  });
+    watch(MANIFEST, () => onChange());
+    console.log(`start: watching ${relative(CELL, sourceRoot)}/*/src (restarts on change)`);
+  }
 }

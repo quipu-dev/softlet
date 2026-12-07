@@ -178,21 +178,23 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
 type HistoryItem = Record<string, unknown>;
 
 function historyItem(record: SessionRecord): HistoryItem | undefined {
+  const time = record.time;
   switch (record.type) {
     case "turn/user":
       return typeof record.data.text === "string" && record.data.text !== ""
-        ? { kind: "user", text: record.data.text }
+        ? { kind: "user", text: record.data.text, time }
         : undefined;
     case "turn/assistant":
       return typeof record.data.text === "string" && record.data.text !== ""
-        ? { kind: "assistant", text: record.data.text }
+        ? { kind: "assistant", text: record.data.text, time }
         : undefined;
     case "tool/call":
       return {
         kind: "tool",
         phase: "call",
         name: typeof record.data.name === "string" ? record.data.name : "tool",
-        arguments: record.data.arguments ?? {}
+        arguments: record.data.arguments ?? {},
+        time
       };
     case "tool/result":
       return {
@@ -200,10 +202,18 @@ function historyItem(record: SessionRecord): HistoryItem | undefined {
         phase: "result",
         name: typeof record.data.name === "string" ? record.data.name : "tool",
         ok: record.data.ok === true,
-        preview: typeof record.data.preview === "string" ? record.data.preview : ""
+        preview: typeof record.data.preview === "string" ? record.data.preview : "",
+        time
       };
     case "message/notice":
-      return { kind: "notice", text: typeof record.data.text === "string" ? record.data.text : "" };
+      return { kind: "notice", text: typeof record.data.text === "string" ? record.data.text : "", time };
+    case "usage":
+      return {
+        kind: "usage",
+        input: typeof record.data.input === "number" ? record.data.input : undefined,
+        output: typeof record.data.output === "number" ? record.data.output : undefined,
+        time
+      };
     default:
       return undefined;
   }
@@ -324,10 +334,18 @@ server.listen(port, "127.0.0.1", () => {
   const address = server.address();
   const actual = typeof address === "object" && address !== null ? address.port : port;
   // The launcher reports `starting`; the running cell reports its real address.
+  // Fields it does not own (the restart counter) are carried over.
+  const runFile = join(CELL_ROOT, ".softlet", "run.json");
+  let previous: Record<string, unknown> = {};
+  try {
+    previous = JSON.parse(readFileSync(runFile, "utf8")) as Record<string, unknown>;
+  } catch {
+    previous = {};
+  }
   mkdirSync(join(CELL_ROOT, ".softlet"), { recursive: true });
   writeFileSync(
-    join(CELL_ROOT, ".softlet", "run.json"),
-    `${JSON.stringify({ state: "listening", pid: process.pid, port: actual, startedAt: new Date().toISOString() }, null, 2)}\n`
+    runFile,
+    `${JSON.stringify({ ...previous, state: "listening", pid: process.pid, port: actual, startedAt: new Date().toISOString() }, null, 2)}\n`
   );
   console.log(`cell ${manifest.name} on http://127.0.0.1:${actual}`);
   if (!runner.ready) console.warn("model: no API key; chat is disabled until DEEPSEEK_API_KEY is set");

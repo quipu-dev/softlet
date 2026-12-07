@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Self-growing software: one folder per cell, features that grow at runtime through conversation",
   "scripts": {
-    "build": "pnpm -r build",
+    "build": "node start.js --build-only",
     "typecheck": "pnpm -r typecheck && tsc -p tsconfig.tools.json",
     "test": "vitest run",
     "test:watch": "vitest",

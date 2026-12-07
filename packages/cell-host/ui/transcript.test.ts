@@ -1,0 +1,108 @@
+import { describe, expect, it } from "vitest";
+import type { Item } from "./api.js";
+import {
+  formatDuration,
+  groupTurns,
+  latestCompletedParagraphFirstLine,
+  reasoningText,
+  thinkingSummary,
+  toolSummary,
+  turnLabel
+} from "./transcript.js";
+
+describe("reasoning text", () => {
+  it("drops the signature block the model may prefix", () => {
+    expect(reasoningText("<signature>abc</signature>\n真正的思考")).toBe("真正的思考");
+    expect(reasoningText("<signature>abc")).toBe("");
+    expect(reasoningText("普通思考")).toBe("普通思考");
+  });
+});
+
+describe("thinking summary", () => {
+  it("uses the first line once the turn is done", () => {
+    expect(thinkingSummary("第一行\n第二行", false)).toBe("第一行");
+  });
+
+  it("advances to the last finished paragraph while streaming", () => {
+    expect(latestCompletedParagraphFirstLine("旧段落\n\n新段落首行\n新段落第二行")).toBe("新段落首行");
+    expect(thinkingSummary("旧段落\n\n新段落首行\n还在写", true)).toBe("新段落首行");
+  });
+
+  it("removes emphasis markers", () => {
+    expect(thinkingSummary("**重点** 在这", false)).toBe("重点 在这");
+  });
+});
+
+describe("tool summary", () => {
+  it("names what the call was about", () => {
+    expect(toolSummary("read", { path: "packages/cell-host/src/main.ts" })).toBe("packages/cell-host/src/main.ts");
+    expect(toolSummary("write", { path: "app/index.html", content: "x" })).toBe("app/index.html");
+    expect(toolSummary("edit", { path: "AGENTS.md" })).toBe("AGENTS.md");
+    expect(toolSummary("shell", { command: "ls -la\npwd" })).toBe("ls -la");
+  });
+});
+
+describe("turns", () => {
+  const items: Item[] = [
+    { kind: "user", text: "加个 ping", time: 1000 },
+    { kind: "thinking", text: "先看看结构", time: 1100 },
+    { kind: "tool", phase: "call", name: "read", arguments: { path: "agent.json" }, time: 1200 },
+    { kind: "tool", phase: "result", name: "read", ok: true, preview: "{}", time: 1300 },
+    { kind: "assistant", text: "中间说明", time: 1400 },
+    { kind: "tool", phase: "call", name: "write", arguments: { path: "tools/ping.ts" }, time: 1500 },
+    { kind: "tool", phase: "result", name: "write", ok: true, preview: "ok", time: 1600 },
+    { kind: "assistant", text: "做好了", time: 2000 },
+    { kind: "usage", input: 10, output: 20, time: 2100 }
+  ];
+
+  it("keeps the trailing answer out of the folded process", () => {
+    const [turn] = groupTurns(items, false);
+    expect(turn?.user).toBe("加个 ping");
+    expect(turn?.answer).toEqual(["做好了"]);
+    expect(turn?.rows.map((row) => row.kind)).toEqual(["thinking", "tool", "narration", "tool"]);
+    expect(turn?.steps).toBe(2);
+    expect(turn?.tools).toEqual(["read", "write"]);
+    expect(turn?.usage).toEqual({ input: 10, output: 20 });
+    expect(turn?.status).toBe("done");
+  });
+
+  it("pairs a call with its result", () => {
+    const [turn] = groupTurns(items, false);
+    const tools = (turn?.rows ?? []).filter((row) => row.kind === "tool");
+    expect(tools[0]).toMatchObject({ name: "read", ok: true, preview: "{}" });
+    expect(tools[1]).toMatchObject({ name: "write", ok: true, preview: "ok" });
+  });
+
+  it("marks the last turn running while streaming", () => {
+    const [turn] = groupTurns(items, true);
+    expect(turn?.running).toBe(true);
+    expect(turn?.status).toBe("running");
+    expect(turnLabel(turn!)).toContain("正在执行");
+  });
+
+  it("reports a stopped turn from its notice", () => {
+    const [turn] = groupTurns(
+      [
+        { kind: "user", text: "写五千行" },
+        { kind: "notice", text: "这一轮未完成：aborted" }
+      ],
+      false
+    );
+    expect(turn?.status).toBe("stopped");
+    expect(turnLabel(turn!)).toContain("已停止");
+  });
+
+  it("starts a new turn on the next user message", () => {
+    const turns = groupTurns([{ kind: "user", text: "一" }, { kind: "user", text: "二" }], false);
+    expect(turns).toHaveLength(2);
+    expect(turns[1]?.user).toBe("二");
+  });
+});
+
+describe("duration", () => {
+  it("formats milliseconds without noise", () => {
+    expect(formatDuration(850)).toBe("850ms");
+    expect(formatDuration(1234)).toBe("1.2s");
+    expect(formatDuration(65_000)).toBe("1m5s");
+  });
+});

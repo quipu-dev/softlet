@@ -9,8 +9,9 @@ A cell is one folder. `node start.js` is the whole interface.
 
 ```sh
 pnpm install
-node start.js        # rebuilds dist/, serves http://127.0.0.1:4319
-pnpm dev             # the same host from source (tsx), no build
+node start.js            # rebuilds dist/, serves http://127.0.0.1:4319
+node start.js --watch    # same, plus rebuild + restart on source change
+pnpm dev                 # the same host from source (tsx), no build
 ```
 
 Layout, manifest, build and runtime contract: [docs/cell-v2.md](docs/cell-v2.md).
@@ -44,7 +45,7 @@ is the baseline for outside repair. No lineage is recorded.
 ## Verify
 
 ```sh
-pnpm verify      # build + typecheck + 293 tests + HTTP smoke
+pnpm verify      # build + typecheck + 311 tests + HTTP smoke
 pnpm test        # unit tests only; they run even when the build is broken
 pnpm walkthrough # CDP browser pass (needs a running cell and headless Chrome)
 ```

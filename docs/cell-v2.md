@@ -38,7 +38,9 @@
 ## 一条命令
 
 ```sh
-node start.js
+node start.js               # 构建（产物过期时）并运行
+node start.js --watch       # 加上源码监听：变 → 重建 → 重启，端口不变
+node start.js --build-only  # 只构建，然后退出
 ```
 
 1. 依赖缺失：明确报错，并指出要跑 `pnpm install`；
@@ -56,6 +58,8 @@ node start.js
 - `cell-host` 的 `build` 先 `tsc` 再 `vite build`，外壳落到 `dist/cell-host/shell/`。
 - `node_modules/@softlet/*` 是指向 `../../dist/*` 的相对链接，Node 因此加载产物而不是源码。
 - 源码比产物新即重建；构建失败时错误进入 `.softlet/run.log`，进程以非零码退出。
+- `pnpm build` 就是 `node start.js --build-only`，所以产物只有一个来源（根 `dist/`）。
+- `--watch` 下构建失败**不会**杀掉正在运行的进程：它继续用上一个产物服务，错误写进 `run.log`。
 
 ## 提示词与工具
 
@@ -81,7 +85,7 @@ node start.js
 
 ## 运行契约
 
-1. **统一手势**：根目录固定有 `node start.js`。`start.js` 内部可改，但文件名与参数语义不变；外部工具只依赖这一个手势。
+1. **统一手势**：根目录固定有 `node start.js`。`start.js` 内部可改，但文件名与参数语义不变；外部工具只依赖这一个手势。`--watch` 与 `--build-only` 是附加参数，不带参数时行为不变。
 2. **端口**：`runtime.port` 可选。缺省绑定临时端口，把实际地址写入 `.softlet/run.json`；显式端口被占用时报错退出，不静默换端口。
 3. **崩溃可见**：启动器与入口的 stdout/stderr（含构建失败）追加到 `.softlet/run.log`；`run.json` 记录 `starting / listening / exited` 与 exitCode/signal；同一 cell 的第二个实例拒绝启动。
 4. **依赖自包含**：`pnpm-workspace.yaml` 里 `nodeLinker: hoisted`，`node_modules` 是真实文件；目录复制后断网仍能启动，不需要重装。
