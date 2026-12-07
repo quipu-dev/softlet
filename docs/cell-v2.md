@@ -43,6 +43,13 @@ node start.js
 
 主代与子代使用同一个启动器；启动器本身必须小到可以由外部重写。
 
+## 运行契约
+
+1. **统一手势**：根目录固定有 `node start.js`。`start.js` 是薄启动器，内部可改，但文件名与参数语义不变；外部工具只依赖这一个手势。
+2. **端口**：`runtime.port` 可选。缺省绑定临时端口，把实际地址写入 `.softlet/run.json`；显式端口被占用时报错退出，不静默换端口。
+3. **崩溃可见**：入口的 stdout/stderr 追加到 `.softlet/run.log`；`run.json` 记录 `starting / listening / exited` 与 exitCode/signal；同一 cell 的第二个实例拒绝启动。
+4. **依赖自包含**：`node_modules` 必须是真实文件或可由 cell 内离线材料重建；不依赖指向全局 store 的符号链接，保证目录复制后断网仍能启动。
+
 ## 可选接口
 
 软件可以选择提供，也可以不提供：
