@@ -1,0 +1,20 @@
+# 架构决策记录
+
+这里记录 Softlet 里"不写下来以后会被重新讨论"的决定。每条 ADR 只回答三件事：当时的约束、选了什么、代价是什么。
+
+格式：`ADR-000N-短标题.md`，状态取 `已接受 / 已废弃 / 已取代`。新增 ADR 时同时更新下面这张表。
+
+| 编号 | 决定 | 状态 |
+|---|---|---|
+| [0001](0001-absorb-kernel-source.md) | 收编 agentic-kernel core 源码，不 vendor、不依赖 | 已接受 |
+| [0002](0002-slot-json-over-amis.md) | 生长面用槽位 JSON v1，AMIS 只作语义参考 | 已接受 |
+| [0003](0003-local-node-host.md) | 宿主是本地 Node 进程，密钥不进浏览器 | 已接受 |
+| [0004](0004-full-page-replacement.md) | 页面全量替换，不做 JSON Patch | 已接受 |
+| [0005](0005-instance-as-folder.md) | 实例即文件夹，tenant 即实例 id | 已接受 |
+| [0006](0006-sqlite-and-soft-delete.md) | node:sqlite + 加法式 DDL + 软删除 | 已接受 |
+| [0007](0007-session-jsonl-records.md) | 执行记录用追加式 JSONL，eventId 去重 | 已接受 |
+| [0008](0008-undo-as-snapshots.md) | 撤销 = 页面版本快照，表结构只记录 | 已接受 |
+| [0009](0009-instance-format-v1.md) | 实例格式 v1，启动迁移且先备份 | 已接受 |
+| [0010](0010-single-run-lock.md) | 同实例并发 run 用锁拒绝，不排队 | 已接受 |
+| [0011](0011-floating-ball-shell.md) | 全屏画布 + 悬浮球两层浮层，无顶栏侧栏 | 已接受 |
+| [0012](0012-remove-approval-gate.md) | 取消审批门，用快照与软删除补偿 | 已接受 |

@@ -36,8 +36,9 @@ answers — the page does not grow. `GET /health` says which planner is wired.
   history and single-step undo/redo.
 - **Settings** (`#/settings`): instances (open, rename, export, delete,
   import), model status, storage paths and versions, theme, about.
-- Approvals are inline in the conversation. Page edits and row updates ask once;
-  deletes are destructive and need an explicit checkbox.
+- Writes apply immediately (no approval gate, see `docs/adr/0012-remove-approval-gate.md`).
+  Page writes are snapshotted (undo / history), row deletes are soft, instance
+  deletes move to `.trash`.
 
 ## Verify
 
@@ -59,6 +60,7 @@ packages/schema/    slot page schema v1: types, JSON Schema, patch helpers
 packages/store/     instance folders, sqlite data, durable StateStore,
                     snapshots, migration, export/import bundles
 packages/session/   append-only execution records (one file per instance)
+docs/adr/           architecture decision records
 spikes/d2-schema/   the AMIS-vs-slot experiment and its result
 tests/e2e/          kernel-level and growth-loop acceptance
 tests/live/         real-model acceptance
