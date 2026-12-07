@@ -29,8 +29,13 @@ kept as messages, and a cell can hold several sessions and switch between them.
 
 ```sh
 pnpm install
-pnpm start          # builds everything, serves http://127.0.0.1:4319
+node start.js       # rebuilds dist/, serves http://127.0.0.1:4319
+pnpm dev            # same host from source via tsx (no build)
 ```
+
+The repo is itself a cell: `agent.json` + `start.js` at the root, sources under
+`packages/`, artifacts under `dist/`. `pnpm start` is an alias for
+`node start.js`.
 
 The planner needs a model. Put a DeepSeek key in
 `<home>/.config/softlet/credentials.env` (mode 600):
@@ -92,8 +97,8 @@ CDP, so it catches layout and runtime errors that jsdom cannot.
 ## Layout
 
 ```
-apps/web/           React shell: home, settings, canvas, floating ball panel
-apps/host/          local host: HTTP API, growth/data tools, runners, lock
+packages/web/           React shell: home, settings, canvas, floating ball panel
+packages/host/          local host: HTTP API, growth/data tools, runners, lock
 packages/kernel/    agent runtime, absorbed from @agentic-kernel/core 0.9.0
 packages/planner/   AI SDK planner (one structured action per turn)
 packages/schema/    slot page schema v1: types, JSON Schema, patch helpers

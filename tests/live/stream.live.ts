@@ -9,8 +9,8 @@ import { mkdirSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { createDeepSeekPlanner } from "@softlet/planner";
-import { createHostServer } from "../../apps/host/src/server.js";
-import { discoverModel, loadModelSettings } from "../../apps/host/src/config.js";
+import { createHostServer } from "../../packages/host/src/server.js";
+import { discoverModel, loadModelSettings } from "../../packages/host/src/config.js";
 
 const settings = loadModelSettings();
 if (settings === undefined) {

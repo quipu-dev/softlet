@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { FakePlanner, type Action } from "@softlet/kernel";
-import { createHostServer } from "../../apps/host/src/server.js";
+import { createHostServer } from "../../packages/host/src/server.js";
 
 /**
  * M1/M2 acceptance on the current stack: one sentence grows a page in a single

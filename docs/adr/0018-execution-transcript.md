@@ -47,7 +47,7 @@ latency）。结果超过 32KB 时只留 `resultPreview` 并把 `truncated` 置�
 
 ### 3. 前端按回合投影
 
-`apps/web/src/transcript.ts` 是纯函数：`records → sections`，不依赖 React 或 Node。
+`packages/web/src/transcript.ts` 是纯函数：`records → sections`，不依赖 React 或 Node。
 
 - 按 `runId` 分回合；回合内按 `step` 分步。
 - 每步的 thinking 增量合成一条"思考"行；text 增量合成一条"旁白"行。

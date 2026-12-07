@@ -46,8 +46,9 @@ node start.js
 
 ## 构建
 
-- 启动器对 `packages/*` 做拓扑排序，逐个调用 `tsc`（`tsconfig.cell.json` 优先），产物落到 `dist/<包名>/`。
-- `dist/<包名>/package.json` 保留包名，`exports` 指向编译后的入口。
+- 启动器对 `packages/*` 做拓扑排序，逐个运行该包自己的 `build` 脚本，并用 `OUT_DIR`
+  指定产物位置；启动器不认识 `tsc`，也不认识 Vite。
+- 默认产物落到 `dist/<包名>/`；`dist/<包名>/package.json` 保留包名，`exports` 指向编译后的入口。
 - `node_modules/@softlet/*` 是指向 `../../dist/*` 的相对链接，Node 因此加载产物而不是源码。
 - 源码比产物新即重建；构建失败时错误进入 `.softlet/run.log`，进程以非零码退出。
 
@@ -92,4 +93,8 @@ node start.js
 ## 与主仓库的关系
 
 生成的 cell 满足本契约（`pnpm cell:new` → `pnpm cell:check` → `pnpm cell:detach`）。
-主仓库本身仍是旧 M 宿主加模板 `apps/cell`；把它变成同一个契约下的全能 cell 是 ADR-0028 的方向，尚未实施。
+
+主仓库本身也是同一契约下的 cell：根目录有 `agent.json`（`runtime.entry` 是
+`dist/host/main.js`，显式端口 4319）与 `start.js`，源码在 `packages/`（运行时、宿主、web），
+产物在 `dist/`。`pnpm start` 只是 `node start.js` 的别名；`pnpm dev` 仍用 `tsx` 直接跑源码。
+旧 M 宿主冻结为 donor，行为不再演进。从主仓库裁出子代（自举）尚未实施。

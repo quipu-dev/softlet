@@ -80,6 +80,16 @@ function copySources(from: string, to: string): void {
   });
 }
 
+/** Each package owns its build command; the launcher only supplies `OUT_DIR`. */
+function writeBuildScript(packageDir: string, config: string): void {
+  const path = join(packageDir, "package.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8")) as {
+    scripts?: Record<string, string>;
+  };
+  manifest.scripts = { ...(manifest.scripts ?? {}), build: `tsc -p ${config} --outDir "\${OUT_DIR:-dist}"` };
+  writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
 function writeCellTsconfig(packageDir: string): void {
   writeFileSync(
     join(packageDir, "tsconfig.cell.json"),
@@ -100,6 +110,7 @@ function writeCellHostPackage(target: string): void {
   cpSync(join(TEMPLATE, "src"), join(dir, "src"), { recursive: true });
   cpSync(join(TEMPLATE, "shell"), join(dir, "shell"), { recursive: true });
   cpSync(join(TEMPLATE, "package.json"), join(dir, "package.json"));
+  writeBuildScript(dir, "tsconfig.cell.json");
   writeFileSync(
     join(dir, "tsconfig.json"),
     `${JSON.stringify(
@@ -219,6 +230,7 @@ async function main(): Promise<void> {
       const dest = join(target, "packages", name);
       copySources(join(ROOT, "packages", name), dest);
       writeCellTsconfig(dest);
+      writeBuildScript(dest, "tsconfig.cell.json");
     }
 
     writeCellHostPackage(target);

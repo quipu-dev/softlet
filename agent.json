@@ -1,0 +1,9 @@
+{
+  "manifestVersion": 2,
+  "name": "softlet",
+  "version": "0.1.0",
+  "runtime": {
+    "entry": "dist/host/main.js",
+    "port": 4319
+  }
+}

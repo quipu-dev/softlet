@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createScriptPlanner } from "@softlet/planner";
-import { createHostServer } from "../apps/host/src/server.ts";
+import { createHostServer } from "../packages/host/src/server.ts";
 
 /**
  * Boots the host on an ephemeral port and walks the HTTP surface the browser

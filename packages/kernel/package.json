@@ -21,7 +21,7 @@
     "PROVENANCE.md"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json --outDir \"${OUT_DIR:-dist}\"",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {

@@ -2,7 +2,7 @@
 
 - 状态：已接受
 - 日期：2026-12-07
-- 相关：ADR-0015（流式与原生工具调用）、`apps/host/src/runner.ts`
+- 相关：ADR-0015（流式与原生工具调用）、`packages/host/src/runner.ts`
 
 ## 背景
 

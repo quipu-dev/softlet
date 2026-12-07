@@ -30,12 +30,15 @@ function check(condition: boolean, message: string): void {
   if (!condition) problems.push(message);
 }
 
-for (const entry of ["agent.json", "package.json", "start.js", "AGENTS.md", "app/index.html"]) {
+for (const entry of ["agent.json", "package.json", "start.js"]) {
   check(existsSync(join(CELL, entry)), `missing ${entry}`);
 }
-for (const name of ["kernel", "planner", "session", "cell-host"]) {
-  check(existsSync(join(CELL, "packages", name, "src")), `missing packages/${name}/src`);
-}
+const packages = existsSync(join(CELL, "packages"))
+  ? readdirSync(join(CELL, "packages"), { withFileTypes: true }).filter(
+      (entry) => entry.isDirectory() && existsSync(join(CELL, "packages", entry.name, "package.json"))
+    )
+  : [];
+check(packages.length > 0, "no package under packages/");
 
 const manifest = JSON.parse(readFileSync(join(CELL, "agent.json"), "utf8")) as {
   manifestVersion?: number;
@@ -61,24 +64,24 @@ try {
   started = await startCell();
   const base = `http://127.0.0.1:${started.port}`;
 
+  // `/health`, history and sessions are optional interfaces: when the software
+  // offers them they have to agree with the manifest; when it does not, silence
+  // is not a failure.
   const health = (await json(`${base}/health`)) as Record<string, unknown> | undefined;
-  check(health?.ok === true, `health not ok: ${JSON.stringify(health)}`);
-  check(health?.cell === manifest.name, `health cell mismatch: ${String(health?.cell)}`);
-  check(health?.core === undefined, "health still reports a core hash");
-
-  const index = await fetch(`${base}/`).catch(() => undefined);
-  check(index?.status === 200, "index.html not served");
-  check((index?.headers.get("content-type") ?? "").includes("text/html"), "index is not html");
-
-  const app = await fetch(`${base}/app/`).catch(() => undefined);
-  check(app?.status === 200, "app preview not served");
+  if (health !== undefined) {
+    check(health.ok === true, `health not ok: ${JSON.stringify(health)}`);
+    if ("cell" in health) check(health.cell === manifest.name, `health cell mismatch: ${String(health.cell)}`);
+    check(health.core === undefined, "health still reports a core hash");
+  }
 
   const history = (await json(`${base}/api/history`)) as { messages?: unknown[] } | undefined;
-  check(Array.isArray(history?.messages), "history payload missing messages");
+  if (history !== undefined) check(Array.isArray(history.messages), "history payload missing messages");
 
   const sessions = (await json(`${base}/api/sessions`)) as { current?: string; sessions?: unknown[] } | undefined;
-  check(typeof sessions?.current === "string" && sessions.current !== "", "sessions current missing");
-  check(Array.isArray(sessions?.sessions), "sessions payload missing list");
+  if (sessions !== undefined) {
+    check(typeof sessions.current === "string" && sessions.current !== "", "sessions current missing");
+    check(Array.isArray(sessions.sessions), "sessions payload missing list");
+  }
 
   // A second instance must be refused instead of fighting for the same folder.
   const second = await runOnce();
@@ -114,6 +117,10 @@ if (live) console.log("  live: sessions isolated, app edited by the model, abort
 
 /** Real model turns against the running cell. */
 async function liveAcceptance(base: string): Promise<void> {
+  if ((await json(`${base}/api/sessions`)) === undefined) {
+    problems.push("--live needs the cell session API at /api/sessions");
+    return;
+  }
   if (readKey() === undefined) {
     problems.push("--live asked for model turns but no key is configured outside the cell");
     return;

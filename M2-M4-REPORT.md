@@ -71,9 +71,9 @@ packages/store/
   migrate.ts               格式 v1 迁移（先备份）
   bundle.ts                导出/导入（页面 + 行 + 会话）
   db.ts                    更新、软删除、分页、归档列
-apps/host/src/runner.ts    会话写入、运行锁、审批风险
-apps/host/src/tools.ts     读/改/删数据工具 + 页面工具
-apps/web/src/
+packages/host/src/runner.ts    会话写入、运行锁、审批风险
+packages/host/src/tools.ts     读/改/删数据工具 + 页面工具
+packages/web/src/
   hooks/useDock.ts         悬浮球：拖动、吸边、记忆
   routes/{Home,Settings,Software}.tsx
   components/{Overlay,ChatPane,QuickPane,ApprovalCard,HistoryDrawer}.tsx

@@ -2,7 +2,7 @@
 
 - 状态：已接受
 - 日期：2026-12-07
-- 相关：ADR-0004（全量替换）、`packages/planner`、`apps/host/src/server.ts`
+- 相关：ADR-0004（全量替换）、`packages/planner`、`packages/host/src/server.ts`
 
 ## 背景
 

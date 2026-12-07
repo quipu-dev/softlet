@@ -62,7 +62,7 @@ const outRoot = resolve(CELL, manifest.out ?? "dist");
 const packages = sortByDependencies(listPackages(sourceRoot));
 if (packages.length === 0) fail(`no packages under ${relative(CELL, sourceRoot)}/`);
 
-const tsc = checkDependencies();
+checkDependencies();
 const running = runningPid();
 if (running !== undefined) fail(`already running (pid ${running}); see ${relative(CELL, RUN_FILE)}`);
 // Links come first so the first build can resolve workspace packages by name.
@@ -110,10 +110,6 @@ function checkDependencies() {
   if (!existsSync(join(CELL, "node_modules"))) {
     fail("dependencies missing: run `pnpm install` in this folder");
   }
-  for (const candidate of [join(CELL, "node_modules", "typescript", "bin", "tsc"), join(CELL, "node_modules", ".bin", "tsc")]) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return fail("typescript missing: run `pnpm install` in this folder");
 }
 
 function outDirOf(pkg) {
@@ -154,16 +150,20 @@ function newestMtime(...paths) {
 
 function build() {
   console.log(`start: rebuilding ${relative(CELL, outRoot)}/`);
+  const bin = join(CELL, "node_modules", ".bin");
   for (const pkg of packages) {
     const outDir = outDirOf(pkg);
     rmSync(outDir, { recursive: true, force: true });
     mkdirSync(outDir, { recursive: true });
-    const config = existsSync(join(pkg.dir, "tsconfig.cell.json")) ? "tsconfig.cell.json" : "tsconfig.json";
-    execFileSync(
-      process.execPath,
-      [tsc, "-p", join(pkg.dir, config), "--outDir", outDir, "--rootDir", join(pkg.dir, "src")],
-      { cwd: CELL, stdio: "inherit" }
-    );
+    // Each package owns its build; the launcher only sets where the artifact goes.
+    const script = pkg.pkg.scripts?.build;
+    if (typeof script === "string" && script !== "") {
+      execFileSync("sh", ["-c", script], {
+        cwd: pkg.dir,
+        env: { ...process.env, OUT_DIR: outDir, PATH: `${bin}:${process.env.PATH ?? ""}` },
+        stdio: "inherit"
+      });
+    }
     writeArtifactManifest(pkg, outDir);
     const shell = join(pkg.dir, "shell");
     if (existsSync(shell)) cpSync(shell, join(outDir, "shell"), { recursive: true });

@@ -39,11 +39,11 @@ pnpm start            # 构建后监听 http://127.0.0.1:4319
 |---|---|---|
 | 实例目录 | `packages/store/src/instance.ts` | `instance.test.ts`；`instances/` 实测 |
 | 通用 CRUD + 加法式 DDL | `packages/store/src/db.ts`、host 的 `/data/:table` | `db.test.ts`；只允许页面里出现过的表 |
-| 槽位 v1 校验与渲染 | `packages/schema`、`apps/web/src/blocks.tsx` | `schema.test.ts`、`app.test.tsx` |
-| 三个工具 + 审批 | `apps/host/src/tools.ts`、`runner.ts` | `growth.test.ts`（重启后审批仍可恢复） |
+| 槽位 v1 校验与渲染 | `packages/schema`、`packages/web/src/blocks.tsx` | `schema.test.ts`、`app.test.tsx` |
+| 三个工具 + 审批 | `packages/host/src/tools.ts`、`runner.ts` | `growth.test.ts`（重启后审批仍可恢复） |
 | Planner 接 AI SDK | `packages/planner/src/ai-planner.ts` | `e2e:live` 三次 |
 | 重启恢复 | `FileStateStore`（原子快照 + JSONL 日志） | 上游 6 项契约 + 重启 e2e |
-| 前端双栏 | `apps/web`（React + Vite，构建后由宿主同端口托管） | jsdom 渲染与提交测试；打包 230KB / gzip 72KB |
+| 前端双栏 | `packages/web`（React + Vite，构建后由宿主同端口托管） | jsdom 渲染与提交测试；打包 230KB / gzip 72KB |
 
 ## 三个偏离，都写在这里而不是藏起来
 

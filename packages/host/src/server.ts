@@ -117,7 +117,13 @@ function inferKind(value: unknown): FieldKind {
 
 export function createHostServer(options: ServerOptions): Server {
   const home = options.home ?? resolveHome();
-  const webRoot = options.webRoot ?? fileURLToPath(new URL("../../web/dist/", import.meta.url));
+  // Dev runs from `packages/host/src` and serves the package build; a cell
+  // started by `start.js` serves the artifact root instead.
+  const webRoot =
+    options.webRoot ??
+    (process.env.SOFTLET_CELL_ROOT === undefined
+      ? fileURLToPath(new URL("../../web/dist/", import.meta.url))
+      : join(process.env.SOFTLET_CELL_ROOT, "dist", "web"));
   const runners = new Map<string, InstanceRunner>();
   let planner = options.models?.planner ?? options.planner;
   let plannerInfo = options.models?.info ?? options.plannerInfo;

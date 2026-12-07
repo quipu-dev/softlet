@@ -2,7 +2,7 @@
 
 - 状态：已接受（单步撤销部分由 ADR-0013 取代）
 - 日期：2026-12-07
-- 相关：`packages/store/src/instance.ts`、`apps/web/src/routes/Software.tsx`
+- 相关：`packages/store/src/instance.ts`、`packages/web/src/routes/Software.tsx`
 
 ## 背景
 

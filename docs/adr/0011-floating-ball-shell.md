@@ -2,7 +2,7 @@
 
 - 状态：已接受
 - 日期：2026-12-07
-- 相关：`apps/web/src/hooks/useDock.ts`、`apps/web/src/components/Overlay.tsx`
+- 相关：`packages/web/src/hooks/useDock.ts`、`packages/web/src/components/Overlay.tsx`
 
 ## 背景
 

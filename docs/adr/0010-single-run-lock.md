@@ -2,7 +2,7 @@
 
 - 状态：已接受
 - 日期：2026-12-07
-- 相关：`apps/host/src/runner.ts`
+- 相关：`packages/host/src/runner.ts`
 
 ## 背景
 
