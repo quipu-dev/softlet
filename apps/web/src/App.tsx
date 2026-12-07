@@ -41,6 +41,17 @@ export function App() {
     if (last !== null) navigate({ name: "software", id: last });
   }, [booted]);
 
+  // ⌘, / Ctrl+, opens settings from any page.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key !== ",") return;
+      event.preventDefault();
+      navigate({ name: "settings" });
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   const open = useCallback((id: string) => {
     localStorage.setItem("softlet.lastInstance", id);
     navigate({ name: "software", id });

@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Planner } from "@softlet/kernel";
-import { createScriptPlanner } from "@softlet/planner";
+import { createScriptPlanner, currentRunSignal } from "@softlet/planner";
 import { applyPatch } from "@softlet/schema";
 import { openInstance } from "@softlet/store";
 import { createHostServer } from "./server.js";
@@ -380,6 +380,211 @@ describe("host server", () => {
 
     await new Promise<void>((resolve, reject) =>
       streamServer.close((error) => (error ? reject(error) : resolve()))
+    );
+  });
+
+  it("purges one trash entry for good", async () => {
+    const id = await newInstance("彻底删");
+    await call(`/api/instances/${id}`, { method: "DELETE" });
+
+    const trash = await call<{ entries: { name: string; meta: { id: string } }[] }>("/api/trash/entries");
+    const entry = trash.body.entries.find((item) => item.meta.id === id);
+    if (entry === undefined) throw new Error("trash entry missing");
+
+    const purged = await call<{ purged: boolean }>(`/api/trash/${entry.name}`, { method: "DELETE" });
+    expect(purged.status).toBe(200);
+    expect(purged.body.purged).toBe(true);
+
+    const after = await call<{ entries: { name: string }[] }>("/api/trash/entries");
+    expect(after.body.entries.map((item) => item.name)).not.toContain(entry.name);
+    expect(existsSync(join(home, ".trash", entry.name))).toBe(false);
+
+    const missing = await call<{ error: string }>(`/api/trash/${entry.name}`, { method: "DELETE" });
+    expect(missing.status).toBe(404);
+  });
+
+  it("keeps a streaming turn alive when the client disconnects", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let attempts = 0;
+    const slow: Planner = {
+      plan: async (_context, onChunk) => {
+        attempts += 1;
+        onChunk?.({ type: "text", content: "半截回复。", index: 0 });
+        if (attempts === 1) await gate;
+        return {
+          id: "slow-final",
+          type: "final_answer",
+          content: "半截回复。收尾。",
+          createdAt: "2026-12-07T00:00:01.000Z"
+        };
+      }
+    };
+
+    const slowHome = mkdtempSync(join(tmpdir(), "softlet-continue-"));
+    const slowServer = createHostServer({
+      home: slowHome,
+      planner: slow,
+      plannerInfo: { kind: "script" },
+      webRoot: join(slowHome, "no-ui")
+    });
+    await new Promise<void>((resolve) => slowServer.listen(0, "127.0.0.1", resolve));
+    const slowBase = `http://127.0.0.1:${(slowServer.address() as AddressInfo).port}`;
+
+    const created = await fetch(`${slowBase}/api/instances`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "断线继续" })
+    });
+    const { instance } = (await created.json()) as { instance: { id: string } };
+
+    const controller = new AbortController();
+    const response = await fetch(`${slowBase}/api/instances/${instance.id}/messages/stream`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "慢慢说" }),
+      signal: controller.signal
+    });
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error("stream has no body");
+
+    const decoder = new TextDecoder();
+    let seen = "";
+    while (!seen.includes('"type":"text"')) {
+      const read = await reader.read();
+      if (read.done) break;
+      seen += decoder.decode(read.value, { stream: true });
+    }
+    expect(seen).toContain("半截回复。");
+
+    // What a page refresh does: drop the socket, keep the run.
+    controller.abort();
+    await reader.cancel().catch(() => undefined);
+
+    const detail = async () =>
+      (await fetch(`${slowBase}/api/instances/${instance.id}`)).json() as Promise<{
+        running: boolean;
+        session: { records: { type: string; data: Record<string, unknown> }[] };
+      }>;
+
+    let during: Awaited<ReturnType<typeof detail>> | undefined;
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const next = await detail();
+      if (
+        next.running &&
+        next.session.records.some(
+          (record) => record.type === "assistant/partial" && record.data.text === "半截回复。"
+        )
+      ) {
+        during = next;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (during === undefined) throw new Error("no draft survived the disconnect");
+    expect(during.session.records.some((record) => record.type === "turn/user")).toBe(true);
+
+    release();
+
+    let after: Awaited<ReturnType<typeof detail>> | undefined;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const next = await detail();
+      if (!next.running) {
+        after = next;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (after === undefined) throw new Error("the run never finished");
+    const types = after.session.records.map((record) => record.type);
+    expect(types).toContain("assistant/message");
+    expect(types).toContain("turn/end");
+    const final = after.session.records.find((record) => record.type === "assistant/message");
+    expect(String(final?.data.text)).toContain("收尾");
+
+    slowServer.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      slowServer.close((error) => (error ? reject(error) : resolve()))
+    );
+  });
+
+  it("stops a run through the explicit endpoint", async () => {
+    const stoppable: Planner = {
+      plan: async (_context, onChunk) => {
+        onChunk?.({ type: "text", content: "停之前。", index: 0 });
+        const signal = currentRunSignal();
+        await new Promise<void>((resolve) => {
+          if (signal?.aborted === true) {
+            resolve();
+            return;
+          }
+          signal?.addEventListener("abort", () => resolve(), { once: true });
+        });
+        throw new Error("aborted by stop");
+      }
+    };
+
+    const stopHome = mkdtempSync(join(tmpdir(), "softlet-stop-"));
+    const stopServer = createHostServer({
+      home: stopHome,
+      planner: stoppable,
+      plannerInfo: { kind: "script" },
+      webRoot: join(stopHome, "no-ui")
+    });
+    await new Promise<void>((resolve) => stopServer.listen(0, "127.0.0.1", resolve));
+    const stopBase = `http://127.0.0.1:${(stopServer.address() as AddressInfo).port}`;
+
+    const created = await fetch(`${stopBase}/api/instances`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "可停止" })
+    });
+    const { instance } = (await created.json()) as { instance: { id: string } };
+
+    const response = await fetch(`${stopBase}/api/instances/${instance.id}/messages/stream`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "开始后停下" })
+    });
+    const reader = response.body?.getReader();
+    if (reader === undefined) throw new Error("stream has no body");
+    const decoder = new TextDecoder();
+    let seen = "";
+    while (!seen.includes('"type":"text"')) {
+      const read = await reader.read();
+      if (read.done) break;
+      seen += decoder.decode(read.value, { stream: true });
+    }
+    expect(seen).toContain("停之前。");
+    const stopped = await fetch(`${stopBase}/api/instances/${instance.id}/messages/stop`, {
+      method: "POST",
+      headers: { "content-type": "application/json" }
+    });
+    expect(stopped.status).toBe(200);
+    expect(((await stopped.json()) as { stopped: boolean }).stopped).toBe(true);
+    await reader.cancel().catch(() => undefined);
+
+    let detail: { running: boolean; session: { records: { type: string; data: Record<string, unknown> }[] } } | undefined;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      detail = (await (await fetch(`${stopBase}/api/instances/${instance.id}`)).json()) as typeof detail;
+      if (detail?.running === false) break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (detail === undefined || detail.running) throw new Error("the run did not stop");
+
+    const records = detail.session.records;
+    expect(
+      records.some((record) => record.type === "assistant/partial" && record.data.text === "停之前。")
+    ).toBe(true);
+    expect(records.some((record) => record.type === "assistant/message")).toBe(false);
+    const end = records.find((record) => record.type === "turn/end");
+    expect(end?.data.status).toBe("stopped");
+
+    stopServer.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      stopServer.close((error) => (error ? reject(error) : resolve()))
     );
   });
 

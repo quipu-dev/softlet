@@ -62,6 +62,12 @@ export function Software({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPage("quick");
+        setOpen(true);
+        return;
+      }
       if (event.key !== "Escape") return;
       if (drawer) setDrawer(false);
       else if (open) setOpen(false);
@@ -70,11 +76,65 @@ export function Software({
     return () => window.removeEventListener("keydown", onKey);
   }, [drawer, open]);
 
+  // A refresh (or a reopened tab) leaves the host still running the turn.
+  // Poll its records so the draft keeps growing instead of freezing.
+  useEffect(() => {
+    if (detail === null || detail.running !== true) return;
+    let cancelled = false;
+    setBusy(true);
+
+    const initial = latestDraft(detail.session.records);
+    setStream({
+      text: initial?.text ?? "",
+      thinking: initial?.thinking ?? "",
+      tools: [],
+      status: "running",
+      ...(initial === undefined ? {} : { runId: initial.runId })
+    });
+
+    const tick = async () => {
+      try {
+        const next = await api.detail(id);
+        if (cancelled) return;
+        setDetail(next);
+        const draft = latestDraft(next.session.records);
+        if (draft !== undefined) {
+          setStream((prev) =>
+            prev === null
+              ? prev
+              : {
+                  ...prev,
+                  text: draft.text,
+                  thinking: draft.thinking,
+                  runId: draft.runId,
+                  status: "running"
+                }
+          );
+        }
+        if (!next.running) {
+          cancelled = true;
+          setStream(null);
+          setBusy(false);
+        }
+      } catch {
+        // The host may be restarting; keep the interval and try again.
+      }
+    };
+
+    const timer = window.setInterval(() => void tick(), 700);
+    void tick();
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [detail?.running, id]);
+
   async function send(text: string) {
     if (busy || stream !== null) return;
 
     const controller = new AbortController();
     abortRef.current = controller;
+    let stillRunning = false;
     setBusy(true);
     setChatError(null);
     setStream({ text: "", thinking: "", tools: [], status: "running" });
@@ -106,7 +166,8 @@ export function Software({
         id,
         text,
         {
-          onStart: () => undefined,
+          onStart: (runId) =>
+            setStream((prev) => (prev === null ? prev : { ...prev, runId })),
           onText: (chunk) => {
             pendingText += chunk;
             schedule();
@@ -140,7 +201,8 @@ export function Software({
       }
       flush();
       setStream(null);
-      await load();
+      const next = await load();
+      stillRunning = next.running === true;
       onChanged();
       if (summary.status === "failed" || summary.status === "stopped") {
         setChatError(summary.error ?? "这一步没有完成");
@@ -158,14 +220,18 @@ export function Software({
         setChatError(message);
         setStream((prev) => (prev === null ? prev : { ...prev, status: "error", error: message }));
       }
-      await load().catch(() => undefined);
+      const next = await load().catch(() => undefined);
+      stillRunning = next?.running === true;
     } finally {
       abortRef.current = null;
-      setBusy(false);
+      // A run that survived the socket close keeps the composer locked; the
+      // polling effect owns the state from here.
+      if (!stillRunning) setBusy(false);
     }
   }
 
   function stop() {
+    void api.stop(id).catch(() => undefined);
     abortRef.current?.abort();
   }
 
@@ -348,6 +414,41 @@ export function Software({
       ) : null}
     </div>
   );
+}
+
+type Draft = { runId: string; text: string; thinking: string };
+
+/** The newest unfinished run's checkpoints, concatenated in record order. */
+function latestDraft(records: SessionRecord[]): Draft | undefined {
+  const finished = new Set<string>();
+  for (const record of records) {
+    const runId = typeof record.data.runId === "string" ? record.data.runId : undefined;
+    if (runId === undefined) continue;
+    if (record.type === "turn/end" || record.type === "assistant/message") finished.add(runId);
+  }
+
+  const merged = new Map<string, Draft & { seq: number }>();
+  for (const record of records) {
+    if (record.type !== "assistant/partial") continue;
+    const runId = typeof record.data.runId === "string" ? record.data.runId : undefined;
+    if (runId === undefined) continue;
+    const previous = merged.get(runId);
+    merged.set(runId, {
+      runId,
+      seq: record.seq,
+      text: (previous?.text ?? "") + String(record.data.text ?? ""),
+      thinking: (previous?.thinking ?? "") + String(record.data.thinking ?? "")
+    });
+  }
+
+  let draft: Draft | undefined;
+  let newest = -1;
+  for (const [runId, value] of merged) {
+    if (finished.has(runId) || value.seq <= newest) continue;
+    newest = value.seq;
+    draft = { runId, text: value.text, thinking: value.thinking };
+  }
+  return draft;
 }
 
 function mergeTool(tools: StreamTool[], incoming: StreamTool): StreamTool[] {

@@ -179,7 +179,7 @@ export function Settings({
               </div>
             </div>
             <div className="setting-row">
-              <div className="label">快捷键（规划中）</div>
+              <div className="label">快捷键</div>
               <div className="control">
                 <span className="muted small">⌘K 快捷切换 · ⌘, 设置 · Esc 关闭浮层</span>
               </div>
@@ -329,7 +329,7 @@ export function Settings({
             <div className="setting-row">
               <div className="label">
                 回收站
-                <div className="desc">删除的软件目录会移动到 .trash，可以在这里恢复。</div>
+                <div className="desc">删除的软件目录会移动到 .trash；可以恢复，也可以彻底删除。</div>
               </div>
               <div className="control">
                 <span className="mono small">{trash.length} 个</span>
@@ -372,6 +372,27 @@ export function Settings({
                             }}
                           >
                             恢复
+                          </button>
+                          <button
+                            className="ghost"
+                            disabled={busy}
+                            onClick={() => {
+                              if (
+                                !window.confirm(
+                                  `彻底删除「${entry.meta.name}」？目录会被直接删掉，无法恢复。`
+                                )
+                              ) {
+                                return;
+                              }
+                              void api
+                                .purgeTrash(entry.name)
+                                .then(reload)
+                                .catch((cause: unknown) =>
+                                  setError(cause instanceof Error ? cause.message : String(cause))
+                                );
+                            }}
+                          >
+                            彻底删除
                           </button>
                         </div>
                       </td>

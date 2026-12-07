@@ -19,6 +19,7 @@ import {
   listRows,
   listTrash,
   openInstance,
+  purgeTrash,
   resolveHome,
   restoreTrash,
   tableExists,
@@ -121,6 +122,8 @@ export function createHostServer(options: ServerOptions): Server {
   const home = options.home ?? resolveHome();
   const webRoot = options.webRoot ?? fileURLToPath(new URL("../../web/dist/", import.meta.url));
   const runners = new Map<string, InstanceRunner>();
+  /** Abort controllers for runs whose SSE client may have gone away. */
+  const activeRuns = new Map<string, AbortController>();
 
   function runnerFor(id: string): InstanceRunner {
     const cached = runners.get(id);
@@ -191,6 +194,18 @@ export function createHostServer(options: ServerOptions): Server {
       return;
     }
 
+    if (segments.length === 3 && segments[1] === "trash" && req.method === "DELETE") {
+      const name = segments[2] ?? "";
+      try {
+        purgeTrash(home, name);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        throw new HttpError(message.includes("not found") ? 404 : 400, message);
+      }
+      send(res, 200, { purged: true, name });
+      return;
+    }
+
     if (segments[1] !== "instances" && segments[1] !== "trash") throw new HttpError(404, "not_found");
 
     if (segments[1] === "trash") {
@@ -238,6 +253,7 @@ export function createHostServer(options: ServerOptions): Server {
           page: runner.page(),
           tables: runner.tables(),
           versions: instance.versions(),
+          running: runner.isLocked(),
           session: { id: runner.session().id, createdAt: runner.session().header.createdAt, records: runner.session().records() }
         });
         return;
@@ -264,6 +280,14 @@ export function createHostServer(options: ServerOptions): Server {
       }
       if (runner.isLocked()) throw new HttpError(409, "another run is already active for this instance");
       await streamMessage(runner, streamBody.text.trim(), res);
+      return;
+    }
+
+    if (segments.length === 5 && segments[3] === "messages" && segments[4] === "stop" && req.method === "POST") {
+      const controller = activeRuns.get(instanceId);
+      if (controller === undefined) throw new HttpError(409, "no_active_run");
+      controller.abort();
+      send(res, 200, { stopped: true });
       return;
     }
 
@@ -412,11 +436,11 @@ export function createHostServer(options: ServerOptions): Server {
     });
 
     const controller = new AbortController();
+    // The run is owned by the host, not by this socket: a refresh or a closed
+    // tab stops the writes, not the model call. Only an explicit stop aborts.
+    activeRuns.set(runner.instance.id, controller);
     let finished = false;
-    const onClose = (): void => {
-      if (!finished) controller.abort();
-    };
-    res.on("close", onClose);
+    res.on("error", () => undefined);
 
     let textBuffer = "";
     let thinkingBuffer = "";
@@ -447,7 +471,7 @@ export function createHostServer(options: ServerOptions): Server {
     };
 
     const heartbeat = setInterval(() => {
-      if (!finished) res.write(": ping\n\n");
+      if (!finished && !res.destroyed) res.write(": ping\n\n");
     }, 15_000);
 
     try {
@@ -494,15 +518,15 @@ export function createHostServer(options: ServerOptions): Server {
       const { events: _events, ...rest } = summary;
       write({ v: 1, type: "done", summary: rest });
       finished = true;
-      res.end();
+      if (!res.destroyed) res.end();
     } catch (error) {
       flush();
       write({ v: 1, type: "error", message: error instanceof Error ? error.message : String(error) });
       finished = true;
-      res.end();
+      if (!res.destroyed) res.end();
     } finally {
       clearInterval(heartbeat);
-      res.off("close", onClose);
+      if (activeRuns.get(runner.instance.id) === controller) activeRuns.delete(runner.instance.id);
     }
   }
 

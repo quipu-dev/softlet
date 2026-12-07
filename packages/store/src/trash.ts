@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { instanceDir, type InstanceMeta } from "./instance.js";
 
@@ -60,10 +60,15 @@ export function restoreTrash(home: string, name: string): InstanceMeta {
   return meta;
 }
 
-/** Permanently removes a trash entry. Only used when the user asks for it. */
+/** Permanently removes one trash entry. Its directory is deleted, not moved. */
 export function purgeTrash(home: string, name: string): void {
   if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) throw new Error(`invalid trash entry: ${name}`);
   const source = join(home, ".trash", name);
   if (!existsSync(source)) throw new Error(`trash entry not found: ${name}`);
-  renameSync(source, join(home, ".trash", `.purged-${name}-${Date.now().toString(36)}`));
+
+  // A trash entry is always a directory. Refuse anything else so a stray link
+  // cannot turn this into a delete outside .trash.
+  if (!lstatSync(source).isDirectory()) throw new Error(`trash entry is not a directory: ${name}`);
+
+  rmSync(source, { recursive: true, force: false });
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { InstanceSummary } from "../types.js";
 
 export function Home({
@@ -15,9 +15,20 @@ export function Home({
   onSettings: () => void;
 }) {
   const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement | null>(null);
   const [name, setName] = useState("");
   const [creating, setCreating] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "k") return;
+      event.preventDefault();
+      searchRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   const filtered = instances.filter((instance) =>
     `${instance.title} ${instance.name}`.toLowerCase().includes(query.trim().toLowerCase())
@@ -44,6 +55,7 @@ export function Home({
           设置
         </button>
         <input
+          ref={searchRef}
           className="search"
           placeholder="搜索软件"
           value={query}

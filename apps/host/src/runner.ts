@@ -85,6 +85,19 @@ export type TableSummary = { table: string; columns: { name: string; kind: strin
 
 const LOCK_TTL_MS = 10 * 60 * 1000;
 
+/** How often a streaming turn writes a draft checkpoint to the session. */
+const PARTIAL_WRITE_MS = 400;
+
+type RunDraft = {
+  runId?: string;
+  text: string;
+  thinking: string;
+  pendingText: string;
+  pendingThinking: string;
+  lastWrite: number;
+  userRecorded: boolean;
+};
+
 export class InstanceRunner {
   readonly instance: Instance;
   readonly #engine: ReturnType<typeof createAgentEngine>;
@@ -149,27 +162,40 @@ export class InstanceRunner {
       };
 
       const before = this.#observer.events.length;
-      const runObserver =
-        options.onEvent === undefined
-          ? undefined
-          : {
-              emit: async (event: AgentEvent): Promise<void> => {
-                options.onEvent?.(event);
-              }
-            };
+      const draft: RunDraft = {
+        text: "",
+        thinking: "",
+        pendingText: "",
+        pendingThinking: "",
+        lastWrite: 0,
+        userRecorded: false
+      };
+      const runObserver = {
+        emit: async (event: AgentEvent): Promise<void> => {
+          this.#observeDraft(draft, text, event);
+          options.onEvent?.(event);
+        }
+      };
 
       const result = await withRunSignal(options.signal, () =>
         this.#engine.run({
           agent: AGENT,
           task,
           host,
-          ...(runObserver === undefined ? {} : { observer: runObserver }),
+          observer: runObserver,
           ...(options.signal === undefined ? {} : { runtime: { abortSignal: options.signal } })
         })
       );
       const events = this.#observer.events.slice(before);
 
-      this.#recordTurn({ text, runId: result.state.runId, events, result });
+      this.#recordTurn({
+        text,
+        runId: result.state.runId,
+        events,
+        result,
+        draft,
+        aborted: options.signal?.aborted === true
+      });
       this.instance.touch();
 
       return summarise(result, events);
@@ -212,16 +238,75 @@ export class InstanceRunner {
     writeFileSync(this.#lockPath, `${JSON.stringify({ pid: process.pid, at: Date.now() })}\n`);
   }
 
+  #observeDraft(draft: RunDraft, text: string, event: AgentEvent): void {
+    if (typeof event.runId === "string" && event.runId !== "") draft.runId = event.runId;
+    const runId = draft.runId;
+
+    switch (event.type) {
+      case "task_started":
+        if (runId !== undefined && !draft.userRecorded) {
+          this.#session.append("turn/user", { text, runId });
+          draft.userRecorded = true;
+        }
+        if (runId !== undefined) {
+          this.#session.append("turn/start", { runId }, { eventId: event.id });
+        }
+        break;
+
+      case "reasoning_chunk": {
+        const payload = asRecord(event.payload);
+        const content = typeof payload.content === "string" ? payload.content : "";
+        if (content === "") break;
+        if (payload.chunkType === "thinking") {
+          draft.thinking += content;
+          draft.pendingThinking += content;
+        } else {
+          draft.text += content;
+          draft.pendingText += content;
+        }
+        if (Date.now() - draft.lastWrite >= PARTIAL_WRITE_MS) this.#writeDraft(draft);
+        break;
+      }
+
+      case "tool_started":
+        this.#writeDraft(draft);
+        break;
+    }
+  }
+
+  /**
+   * Appends the text produced since the last checkpoint. Deltas keep one long
+   * turn near its own size instead of writing the growing prefix over and over;
+   * readers concatenate the records of one runId.
+   */
+  #writeDraft(draft: RunDraft): void {
+    if (draft.runId === undefined) return;
+    if (draft.pendingText === "" && draft.pendingThinking === "") return;
+    this.#session.append("assistant/partial", {
+      runId: draft.runId,
+      text: draft.pendingText,
+      thinking: draft.pendingThinking
+    });
+    draft.pendingText = "";
+    draft.pendingThinking = "";
+    draft.lastWrite = Date.now();
+  }
+
   #recordTurn(input: {
     text?: string;
     runId: string;
     events: AgentEvent[];
     result: AgentResult;
+    draft: RunDraft;
+    aborted: boolean;
   }): void {
-    const { text, runId, events, result } = input;
+    const { text, runId, events, result, draft, aborted } = input;
     const session = this.#session;
 
-    if (text !== undefined) session.append("turn/user", { text, runId });
+    if (text !== undefined && !draft.userRecorded) session.append("turn/user", { text, runId });
+    // A completed turn already has the full output; only unfinished turns need
+    // the last checkpoint kept.
+    if (result.status !== "completed") this.#writeDraft(draft);
 
     for (const event of events) {
       const payload = asRecord(event.payload);
@@ -303,25 +388,32 @@ export class InstanceRunner {
       }
     }
 
+    // An aborted planner (failed or parked) is a user stop, not an error: the
+    // user asked for it, and a red failure note would misreport what happened.
+    const stoppedByUser = aborted && (result.status === "failed" || result.status === "stopped");
     const terminal = ["completed", "stopped", "failed"].includes(result.status);
 
     if (result.status === "completed") {
       session.append("assistant/message", { runId, text: result.output });
     }
-    if (result.status === "failed") {
+    if (result.status === "failed" && !stoppedByUser) {
       session.append("assistant/message", { runId, text: `这一步失败了：${result.error}` });
     }
 
     if (terminal) {
       const errorText =
         result.status === "failed"
-          ? result.error
+          ? stoppedByUser
+            ? undefined
+            : result.error
           : result.status === "stopped"
-            ? result.reason
+            ? stoppedByUser
+              ? undefined
+              : result.reason
             : undefined;
       session.append("turn/end", {
         runId,
-        status: result.status,
+        status: stoppedByUser ? "stopped" : result.status,
         ...(errorText === undefined ? {} : { error: errorText })
       });
     }

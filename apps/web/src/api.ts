@@ -116,6 +116,8 @@ export const api = {
 
     throw new Error("stream ended without a result");
   },
+  stop: (id: string) =>
+    request<{ stopped: boolean }>(`/api/instances/${id}/messages/stop`, { method: "POST" }),
   session: (id: string) => request<{ session: { id: string; createdAt: number; records: SessionRecord[] } }>(`/api/instances/${id}/session`),
   checkout: (id: string, seq: number) =>
     request<{ page: Page; versions: VersionState }>(`/api/instances/${id}/history/checkout`, {
@@ -125,6 +127,7 @@ export const api = {
   trash: () => request<{ entries: TrashEntry[] }>("/api/trash/entries"),
   restoreTrash: (name: string) =>
     request<{ instance: InstanceMeta }>(`/api/trash/${name}/restore`, { method: "POST" }),
+  purgeTrash: (name: string) => request<{ purged: boolean }>(`/api/trash/${name}`, { method: "DELETE" }),
 
   rows: (
     id: string,

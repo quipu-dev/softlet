@@ -20,6 +20,7 @@ const instance = {
 };
 
 let records: SessionRecord[] = [];
+let running = false;
 
 let sent: unknown[] = [];
 let updates: unknown[] = [];
@@ -59,6 +60,7 @@ function detail() {
         { seq: 1, at: "1-2026-12-07T00-00-00-000Z", reason: "apply_page_patch", title: "旧页面", blocks: 0, tables: {} }
       ]
     },
+    running,
     session: { id: "s1", createdAt: 1, records }
   };
 }
@@ -73,6 +75,7 @@ function respond(body: unknown, status = 200) {
 
 beforeEach(() => {
   records = [];
+  running = false;
   sent = [];
   updates = [];
   window.location.hash = "#/";
@@ -217,6 +220,64 @@ describe("Softlet shell", () => {
     const panel = screen.getByRole("dialog", { name: "对话与快捷入口" });
     fireEvent.click(within(panel).getByText("撤销"));
     await waitFor(() => expect(checkedOut).toEqual([0]));
+  });
+
+  it("shows the half reply saved before a refresh", async () => {
+    running = false;
+    records = [
+      { type: "turn/user", seq: 1, time: 1, data: { text: "写一段", runId: "run-9" } },
+      { type: "assistant/partial", seq: 2, time: 2, data: { text: "半截回复。", thinking: "", runId: "run-9" } },
+      { type: "turn/end", seq: 3, time: 3, data: { status: "stopped", runId: "run-9" } }
+    ];
+    window.location.hash = "#/s/demo";
+    render(<App />);
+
+    await screen.findByText("最近记录");
+    fireEvent.click(screen.getByLabelText("对话"));
+    expect(await screen.findByText("半截回复。")).toBeDefined();
+  });
+
+  it("polls a run that is still alive and then shows the final message", async () => {
+    running = true;
+    records = [
+      { type: "turn/user", seq: 1, time: 1, data: { text: "慢慢说", runId: "run-9" } },
+      { type: "assistant/partial", seq: 2, time: 2, data: { text: "半截", thinking: "", runId: "run-9" } },
+      { type: "assistant/partial", seq: 3, time: 3, data: { text: "回复。", thinking: "", runId: "run-9" } }
+    ];
+    window.location.hash = "#/s/demo";
+    render(<App />);
+
+    await screen.findByText("最近记录");
+    fireEvent.click(screen.getByLabelText("对话"));
+    await screen.findByText("半截回复。");
+
+    running = false;
+    records = [
+      ...records,
+      { type: "assistant/message", seq: 4, time: 4, data: { text: "半截回复。收尾。", runId: "run-9" } },
+      { type: "turn/end", seq: 5, time: 5, data: { status: "completed", runId: "run-9" } }
+    ];
+    await waitFor(() => expect(screen.getByText("半截回复。收尾。")).toBeDefined(), { timeout: 3000 });
+  });
+
+  it("opens the quick pane with ⌘K and settings with ⌘,", async () => {
+    window.location.hash = "#/s/demo";
+    render(<App />);
+
+    await screen.findByText("最近记录");
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    const panel = await screen.findByRole("dialog", { name: "对话与快捷入口" });
+    expect(within(panel).getByText("当前软件")).toBeDefined();
+
+    fireEvent.keyDown(window, { key: ",", metaKey: true });
+    await waitFor(() => expect(window.location.hash).toBe("#/settings"));
+  });
+
+  it("focuses the home search with ⌘K", async () => {
+    render(<App />);
+    const search = await screen.findByPlaceholderText("搜索软件");
+    fireEvent.keyDown(window, { key: "k", metaKey: true });
+    expect(document.activeElement).toBe(search);
   });
 
   it("edits a row from the table block", async () => {

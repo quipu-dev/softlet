@@ -49,10 +49,21 @@ export function ChatPane({
   }
 
   const results = new Map<string, SessionRecord>();
+  const drafts = new Map<string, { seq: number; text: string }>();
+  const finishedRuns = new Set<string>();
   for (const record of records) {
     if (record.type === "tool/result" && typeof record.data.actionId === "string") {
       results.set(record.data.actionId, record);
     }
+    if (typeof record.data.runId !== "string") continue;
+    if (record.type === "assistant/partial") {
+      const previous = drafts.get(record.data.runId);
+      drafts.set(record.data.runId, {
+        seq: record.seq,
+        text: (previous?.text ?? "") + String(record.data.text ?? "")
+      });
+    }
+    if (record.type === "assistant/message") finishedRuns.add(record.data.runId);
   }
 
   function send() {
@@ -95,6 +106,22 @@ export function ChatPane({
             );
           }
 
+          // A draft checkpoint is the last text of a turn the host has not
+          // finished (or of one that was stopped). The live stream already
+          // renders its own run, and a final message supersedes the draft.
+          if (record.type === "assistant/partial") {
+            const runId = String(record.data.runId ?? "");
+            const draft = drafts.get(runId);
+            if (draft?.seq !== record.seq) return null;
+            if (finishedRuns.has(runId) || stream?.runId === runId) return null;
+            if (draft.text === "") return null;
+            return (
+              <div className="msg assistant" key={`p-${record.seq}`}>
+                {draft.text}
+              </div>
+            );
+          }
+
           if (record.type === "tool/call") {
             if (!detail) return null;
             const actionId = String(record.data.actionId ?? record.data.toolName ?? record.seq);
@@ -115,10 +142,13 @@ export function ChatPane({
 
           if (record.type === "turn/end") {
             const endError = record.data.error;
-            if (endError === undefined || endError === null) return null;
+            const stopped = record.data.status === "stopped";
+            if ((endError === undefined || endError === null) && !stopped) return null;
             return (
               <div className="msg note" key={`e-${record.seq}`}>
-                这一步停下了：{String(endError)}
+                {endError === undefined || endError === null
+                  ? "已停止。"
+                  : `这一步停下了：${String(endError)}`}
               </div>
             );
           }

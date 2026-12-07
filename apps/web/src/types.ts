@@ -123,6 +123,8 @@ export type InstanceDetail = {
   page: Page;
   tables: TableInfo[];
   versions: VersionState;
+  /** True while the host is still running a turn for this instance. */
+  running: boolean;
   session: { id: string; createdAt: number; records: SessionRecord[] };
 };
 
@@ -156,5 +158,6 @@ export type StreamState = {
   thinking: string;
   tools: StreamTool[];
   status: "running" | "done" | "error";
+  runId?: string;
   error?: string;
 };

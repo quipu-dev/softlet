@@ -314,7 +314,7 @@ function StatView({ block, instanceId, refreshKey }: BlockProps & { block: StatB
 
 function ChartView({ block, instanceId, refreshKey }: BlockProps & { block: ChartBlock }) {
   const { rows, error } = useRows(instanceId, block.table, refreshKey);
-  const buckets = groupByDay(withinDays(rows, block.rangeDays), block.xField, block.yField);
+  const buckets = groupByDay(withinDays(rows, block.rangeDays), block.xField, block.yField, block.rangeDays);
   const max = Math.max(1, ...buckets.map((bucket) => bucket.value));
 
   return (
@@ -406,7 +406,12 @@ function aggregate(rows: Row[], mode: StatBlock["aggregate"], field: string): nu
   return mode === "avg" ? sum / numbers.length : sum;
 }
 
-function groupByDay(rows: Row[], xField: string, yField: string): { label: string; value: number }[] {
+export function groupByDay(
+  rows: Row[],
+  xField: string,
+  yField: string,
+  days: number
+): { label: string; value: number }[] {
   const buckets = new Map<string, number>();
 
   for (const row of rows) {
@@ -421,7 +426,7 @@ function groupByDay(rows: Row[], xField: string, yField: string): { label: strin
 
   return [...buckets.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
-    .slice(-14)
+    .slice(-Math.max(1, days))
     .map(([label, value]) => ({ label, value }));
 }
 
