@@ -1,4 +1,6 @@
 /** Kernel-backed cell runner: messages, tools, events and the chat transcript. */
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import {
   BasicPolicy,
   InMemoryStateStore,
@@ -35,23 +37,41 @@ export type CellRunResult = {
 
 export type Emit = (event: Record<string, unknown>) => void;
 
-const SYSTEM_PROMPT = `你是「__NAME__」这个本地软件细胞的构建者。
+const PROTOCOL = `你是「__NAME__」这个软件细胞的构建者。你的工作目录就是这个 cell 的根目录。
 
-你能改的只有 app/ 目录；你的工作是把用户想要的功能写进 app/ 的源码里。
-可用工具：
-- read：读文件或列目录（路径相对 app/）。
+整个文件夹都是可改的源码，没有只读内核。工具（路径都相对 cell 根）：
+- read：读文件或列目录（例如 app/index.html，或 . 列根目录）。
 - write：整文件写入；新建文件、大改用它。
 - edit：局部替换，oldString 必须恰好出现一次；小改优先用它。
-- shell：在 app/ 里跑命令（列文件、node --check）；不要用它碰 packages/ 或 agent.json。
+- shell：在 cell 根目录里跑命令，默认 30 秒超时。它不是沙箱，不要把 cd .. 当边界。
 
 规则：
-1. 对话和工具结果都在上下文里。已经看过的内容不要重复读；只有确实需要、且上下文里没有的文件才 read。
-2. 只改用户要求的东西。用户没说“顺便”，就不要顺手加功能。
-3. 改动直接生效：写进去就是当前状态，没有候选、没有试运行。写错了就再改，工具报错会出现在下一轮上下文里。
-4. 不要改 packages/、agent.json；不要声称自己改了这些地方。
-5. 用中文，简短说明你做了什么，不要复述工具参数。
-6. app/ 是纯前端源码，没有构建步骤：index.html、app.js、style.css 改完刷新就生效。
-7. 失败是反馈：命令失败或文件报错时，读错误、再决定下一步；不要为了“确认”反复读同一个文件。`;
+1. 用户看到的是 app/；要改用户看得见的东西，就改 app/。
+2. packages/ 是运行时源码。可以改，但改完要重新构建才生效（下次启动时由 start.js 做）；改坏了这个 cell 就起不来。
+3. dist/ 是生成的，不要手改；data/ 是记忆，改它等于改历史。
+4. 对话和工具结果都在上下文里。已经看过的内容不要重复读；只有确实需要、且上下文里没有的文件才 read。
+5. 只改用户要求的东西。用户没说“顺便”，就不要顺手加功能。
+6. 改动直接生效：写进去就是当前状态，没有候选、没有试运行、没有回滚。写错了就再改，工具报错会出现在下一轮上下文里。
+7. app/ 是纯前端源码，没有构建步骤：index.html、app.js、style.css 改完刷新就生效。
+8. 用中文，简短说明你做了什么，不要复述工具参数。
+9. 失败是反馈：命令失败或文件报错时，读错误、再决定下一步；不要为了“确认”反复读同一个文件。
+10. 密钥不在这个文件夹里；不要把任何密钥写进来。`;
+
+/** The cell's own `AGENTS.md`, prepended to the protocol so it is load-bearing. */
+function readConvention(cellRoot: string): string {
+  try {
+    const text = readFileSync(join(cellRoot, "AGENTS.md"), "utf8").trim();
+    return text.length > 40_000 ? `${text.slice(0, 40_000)}\n…（已截断）` : text;
+  } catch {
+    return "";
+  }
+}
+
+function systemPrompt(cellRoot: string, name: string): string {
+  const protocol = PROTOCOL.replaceAll("__NAME__", name);
+  const convention = readConvention(cellRoot);
+  return convention === "" ? protocol : `${convention}\n\n---\n\n${protocol}`;
+}
 
 export class CellRunner {
   readonly #apiKey?: string;
@@ -70,12 +90,12 @@ export class CellRunner {
 
   async run(
     text: string,
-    options: { session: SessionFile; appRoot: string; emit: Emit; signal?: AbortSignal }
+    options: { session: SessionFile; cellRoot: string; emit: Emit; signal?: AbortSignal }
   ): Promise<CellRunResult> {
     const apiKey = this.#apiKey;
     if (apiKey === undefined) throw new Error("no_api_key");
 
-    const { session, appRoot, emit, signal } = options;
+    const { session, cellRoot, emit, signal } = options;
     const history = projectConversation(session.records(), {
       model: this.#profile.model,
       onDropReasoning: (count) => session.append("reasoning/dropped", { count, model: this.#profile.model })
@@ -106,7 +126,7 @@ export class CellRunner {
       baseURL: this.#profile.baseURL,
       model: this.#profile.model,
       reasoning: this.#profile.reasoning,
-      system: SYSTEM_PROMPT.replaceAll("__NAME__", this.#name),
+      system: systemPrompt(cellRoot, this.#name),
       history,
       ...(this.#profile.temperature === undefined ? {} : { temperature: this.#profile.temperature }),
       ...(this.#profile.maxOutputTokens === undefined ? {} : { maxOutputTokens: this.#profile.maxOutputTokens }),
@@ -114,7 +134,7 @@ export class CellRunner {
     });
 
     let changed = false;
-    const tools = createCellTools({ appRoot, onChange: () => (changed = true) });
+    const tools = createCellTools({ cellRoot, onChange: () => (changed = true) });
     const engine = createAgentEngine({
       planner,
       policy: new BasicPolicy({
@@ -215,6 +235,8 @@ export class CellRunner {
     const answer = output ?? (error === undefined ? "" : `（这一轮失败：${error}）`);
     session.append("turn/assistant", { text: answer });
     if (result.status !== "completed") {
+      // Failures and aborts are visible in `.softlet/run.log`, not only in the browser.
+      console.warn(`[cell] turn stopped: ${error ?? result.status}`);
       session.append("message/notice", { text: `这一轮未完成：${error ?? result.status}` });
     }
     emit({ type: "done", status: result.status, text: answer });

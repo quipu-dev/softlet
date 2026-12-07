@@ -1,20 +1,24 @@
 /**
  * Acceptance check for one cell folder.
  *
- *   pnpm cell:check <dir>
+ *   pnpm cell:check <dir> [--live]
  *
  * Verifies the v2 contract without touching the repo: the folder carries its own
  * sources and dependencies, `node start.js` builds and serves it, and the
- * manifest, run trace and HTTP surface agree. It does not judge whether the
- * software inside is any good.
+ * manifest, run trace and HTTP surface agree. `--live` adds the conversation
+ * contract: two sessions stay apart, a real turn changes the app, an aborted
+ * turn leaves a notice, and history survives a restart.
  */
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 
-const dir = process.argv[2];
+const argv = process.argv.slice(2);
+const live = argv.includes("--live");
+const dir = argv.find((argument) => !argument.startsWith("--"));
 if (dir === undefined) {
-  console.error("usage: pnpm cell:check <dir>");
+  console.error("usage: pnpm cell:check <dir> [--live]");
   process.exit(2);
 }
 
@@ -44,7 +48,6 @@ check(typeof manifest.name === "string" && manifest.name !== "", "manifest.name 
 check(typeof manifest.runtime?.entry === "string" && manifest.runtime.entry !== "", "manifest.runtime.entry missing");
 check(manifest.core === undefined, "manifest still records core");
 
-// Sources travel; build output and installed dependencies do not name the repo.
 for (const file of walkSources(CELL)) {
   const text = readFileSync(file, "utf8");
   const relative = file.slice(CELL.length + 1);
@@ -53,56 +56,50 @@ for (const file of walkSources(CELL)) {
   check(!/sk-[A-Za-z0-9]{16}/.test(text), `possible key in ${relative}`);
 }
 
-const child = spawn(process.execPath, ["start.js"], {
-  cwd: CELL,
-  env: {
-    ...process.env,
-    SOFTLET_CREDENTIALS: join(CELL, ".no-credentials"),
-    DEEPSEEK_API_KEY: ""
-  },
-  stdio: ["ignore", "pipe", "pipe"],
-  detached: true
-});
-let output = "";
-child.stdout?.on("data", (chunk) => (output += String(chunk)));
-child.stderr?.on("data", (chunk) => (output += String(chunk)));
-
+let started: { child: ChildProcess; port: number } | undefined;
 try {
-  const run = await waitFor(() => {
-    const state = readRun();
-    return state?.state === "listening" && typeof state.port === "number" ? state : undefined;
-  }, 90_000);
-  check(run !== undefined, `node start.js never listened\n${output.slice(-800)}`);
+  started = await startCell();
+  const base = `http://127.0.0.1:${started.port}`;
 
-  const port = run?.port;
-  if (port !== undefined) {
-    const base = `http://127.0.0.1:${port}`;
-    const health = await json(`${base}/health`);
-    check(health?.ok === true, `health not ok: ${JSON.stringify(health)}`);
-    check(health?.cell === manifest.name, `health cell mismatch: ${String(health?.cell)}`);
-    check(health?.core === undefined, "health still reports a core hash");
+  const health = (await json(`${base}/health`)) as Record<string, unknown> | undefined;
+  check(health?.ok === true, `health not ok: ${JSON.stringify(health)}`);
+  check(health?.cell === manifest.name, `health cell mismatch: ${String(health?.cell)}`);
+  check(health?.core === undefined, "health still reports a core hash");
 
-    const index = await fetch(`${base}/`).catch(() => undefined);
-    check(index?.status === 200, "index.html not served");
-    check((index?.headers.get("content-type") ?? "").includes("text/html"), "index is not html");
+  const index = await fetch(`${base}/`).catch(() => undefined);
+  check(index?.status === 200, "index.html not served");
+  check((index?.headers.get("content-type") ?? "").includes("text/html"), "index is not html");
 
-    const app = await fetch(`${base}/app/`).catch(() => undefined);
-    check(app?.status === 200, "app preview not served");
+  const app = await fetch(`${base}/app/`).catch(() => undefined);
+  check(app?.status === 200, "app preview not served");
 
-    const history = (await json(`${base}/api/history`)) as { messages?: unknown[] } | undefined;
-    check(Array.isArray(history?.messages), "history payload missing messages");
+  const history = (await json(`${base}/api/history`)) as { messages?: unknown[] } | undefined;
+  check(Array.isArray(history?.messages), "history payload missing messages");
 
-    const sessions = (await json(`${base}/api/sessions`)) as { current?: string; sessions?: unknown[] } | undefined;
-    check(typeof sessions?.current === "string" && sessions.current !== "", "sessions current missing");
-    check(Array.isArray(sessions?.sessions), "sessions payload missing list");
+  const sessions = (await json(`${base}/api/sessions`)) as { current?: string; sessions?: unknown[] } | undefined;
+  check(typeof sessions?.current === "string" && sessions.current !== "", "sessions current missing");
+  check(Array.isArray(sessions?.sessions), "sessions payload missing list");
 
-    // A second instance must be refused instead of fighting for the same folder.
-    const second = await runOnce();
-    check(second.code === 1, `second instance exited ${String(second.code)}`);
-    check(second.stderr.includes("already running"), `second instance said: ${second.stderr.trim().slice(-200)}`);
+  // A second instance must be refused instead of fighting for the same folder.
+  const second = await runOnce();
+  check(second.code === 1, `second instance exited ${String(second.code)}`);
+  check(second.stderr.includes("already running"), `second instance said: ${second.stderr.trim().slice(-200)}`);
+
+  if (live) {
+    await liveAcceptance(base);
+    if (problems.length === 0) {
+      const before = (await json(`${base}/api/sessions`)) as { sessions?: unknown[] } | undefined;
+      const known = before?.sessions?.length ?? 0;
+      const first = started.child;
+      started = undefined;
+      await stop(first);
+      started = await startCell();
+      const after = (await json(`http://127.0.0.1:${started.port}/api/sessions`)) as { sessions?: unknown[] } | undefined;
+      check((after?.sessions?.length ?? 0) === known, `sessions did not survive a restart: ${known} -> ${String(after?.sessions?.length)}`);
+    }
   }
 } finally {
-  await stop(child);
+  if (started !== undefined) await stop(started.child);
 }
 
 if (problems.length > 0) {
@@ -113,6 +110,114 @@ if (problems.length > 0) {
 console.log(`PASS ${CELL}`);
 console.log(`  cell=${String(manifest.name)} entry=${String(manifest.runtime?.entry)}`);
 console.log(`  port=${String(readRun()?.port ?? "?")} trace=.softlet/run.json`);
+if (live) console.log("  live: sessions isolated, app edited by the model, abort noticed, history survived restart");
+
+/** Real model turns against the running cell. */
+async function liveAcceptance(base: string): Promise<void> {
+  if (readKey() === undefined) {
+    problems.push("--live asked for model turns but no key is configured outside the cell");
+    return;
+  }
+  const alpha = `ALPHA-${Date.now()}`;
+  const beta = `BETA-${Date.now()}`;
+
+  const a = (await post(`${base}/api/sessions`, { title: "A" })) as { current?: string } | undefined;
+  check(typeof a?.current === "string", "session A created");
+  await chat(base, `记住暗号 ${alpha}。只回复 OK，不要改任何文件。`);
+
+  await post(`${base}/api/sessions`, { title: "B" });
+  await chat(base, `记住暗号 ${beta}。只回复 OK，不要改任何文件。`);
+
+  await post(`${base}/api/sessions/select`, { id: a?.current });
+  const historyA = (await json(`${base}/api/history`)) as { messages?: Array<{ kind?: string; text?: string }> } | undefined;
+  const textA = (historyA?.messages ?? []).map((message) => message.text ?? "").join("\n");
+  check(textA.includes(alpha), "session A keeps its own message");
+  check(!textA.includes(beta), "session A does not see session B");
+
+  await chat(base, "把 app/index.html 里的大标题改成「v2 会话验证」，其它都不要动。");
+  const preview = await (await fetch(`${base}/app/`)).text();
+  check(preview.includes("v2 会话验证"), "a real turn changes what the browser gets");
+
+  const began = await chatAndAbort(base, "写一个 5000 行的 Markdown 文件，越详细越好。");
+  check(began, "the stream started before the abort");
+  const notice = await waitFor(async () => {
+    const after = (await json(`${base}/api/history`)) as { messages?: Array<{ kind?: string; text?: string }> } | undefined;
+    return (after?.messages ?? []).find((message) => message.kind === "notice" && (message.text ?? "").includes("这一轮未完成"))?.text;
+  }, 15_000);
+  check(notice !== undefined, `abort leaves a notice in the session${notice === undefined ? "" : `: ${notice}`}`);
+  check(readFileSync(join(CELL, ".softlet", "run.log"), "utf8").includes("turn stopped"), "abort is written to run.log");
+}
+
+async function chat(base: string, text: string): Promise<string> {
+  const response = await fetch(`${base}/api/chat`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text })
+  }).catch(() => undefined);
+  const body = response === undefined ? "" : await response.text();
+  check(body.includes('"type":"done"'), `turn did not finish: ${body.slice(-200)}`);
+  return body;
+}
+
+async function chatAndAbort(base: string, text: string): Promise<boolean> {
+  const controller = new AbortController();
+  let began = false;
+  try {
+    const response = await fetch(`${base}/api/chat`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text }),
+      signal: controller.signal
+    });
+    const reader = response.body?.getReader();
+    if (reader !== undefined) {
+      const first = await reader.read();
+      began = first.done !== true;
+      controller.abort();
+      await reader.cancel().catch(() => undefined);
+    }
+  } catch {
+    // the abort surfaces as a rejected fetch
+  }
+  return began;
+}
+
+async function post(url: string, body: unknown): Promise<Record<string, unknown> | undefined> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body)
+  }).catch(() => undefined);
+  if (response?.ok !== true) return undefined;
+  return (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined;
+}
+
+async function startCell(): Promise<{ child: ChildProcess; port: number }> {
+  const key = live ? readKey() : undefined;
+  const child = spawn(process.execPath, ["start.js"], {
+    cwd: CELL,
+    env: {
+      ...process.env,
+      SOFTLET_CREDENTIALS: join(CELL, ".no-credentials"),
+      DEEPSEEK_API_KEY: key ?? ""
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true
+  });
+  let output = "";
+  child.stdout?.on("data", (chunk) => (output += String(chunk)));
+  child.stderr?.on("data", (chunk) => (output += String(chunk)));
+
+  const run = await waitFor(() => {
+    const state = readRun();
+    return state?.state === "listening" && typeof state.port === "number" ? state : undefined;
+  }, 90_000);
+  if (run?.port === undefined) {
+    await stop(child);
+    throw new Error(`node start.js never listened\n${output.slice(-800)}`);
+  }
+  return { child, port: run.port };
+}
 
 function readRun(): { state?: string; port?: number } | undefined {
   const path = join(CELL, ".softlet", "run.json");
@@ -175,7 +280,7 @@ async function stop(target: ChildProcess): Promise<void> {
   };
   if (target.exitCode !== null) return;
   signal("SIGTERM");
-  await new Promise((wait) => setTimeout(wait, 400));
+  await new Promise((wait) => setTimeout(wait, 500));
   if (target.exitCode === null) signal("SIGKILL");
   target.stdout?.destroy();
   target.stderr?.destroy();
@@ -186,7 +291,22 @@ async function waitFor<T>(probe: () => T | undefined, timeout: number): Promise<
   while (Date.now() < deadline) {
     const value = probe();
     if (value !== undefined) return value;
-    await new Promise((wait) => setTimeout(wait, 200));
+    await new Promise((wait) => setTimeout(wait, 250));
+  }
+  return undefined;
+}
+
+function readKey(): string | undefined {
+  if (process.env.DEEPSEEK_API_KEY !== undefined && process.env.DEEPSEEK_API_KEY !== "") return process.env.DEEPSEEK_API_KEY;
+  const file = join(homedir(), ".config", "softlet", "credentials.env");
+  if (!existsSync(file)) return undefined;
+  for (const raw of readFileSync(file, "utf8").split("\n")) {
+    const line = raw.trim();
+    const index = line.indexOf("=");
+    if (index > 0 && line.slice(0, index).trim() === "DEEPSEEK_API_KEY") {
+      const value = line.slice(index + 1).trim();
+      if (value !== "") return value;
+    }
   }
   return undefined;
 }

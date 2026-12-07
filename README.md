@@ -68,7 +68,7 @@ answers — the page does not grow. `GET /health` says which planner is wired.
 ## Verify
 
 ```sh
-pnpm verify      # build + typecheck + 378 tests + HTTP smoke
+pnpm verify      # build + typecheck + 380 tests + HTTP smoke
 pnpm e2e:m1      # grow -> restart -> approve -> insert -> restart -> still there
 pnpm e2e:live    # same loop against the configured model (skips without a key)
 pnpm e2e:stream  # streaming acceptance: time-to-first-token, frame mix, page grew

@@ -51,6 +51,17 @@ node start.js
 - `node_modules/@softlet/*` 是指向 `../../dist/*` 的相对链接，Node 因此加载产物而不是源码。
 - 源码比产物新即重建；构建失败时错误进入 `.softlet/run.log`，进程以非零码退出。
 
+## 工具作用域
+
+模型拿到四个工具：`read`、`write`、`edit`、`shell`。它们的作用域是 **cell 根目录**，
+不是 `app/`：`packages/`、`agent.json`、`start.js`、`app/` 都能读写——没有只读内核。
+
+路径守卫只拒绝离开 cell 的路径（绝对路径、`..` 逃逸、NUL）。它防手滑，不宣称安全：
+`shell` 可以 `cd ..`、可以联网、可以删掉整个文件夹。
+
+`AGENTS.md` 会被读进 system prompt（拼在代码内建的协议之前），所以这份约定是
+可执行的提示词，而不是装饰文档。它本身也是普通文件，可以改。
+
 ## 运行契约
 
 1. **统一手势**：根目录固定有 `node start.js`。`start.js` 内部可改，但文件名与参数语义不变；外部工具只依赖这一个手势。
@@ -66,6 +77,10 @@ node start.js
 - `POST /api/chat` + SSE：对话；
 - `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；
 - 任意业务 API。
+
+会话是记忆，不是软件状态：切换会话不改变源码，两个会话的 `message/*` 互不可见。
+一轮失败或被中止时，写一条 `message/notice`，同时写一行到 `.softlet/run.log`；
+历史不截断、不摘要。
 
 它们不是平台协议，只是这个软件的接口。
 

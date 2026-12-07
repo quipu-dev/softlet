@@ -158,10 +158,12 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
   };
 
   try {
-    const result = await runner.run(text, { session, appRoot, emit, signal: abort.signal });
+    const result = await runner.run(text, { session, cellRoot: CELL_ROOT, emit, signal: abort.signal });
     if (result.changed) emit({ type: "app/changed" });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
+    // The turn's failure has to be visible outside the browser too.
+    console.warn(`[cell] turn aborted: ${message}`);
     session.append("message/notice", { text: `这一轮中止：${message}` });
     emit({ type: "error", error: message });
   } finally {
