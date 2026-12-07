@@ -10,7 +10,7 @@
   core/main.js        # 预构建运行时：健康检查、对话、工具循环、事务
   core/transaction.js # 世代、检查、原子切换、回滚、core 哈希
   core/cli.js         # status / log / rollback / verify
-  core/shell/         # 固定外壳：对话、转录、app 预览
+  core/shell/         # 固定外壳：全屏 app 画布 + 悬浮球（对话、世代）
   app/current         # 符号链接，指向当前世代 gen/N
   app/gen/N/          # 每个世代一棵可运行的候选树
   .softlet/           # 事务账本 transactions.jsonl 与 core 哈希状态
@@ -53,7 +53,8 @@ node core/cli.js verify   # 只校验 core 哈希
 
 - `GET /health` → `{ ok, cell, version, planner, model, key, tools, generation, core, transaction }`
 - `GET /api/history` → `{ cell, messages: [{ role, text, thinking? }] }`
-- `GET /api/transactions` → `{ cell, current, core, records: [...] }`
+- `GET /api/transactions` → `{ cell, current, generations, core, records: [...] }`
+- `POST /api/rollback` `{ to? }` → `{ ok, from, to }`；缺省回到上一个提交过的世代
 - `POST /api/chat` `{ text }` → SSE：`text` / `thinking` / `tool` / `transaction` / `app/changed` / `done` / `error`
 - `GET /app/…` 从当前世代提供可改的 app；其余 GET 从固定外壳提供；`/api/*` 未命中返回 404
 
@@ -86,7 +87,8 @@ node core/cli.js verify   # 只校验 core 哈希
 
 - `app/` 可改；`core/`、`core/shell/`、`agent.json`、`vendor/`、`.softlet/` 不可改。
 - C2 工具：`read` / `write` / `edit` / `shell`，路径守卫只放行候选世代；`shell` 的 cwd 是候选目录，但它不是沙箱。
-- 外壳（对话、转录、预览）在 `core/shell/`，不可改；`app/` 是唯一可改的形体。
+- 外壳（全屏画布、悬浮球、对话与世代面板）在 `core/shell/`，不可改；`app/` 是唯一可改的形体。
+- 外壳不占布局：画布铺满窗口，球可拖到四边并记住位置；面板分「对话」「世代」两页，回滚是用户动作，不经 agent。
 - 没有构建步骤：`app/` 是浏览器直接消费的源码，检查即运行时验证。
 - 密钥不在 cell 内：启动时从 `DEEPSEEK_API_KEY` 或细胞外的 `credentials.env` 读取。
 - cell 不依赖本仓库：不出现 `workspace:*`、绝对仓库路径或指向仓库的符号链接。

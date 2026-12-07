@@ -1,14 +1,192 @@
 const $ = (id) => document.getElementById(id);
+const preview = $("preview");
+const ball = $("ball");
+const panel = $("panel");
 const chat = $("chat");
 const empty = $("empty");
+const hint = $("hint");
 const input = $("input");
 const send = $("send");
-const hint = $("hint");
-const preview = $("preview");
+const gens = $("gens");
+
+const SIZE = 48;
+const MARGIN = 24;
+const GAP = 12;
+const DRAG_THRESHOLD = 4;
+const STORAGE_KEY = "softlet.cell.ball.v1";
 
 let busy = false;
+let open = false;
+let page = "chat";
 let currentTurn = null;
 let reloadTimer = 0;
+let panelWidth = 384;
+
+const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+
+/* ---------- dock ---------- */
+
+function defaultDock() {
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  const narrow = width < 720;
+  return {
+    edge: "right",
+    x: width - SIZE - (narrow ? 12 : MARGIN),
+    y: narrow ? height - SIZE - 12 : Math.round(height * 0.66)
+  };
+}
+
+function loadDock() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "null");
+    if (parsed === null || typeof parsed.x !== "number" || typeof parsed.y !== "number") return defaultDock();
+    return { edge: parsed.edge ?? "right", x: parsed.x, y: parsed.y };
+  } catch {
+    return defaultDock();
+  }
+}
+
+let dock = loadDock();
+let dragging = false;
+let start = { x: 0, y: 0, dx: 0, dy: 0 };
+
+function saveDock() {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(dock));
+  } catch {
+    // private mode: position is not remembered
+  }
+}
+
+function place() {
+  ball.style.left = `${dock.x}px`;
+  ball.style.top = `${dock.y}px`;
+  if (open) placePanel();
+}
+
+function placePanel() {
+  if (window.innerWidth <= 720) {
+    panel.style.left = "";
+    panel.style.top = "";
+    return;
+  }
+  const width = panelWidth;
+  const height = panel.offsetHeight || 520;
+  const gap = GAP;
+  const centerX = dock.x + SIZE / 2;
+  const centerY = dock.y + SIZE / 2;
+  const sideTop = clamp(centerY - height / 2, 12, window.innerHeight - height - 12);
+  const topBottomLeft = clamp(centerX - width / 2, 12, window.innerWidth - width - 12);
+
+  if (dock.edge === "right") {
+    panel.style.left = `${clamp(dock.x - width - gap, 12, window.innerWidth - width - 12)}px`;
+    panel.style.top = `${sideTop}px`;
+  } else if (dock.edge === "left") {
+    panel.style.left = `${clamp(dock.x + SIZE + gap, 12, window.innerWidth - width - 12)}px`;
+    panel.style.top = `${sideTop}px`;
+  } else if (dock.edge === "top") {
+    panel.style.left = `${topBottomLeft}px`;
+    panel.style.top = `${dock.y + SIZE + gap}px`;
+  } else {
+    panel.style.left = `${topBottomLeft}px`;
+    panel.style.top = `${clamp(dock.y - height - gap, 12, window.innerHeight - height - 12)}px`;
+  }
+}
+
+function openPanel(nextPage) {
+  if (nextPage !== undefined) showPage(nextPage);
+  open = true;
+  panel.hidden = false;
+  ball.dataset.open = "true";
+  panelWidth = panel.offsetWidth || 384;
+  placePanel();
+  if (page === "chat") input.focus();
+  if (page === "gens") void loadGens();
+}
+
+function closePanel() {
+  open = false;
+  panel.hidden = true;
+  ball.dataset.open = "false";
+}
+
+function togglePanel() {
+  if (open) closePanel();
+  else openPanel();
+}
+
+function showPage(next) {
+  page = next;
+  for (const tab of panel.querySelectorAll(".tab")) tab.dataset.active = String(tab.dataset.page === next);
+  $("page-chat").hidden = next !== "chat";
+  $("page-gens").hidden = next !== "gens";
+  if (next === "gens") void loadGens();
+  if (open) placePanel();
+}
+
+ball.addEventListener("pointerdown", (event) => {
+  start = { x: event.clientX, y: event.clientY, dx: event.clientX - dock.x, dy: event.clientY - dock.y };
+  dragging = true;
+  ball.dataset.dragging = "true";
+  try {
+    ball.setPointerCapture(event.pointerId);
+  } catch {
+    // dragging still works without capture
+  }
+});
+
+ball.addEventListener("pointermove", (event) => {
+  if (!dragging) return;
+  dock.x = clamp(event.clientX - start.dx, 0, window.innerWidth - SIZE);
+  dock.y = clamp(event.clientY - start.dy, 0, window.innerHeight - SIZE);
+  place();
+});
+
+ball.addEventListener("pointerup", (event) => {
+  dragging = false;
+  ball.dataset.dragging = "false";
+  try {
+    ball.releasePointerCapture(event.pointerId);
+  } catch {
+    // ignore
+  }
+
+  if (Math.hypot(event.clientX - start.x, event.clientY - start.y) < DRAG_THRESHOLD) {
+    togglePanel();
+    return;
+  }
+
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  const distances = [
+    ["top", event.clientY],
+    ["bottom", height - event.clientY],
+    ["left", event.clientX],
+    ["right", width - event.clientX]
+  ].sort((left, right) => left[1] - right[1]);
+  const edge = distances[0][0];
+
+  if (edge === "top") dock = { edge, x: clamp(event.clientX - SIZE / 2, MARGIN, width - SIZE - MARGIN), y: MARGIN };
+  else if (edge === "bottom") dock = { edge, x: clamp(event.clientX - SIZE / 2, MARGIN, width - SIZE - MARGIN), y: height - SIZE - MARGIN };
+  else if (edge === "left") dock = { edge, x: MARGIN, y: clamp(event.clientY - SIZE / 2, MARGIN, height - SIZE - MARGIN) };
+  else dock = { edge, x: width - SIZE - MARGIN, y: clamp(event.clientY - SIZE / 2, MARGIN, height - SIZE - MARGIN) };
+
+  saveDock();
+  place();
+});
+
+window.addEventListener("resize", () => {
+  dock.x = clamp(dock.x, MARGIN, window.innerWidth - SIZE - MARGIN);
+  dock.y = clamp(dock.y, MARGIN, window.innerHeight - SIZE - MARGIN);
+  place();
+});
+
+$("close").addEventListener("click", closePanel);
+$("refresh").addEventListener("click", reloadPreview);
+for (const tab of panel.querySelectorAll(".tab")) tab.addEventListener("click", () => showPage(tab.dataset.page));
+
+/* ---------- chat ---------- */
 
 function setHint(text, isError = false) {
   hint.textContent = text;
@@ -17,11 +195,11 @@ function setHint(text, isError = false) {
 
 function setStatus(state, text) {
   $("dot").dataset.state = state;
-  $("meta").textContent = text;
+  $("gen-label").textContent = text;
 }
 
 function nearBottom() {
-  return chat.scrollHeight - chat.scrollTop - chat.clientHeight < 100;
+  return chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
 }
 function scroll() {
   chat.scrollTop = chat.scrollHeight;
@@ -80,8 +258,7 @@ function addThinking(text) {
     box.append(summary, pre);
     turn().append(box);
   }
-  const pre = box.querySelector("pre");
-  pre.textContent += text;
+  box.querySelector("pre").textContent += text;
 }
 
 function addToolCall(name, args) {
@@ -89,13 +266,13 @@ function addToolCall(name, args) {
   box.className = "tool running";
   box.dataset.name = name;
   const summary = document.createElement("summary");
-  const arg = args && Object.keys(args).length > 0 ? ` ${JSON.stringify(args).slice(0, 160)}` : "";
+  const arg = args && Object.keys(args).length > 0 ? ` ${JSON.stringify(args).slice(0, 120)}` : "";
   summary.textContent = `${name}${arg}`;
   const pre = document.createElement("pre");
   pre.textContent = "运行中…";
   box.append(summary, pre);
   turn().append(box);
-  scroll();
+  if (nearBottom()) scroll();
   return box;
 }
 
@@ -111,7 +288,6 @@ function finishTool(name, ok, previewText) {
 }
 
 function reloadPreview() {
-  $("preview-note").textContent = "已更新";
   try {
     preview.contentWindow?.location.reload();
   } catch {
@@ -135,6 +311,8 @@ function renderHistory(messages) {
       addToolCall(item.name, item.arguments);
     } else if (item.kind === "tool" && item.phase === "result") {
       finishTool(item.name, item.ok, item.preview);
+    } else if (item.kind === "transaction") {
+      addNotice(`检查未通过，仍是当前代：${item.error ?? ""}`, true);
     }
   }
   if (messages.length > 0) scroll();
@@ -143,18 +321,18 @@ function renderHistory(messages) {
 async function load() {
   try {
     const health = await (await fetch("/health")).json();
-    $("name").textContent = health.cell ?? "cell";
     document.title = health.cell ?? "cell";
-    $("model").textContent = health.model ?? "no model";
-    const generation = typeof health.generation === "number" ? ` · gen ${health.generation}` : "";
+    const generation = typeof health.generation === "number" ? `第 ${health.generation} 代` : "未初始化";
     if (health.core === "mismatch") {
-      setStatus("warn", "core 已变");
+      setStatus("bad", `${generation} · core 已变`);
       setHint("core/ 或清单与出生时记录的哈希不一致，生长已停用。旧一代仍在服务。", true);
-    } else if (health.key === "configured") setStatus("ok", `ready${generation}`);
-    else {
-      setStatus("warn", `no API key${generation}`);
+    } else if (health.key === "configured") {
+      setStatus("ok", generation);
+    } else {
+      setStatus("warn", generation);
       setHint("没有找到 DEEPSEEK_API_KEY。密钥放在细胞外，然后重启。", true);
     }
+    $("gen-current").textContent = health.generation ?? "–";
     const history = await (await fetch("/api/history")).json();
     renderHistory(history.messages ?? []);
   } catch (error) {
@@ -172,7 +350,7 @@ async function sendMessage() {
   input.value = "";
   input.style.height = "auto";
   setHint("");
-  setStatus("busy", "working");
+  setStatus("busy", "运行中");
 
   newTurn();
   addMessage("user", text);
@@ -222,11 +400,13 @@ async function sendMessage() {
         } else if (event.type === "transaction") {
           if (event.status === "committed") {
             addNotice(`已提交第 ${event.generation} 代`);
-            setStatus("ok", `ready · gen ${event.generation}`);
+            setStatus("ok", `第 ${event.generation} 代`);
+            $("gen-current").textContent = event.generation;
+            if (open && page === "gens") void loadGens();
           } else if (event.status === "rejected") {
-            const detail = event.error ?? "检查未通过";
-            addNotice(`检查未通过，仍是第 ${event.previous ?? "当前"} 代：${detail}`, true);
+            addNotice(`检查未通过，仍是第 ${event.previous ?? "当前"} 代：${event.error ?? ""}`, true);
             setHint("这一轮没有生效，旧一代继续服务。可以让它再试一次。", true);
+            if (open && page === "gens") void loadGens();
           }
         } else if (event.type === "app/changed") {
           scheduleReload();
@@ -236,7 +416,6 @@ async function sendMessage() {
             const last = bubbles[bubbles.length - 1];
             if (!last || last.textContent.trim() === "") appendAssistant(event.text);
           }
-          setStatus("ok", "ready");
         } else if (event.type === "error") {
           throw new Error(event.error);
         }
@@ -245,7 +424,7 @@ async function sendMessage() {
     scroll();
   } catch (error) {
     setHint(`这一轮失败：${error instanceof Error ? error.message : error}`, true);
-    setStatus("warn", "error");
+    setStatus("warn", "出错");
   } finally {
     busy = false;
     send.disabled = false;
@@ -253,20 +432,135 @@ async function sendMessage() {
   }
 }
 
-$("reload").addEventListener("click", reloadPreview);
+/* ---------- generations ---------- */
+
+function when(iso) {
+  const time = Date.parse(iso);
+  if (Number.isNaN(time)) return "";
+  const minutes = Math.round((Date.now() - time) / 60000);
+  if (minutes < 1) return "刚刚";
+  if (minutes < 60) return `${minutes} 分钟前`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours} 小时前`;
+  return new Date(time).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+}
+
+async function loadGens() {
+  try {
+    const data = await (await fetch("/api/transactions")).json();
+    $("gen-current").textContent = data.current ?? "–";
+    const core = $("gen-core");
+    core.textContent = `core ${data.core ?? "?"}`;
+    core.classList.toggle("bad", data.core === "mismatch");
+    renderGens(data);
+  } catch (error) {
+    gens.innerHTML = "";
+    const note = document.createElement("p");
+    note.className = "gen-empty";
+    note.textContent = `读不到世代：${error}`;
+    gens.append(note);
+  }
+}
+
+function renderGens(data) {
+  gens.innerHTML = "";
+  const records = data.records ?? [];
+  if (records.length === 0) {
+    const note = document.createElement("p");
+    note.className = "gen-empty";
+    note.textContent = "还没有世代。第一次改动通过检查后会出现在这里。";
+    gens.append(note);
+    return;
+  }
+  for (const record of records) {
+    const row = document.createElement("div");
+    row.className = `gen-item${record.kind === "reject" ? " bad" : ""}`;
+    row.dataset.current = String(record.generation === data.current);
+
+    const number = document.createElement("span");
+    number.className = "gen-n";
+    number.textContent = `第 ${record.generation} 代`;
+
+    const kind = document.createElement("span");
+    kind.className = "gen-kind";
+    kind.textContent =
+      record.kind === "commit" ? "已提交"
+      : record.kind === "reject" ? "检查未通过"
+      : record.kind === "rollback" ? "回滚到这里"
+      : "启动恢复";
+
+    const time = document.createElement("span");
+    time.className = "gen-when";
+    time.textContent = when(record.at);
+
+    row.append(number, kind, time);
+
+    if (record.kind === "reject" && record.note) row.title = record.note;
+    if (record.kind === "commit" && record.generation !== data.current) {
+      const back = document.createElement("button");
+      back.type = "button";
+      back.className = "ghost";
+      back.textContent = "回到这一代";
+      back.addEventListener("click", () => rollback(record.generation));
+      row.append(back);
+    }
+    gens.append(row);
+  }
+}
+
+async function rollback(generation) {
+  try {
+    const response = await fetch("/api/rollback", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ to: generation })
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.error ?? `HTTP ${response.status}`);
+    }
+    newTurn();
+    addNotice(`已回到第 ${generation} 代`);
+    setStatus("ok", `第 ${generation} 代`);
+    $("gen-current").textContent = generation;
+    reloadPreview();
+    await loadGens();
+  } catch (error) {
+    setHint(`回滚失败：${error instanceof Error ? error.message : error}`, true);
+  }
+}
+
+/* ---------- boot ---------- */
+
+$("composer").addEventListener("submit", (event) => {
+  event.preventDefault();
+  void sendMessage();
+});
 input.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
     event.preventDefault();
-    sendMessage();
+    void sendMessage();
   }
 });
 input.addEventListener("input", () => {
   input.style.height = "auto";
-  input.style.height = `${Math.min(input.scrollHeight, 150)}px`;
+  input.style.height = `${Math.min(input.scrollHeight, 120)}px`;
 });
-$("composer").addEventListener("submit", (event) => {
-  event.preventDefault();
-  sendMessage();
+window.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && open) closePanel();
+});
+preview.addEventListener("load", () => {
+  try {
+    preview.contentDocument?.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && open) closePanel();
+    });
+  } catch {
+    // cross-origin preview: ignore
+  }
 });
 
-load();
+place();
+void load();
+
+const hash = window.location.hash.replace("#", "");
+if (hash === "chat" || hash === "gens") openPanel(hash);

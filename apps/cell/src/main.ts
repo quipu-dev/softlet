@@ -275,9 +275,27 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     send(res, 200, {
       cell: manifest.name,
       current: store.currentGeneration() ?? null,
+      generations: store.generations(),
       core: store.verifyCore(),
       records: store.records(50).reverse()
     });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/rollback") {
+    if (busy) throw new HttpError(409, "another_turn_is_running");
+    if (store.verifyCore() === "mismatch") throw new HttpError(409, "core_changed");
+    const body = await readJson(req);
+    const to = body?.to;
+    if (to !== undefined && (typeof to !== "number" || !Number.isInteger(to))) {
+      throw new HttpError(400, "to_must_be_a_generation");
+    }
+    try {
+      const { from, to: target } = store.rollback(to);
+      send(res, 200, { ok: true, from, to: target });
+    } catch (error) {
+      throw new HttpError(409, error instanceof Error ? error.message : String(error));
+    }
     return;
   }
 

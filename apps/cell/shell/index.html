@@ -7,41 +7,46 @@
     <link rel="stylesheet" href="/shell.css" />
   </head>
   <body>
-    <header class="top">
-      <div class="identity">
-        <span class="dot" id="dot" data-state="loading"></span>
-        <h1 id="name">cell</h1>
-        <span class="meta" id="meta">connecting…</span>
-      </div>
-      <div class="top-actions">
-        <span class="badge" id="model">—</span>
-        <button class="ghost" id="reload" type="button">刷新预览</button>
-      </div>
-    </header>
+    <iframe id="preview" title="app preview" src="/app/"></iframe>
 
-    <main class="split">
-      <section class="chat-pane">
-        <div class="chat" id="chat" aria-live="polite">
+    <button id="ball" class="ball" type="button" aria-label="对话" data-open="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+        <path d="M21 14.5a2.5 2.5 0 0 1-2.5 2.5H8l-4.5 4V5.5A2.5 2.5 0 0 1 6 3h12.5A2.5 2.5 0 0 1 21 5.5z" />
+      </svg>
+    </button>
+
+    <aside id="panel" class="panel" hidden role="dialog" aria-label="对话与世代">
+      <div class="panel-head">
+        <button class="tab" type="button" data-page="chat" data-active="true">对话</button>
+        <button class="tab" type="button" data-page="gens">世代</button>
+        <span class="grow"></span>
+        <span class="status" id="status"><i class="dot" id="dot"></i><span id="gen-label">—</span></span>
+        <button class="ghost icon" id="refresh" type="button" title="刷新预览" aria-label="刷新预览">↻</button>
+        <button class="ghost icon" id="close" type="button" aria-label="关闭">×</button>
+      </div>
+
+      <section class="page" id="page-chat">
+        <div class="chat-body" id="chat" aria-live="polite">
           <section class="empty" id="empty">
             <p class="empty-title">说一句，改一行。</p>
-            <p class="empty-body">左边对话，右边是这个软件的 <code>app/</code>。agent 只会改 <code>app/</code>。</p>
+            <p class="empty-body">你看到的就是这个软件的 <code>app/</code>。agent 只会改它，改坏会回到上一代。</p>
           </section>
         </div>
-        <form class="composer" id="composer">
-          <textarea id="input" rows="1" placeholder="例如：首页加一个点击计数按钮（Enter 发送）" autocomplete="off"></textarea>
-          <button id="send" type="submit">发送</button>
-        </form>
         <p class="hint" id="hint"></p>
+        <form class="composer" id="composer">
+          <textarea id="input" rows="1" placeholder="例如：首页加一个点击计数按钮" autocomplete="off"></textarea>
+          <button id="send" class="primary" type="submit">发送</button>
+        </form>
       </section>
 
-      <section class="preview-pane">
-        <div class="preview-bar">
-          <span class="path">app/</span>
-          <span class="preview-note" id="preview-note">预览</span>
+      <section class="page" id="page-gens" hidden>
+        <div class="gen-head">
+          <span>当前第 <b id="gen-current">–</b> 代</span>
+          <span class="badge" id="gen-core">core —</span>
         </div>
-        <iframe id="preview" title="app preview" src="/app/"></iframe>
+        <div class="gens" id="gens"></div>
       </section>
-    </main>
+    </aside>
 
     <script type="module" src="/shell.js"></script>
   </body>
