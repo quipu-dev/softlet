@@ -24,3 +24,4 @@
 | [0016](0016-no-step-cap.md) | 取消宿主层步数上限，只留内核保险丝 | 已接受 |
 | [0017](0017-streaming-drafts.md) | 流式草稿落盘，断线不中断本轮 | 已接受 |
 | [0018](0018-execution-transcript.md) | 执行细节是可重建的会话转录 | 已接受 |
+| [0019](0019-model-profile.md) | 模型配置是可复制的 profile，密钥分离 | 已接受 |

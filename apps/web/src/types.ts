@@ -128,9 +128,38 @@ export type InstanceDetail = {
   session: { id: string; createdAt: number; records: SessionRecord[] };
 };
 
+export type ModelReasoning = "auto" | "on" | "off";
+
+export type ModelProfile = {
+  provider: "deepseek";
+  baseURL: string;
+  model: string;
+  reasoning: ModelReasoning;
+  temperature?: number;
+  maxOutputTokens?: number;
+};
+
+export type ModelConfig = {
+  profile: ModelProfile;
+  key: { configured: boolean; source?: string };
+  profileSource: "settings file" | "environment" | "default";
+  settingsFile: string;
+  availableModels: string[];
+  warning?: string;
+};
+
+export type ModelTestResult = {
+  ok: boolean;
+  model: string;
+  models: string[];
+  latencyMs?: number;
+  error?: string;
+};
+
 export type AppSettings = {
   home: string;
-  planner: { kind: "ai" | "script"; model?: string; source?: string };
+  planner: { kind: "ai" | "script"; model?: string; source?: string; reasoning?: ModelReasoning };
+  model?: ModelConfig;
   versions: Record<string, string | number>;
   instances: string[];
 };

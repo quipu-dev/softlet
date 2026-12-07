@@ -9,6 +9,7 @@ import { createScriptPlanner, currentRunSignal } from "@softlet/planner";
 import { applyPatch } from "@softlet/schema";
 import { openInstance } from "@softlet/store";
 import { createHostServer } from "./server.js";
+import type { ModelConfigView, ModelRuntime } from "./model-service.js";
 
 let server: Server;
 let baseUrl: string;
@@ -83,6 +84,88 @@ describe("host server", () => {
     expect(status).toBe(200);
     expect(body).toMatchObject({ ok: true, kind: "script", home });
     expect(body.versions.kernel).toBe("0.9.0");
+  });
+
+  it("updates the model profile and swaps the planner", async () => {
+    const info = { kind: "ai" as const, model: "old-model", source: "environment" };
+    const saved: unknown[] = [];
+    const modelConfig = (): ModelConfigView => ({
+      profile: {
+        provider: "deepseek" as const,
+        baseURL: "https://api.deepseek.com",
+        model: info.model,
+        reasoning: "auto" as const
+      },
+      key: { configured: true, source: "environment" },
+      profileSource: "environment" as const,
+      settingsFile: join(home, "settings.json"),
+      availableModels: ["old-model"]
+    });
+    const models: ModelRuntime = {
+      get planner() {
+        return createScriptPlanner();
+      },
+      get info() {
+        return info;
+      },
+      config: modelConfig,
+      async save(profile) {
+        saved.push(profile);
+        info.model = String((profile as { model?: unknown }).model ?? "");
+        return modelConfig();
+      },
+      async test() {
+        return { ok: true, model: "new-model", models: ["new-model"], latencyMs: 5 };
+      }
+    };
+
+    const modelHome = mkdtempSync(join(tmpdir(), "softlet-model-"));
+    const modelServer = createHostServer({
+      home: modelHome,
+      planner: createScriptPlanner(),
+      plannerInfo: { kind: "script" },
+      models,
+      webRoot: join(modelHome, "no-ui")
+    });
+    await new Promise<void>((resolve) => modelServer.listen(0, "127.0.0.1", resolve));
+    const modelBase = `http://127.0.0.1:${(modelServer.address() as AddressInfo).port}`;
+
+    const settings = await (await fetch(`${modelBase}/api/settings`)).json() as {
+      planner: { model?: string };
+      model: { profile: { model: string } };
+    };
+    expect(settings.model.profile.model).toBe("old-model");
+
+    const savedResponse = await fetch(`${modelBase}/api/settings/model`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        profile: {
+          provider: "deepseek",
+          baseURL: "https://api.deepseek.com",
+          model: "new-model",
+          reasoning: "on"
+        }
+      })
+    });
+    expect(savedResponse.status).toBe(200);
+    expect(saved).toHaveLength(1);
+
+    const after = await (await fetch(`${modelBase}/api/settings`)).json() as {
+      planner: { model?: string };
+    };
+    expect(after.planner.model).toBe("new-model");
+
+    const tested = await (await fetch(`${modelBase}/api/settings/model/test`, { method: "POST" })).json() as {
+      ok: boolean;
+      models: string[];
+    };
+    expect(tested).toMatchObject({ ok: true, models: ["new-model"] });
+
+    modelServer.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      modelServer.close((error) => (error ? reject(error) : resolve()))
+    );
   });
 
   it("creates an instance with an empty page and an empty session", async () => {

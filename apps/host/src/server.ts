@@ -30,6 +30,7 @@ import {
 } from "@softlet/store";
 import { listSessions } from "@softlet/session";
 import { InstanceRunner, RunConflictError } from "./runner.js";
+import type { ModelRuntime, PlannerInfo } from "./model-service.js";
 import {
   APP_VERSION,
   INSTANCE_VERSION,
@@ -52,13 +53,13 @@ const CONTENT_TYPES: Record<string, string> = {
   ".woff2": "font/woff2"
 };
 
-export type PlannerInfo = { kind: "ai" | "script"; model?: string; source?: string };
-
 export type ServerOptions = {
   home?: string;
   planner: Planner;
   plannerInfo: PlannerInfo;
   webRoot?: string;
+  /** Present when the host owns a writable model profile. */
+  models?: ModelRuntime;
 };
 
 class HttpError extends Error {
@@ -118,13 +119,15 @@ export function createHostServer(options: ServerOptions): Server {
   const home = options.home ?? resolveHome();
   const webRoot = options.webRoot ?? fileURLToPath(new URL("../../web/dist/", import.meta.url));
   const runners = new Map<string, InstanceRunner>();
+  let planner = options.models?.planner ?? options.planner;
+  let plannerInfo = options.models?.info ?? options.plannerInfo;
   /** Abort controllers for runs whose SSE client may have gone away. */
   const activeRuns = new Map<string, AbortController>();
 
   function runnerFor(id: string): InstanceRunner {
     const cached = runners.get(id);
     if (cached !== undefined) return cached;
-    const runner = new InstanceRunner(openInstance(home, id), options.planner);
+    const runner = new InstanceRunner(openInstance(home, id), planner);
     runners.set(id, runner);
     return runner;
   }
@@ -151,7 +154,7 @@ export function createHostServer(options: ServerOptions): Server {
     if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/api/health")) {
       send(res, 200, {
         ok: true,
-        ...options.plannerInfo,
+        ...plannerInfo,
         home,
         versions: {
           app: APP_VERSION,
@@ -172,7 +175,8 @@ export function createHostServer(options: ServerOptions): Server {
     if (segments.length === 2 && segments[1] === "settings" && req.method === "GET") {
       send(res, 200, {
         home,
-        planner: options.plannerInfo,
+        planner: plannerInfo,
+        ...(options.models === undefined ? {} : { model: options.models.config() }),
         versions: {
           app: APP_VERSION,
           kernel: KERNEL_VERSION,
@@ -182,6 +186,30 @@ export function createHostServer(options: ServerOptions): Server {
         },
         instances: listInstances(home).map((instance) => instance.id)
       });
+      return;
+    }
+
+    if (segments.length === 3 && segments[1] === "settings" && segments[2] === "model" && req.method === "PUT") {
+      if (options.models === undefined) throw new HttpError(404, "model_config_unavailable");
+      const body = (await readJson(req)) as { profile?: unknown } | undefined;
+      if (body?.profile === undefined) throw new HttpError(400, "profile_required");
+      try {
+        const model = await options.models.save(body.profile);
+        planner = options.models.planner;
+        plannerInfo = options.models.info;
+        // Cached runners hold the old planner; the next message rebuilds one.
+        runners.clear();
+        send(res, 200, { model });
+      } catch (error) {
+        throw new HttpError(400, error instanceof Error ? error.message : String(error));
+      }
+      return;
+    }
+
+    if (segments.length === 4 && segments[1] === "settings" && segments[2] === "model" && segments[3] === "test" && req.method === "POST") {
+      if (options.models === undefined) throw new HttpError(404, "model_config_unavailable");
+      const body = (await readJson(req)) as { profile?: unknown } | undefined;
+      send(res, 200, await options.models.test(body?.profile));
       return;
     }
 

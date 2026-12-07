@@ -1,0 +1,90 @@
+/** Provider-neutral model selection shared by hosts and cells. */
+export type ModelProvider = "deepseek";
+
+/** Tri-state reasoning switch; `auto` leaves the provider default untouched. */
+export type ReasoningMode = "auto" | "on" | "off";
+
+export type ModelProfile = {
+  provider: ModelProvider;
+  baseURL: string;
+  model: string;
+  reasoning: ReasoningMode;
+  temperature?: number;
+  maxOutputTokens?: number;
+};
+
+export const DEFAULT_MODEL_PROFILE: ModelProfile = {
+  provider: "deepseek",
+  baseURL: "https://api.deepseek.com",
+  model: "deepseek-flash",
+  reasoning: "auto"
+};
+
+export type ProfileParseResult =
+  | { ok: true; profile: ModelProfile }
+  | { ok: false; errors: string[] };
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function numberInRange(value: unknown, min: number, max: number, label: string, errors: string[]): number | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
+    errors.push(`${label} 必须是 ${min}–${max} 之间的数字`);
+    return undefined;
+  }
+  return value;
+}
+
+/**
+ * Validate a complete profile. Partial bodies are merged with the current
+ * profile by the caller; missing required fields are errors here.
+ */
+export function parseModelProfile(value: unknown): ProfileParseResult {
+  const record = asRecord(value);
+  const errors: string[] = [];
+
+  const provider = record.provider ?? "deepseek";
+  if (provider !== "deepseek") errors.push(`不支持的 provider：${String(provider)}`);
+
+  const baseURL = typeof record.baseURL === "string" ? record.baseURL.trim().replace(/\/+$/, "") : "";
+  if (baseURL === "") {
+    errors.push("baseURL 不能为空");
+  } else {
+    try {
+      const url = new URL(baseURL);
+      if (url.protocol !== "http:" && url.protocol !== "https:") errors.push("baseURL 必须是 http(s)");
+    } catch {
+      errors.push("baseURL 不是合法 URL");
+    }
+  }
+
+  const model = typeof record.model === "string" ? record.model.trim() : "";
+  if (model === "") errors.push("model 不能为空");
+  else if (model.length > 128) errors.push("model 太长");
+
+  const reasoning = record.reasoning ?? "auto";
+  if (reasoning !== "auto" && reasoning !== "on" && reasoning !== "off") {
+    errors.push("reasoning 必须是 auto / on / off");
+  }
+
+  const temperature = numberInRange(record.temperature, 0, 2, "temperature", errors);
+  const maxOutputTokens = numberInRange(record.maxOutputTokens, 1, 65536, "maxOutputTokens", errors);
+
+  if (errors.length > 0) return { ok: false, errors };
+
+  return {
+    ok: true,
+    profile: {
+      provider: "deepseek",
+      baseURL,
+      model,
+      reasoning: reasoning as ReasoningMode,
+      ...(temperature === undefined ? {} : { temperature }),
+      ...(maxOutputTokens === undefined ? {} : { maxOutputTokens: Math.round(maxOutputTokens) })
+    }
+  };
+}

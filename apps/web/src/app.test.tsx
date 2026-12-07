@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App.js";
-import type { SessionRecord } from "./types.js";
+import type { ModelConfig, ModelProfile, SessionRecord } from "./types.js";
 
 const instance = {
   id: "demo",
@@ -21,6 +21,19 @@ const instance = {
 
 let records: SessionRecord[] = [];
 let running = false;
+let modelSaves: ModelProfile[] = [];
+let modelConfig: ModelConfig = {
+  profile: {
+    provider: "deepseek",
+    baseURL: "https://api.deepseek.com",
+    model: "deepseek-v4-flash",
+    reasoning: "auto"
+  },
+  key: { configured: true, source: "credentials file" },
+  profileSource: "settings file",
+  settingsFile: "/tmp/softlet/settings.json",
+  availableModels: ["deepseek-v4-flash", "deepseek-v4-pro"]
+};
 
 let sent: unknown[] = [];
 let updates: unknown[] = [];
@@ -79,6 +92,7 @@ beforeEach(() => {
   localStorage.clear();
   sent = [];
   updates = [];
+  modelSaves = [];
   window.location.hash = "#/";
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: false,
@@ -96,7 +110,23 @@ beforeEach(() => {
 
       if (url === "/api/instances" && method === "GET") return respond({ instances: [instance] });
       if (url === "/api/settings") {
-        return respond({ home: "/tmp/instances", planner: { kind: "script" }, versions: { app: "0.2.0" }, instances: ["demo"] });
+        return respond({
+          home: "/tmp/instances",
+          planner: { kind: "ai", model: modelConfig.profile.model },
+          model: modelConfig,
+          versions: { app: "0.2.0" },
+          instances: ["demo"]
+        });
+      }
+      if (url === "/api/trash/entries") return respond({ entries: [] });
+      if (url === "/api/settings/model" && method === "PUT") {
+        const body = JSON.parse(String(init?.body)) as { profile: ModelProfile };
+        modelSaves.push(body.profile);
+        modelConfig = { ...modelConfig, profile: body.profile, profileSource: "settings file" };
+        return respond({ model: modelConfig });
+      }
+      if (url === "/api/settings/model/test" && method === "POST") {
+        return respond({ ok: true, model: modelConfig.profile.model, models: modelConfig.availableModels, latencyMs: 3 });
       }
       if (url === "/api/instances/demo" && method === "GET") return respond(detail());
       if (url.startsWith("/api/instances/demo/session") && method === "GET") {
@@ -412,6 +442,26 @@ describe("Softlet shell", () => {
     expect(await screen.findByText("输入")).toBeDefined();
     expect(screen.getByText("结果")).toBeDefined();
     expect(screen.getByText("变更")).toBeDefined();
+  });
+
+  it("edits the model profile from settings", async () => {
+    window.location.hash = "#/settings";
+    render(<App />);
+
+    fireEvent.click(await screen.findByRole("button", { name: "模型" }));
+    const model = await screen.findByLabelText("模型名称");
+    fireEvent.change(model, { target: { value: "deepseek-v4-pro" } });
+    fireEvent.change(screen.getByLabelText("思考模式"), { target: { value: "on" } });
+    fireEvent.change(screen.getByLabelText("Temperature"), { target: { value: "0.4" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存" }));
+
+    await waitFor(() => expect(modelSaves).toHaveLength(1));
+    expect(modelSaves[0]).toMatchObject({
+      model: "deepseek-v4-pro",
+      reasoning: "on",
+      temperature: 0.4
+    });
+    expect(await screen.findByText(/已保存/)).toBeDefined();
   });
 
   it("edits a row from the table block", async () => {

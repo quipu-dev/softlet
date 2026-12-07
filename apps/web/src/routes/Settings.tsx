@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { readTheme, writeTheme, type ThemeMode } from "../theme.js";
-import type { AppSettings, InstanceSummary, TrashEntry } from "../types.js";
+import type { AppSettings, InstanceSummary, ModelProfile, ModelTestResult, TrashEntry } from "../types.js";
 
 type Section = "general" | "instances" | "model" | "data" | "appearance" | "about";
 
@@ -33,6 +33,14 @@ export function Settings({
   const [theme, setTheme] = useState<ThemeMode>(readTheme);
   const [details, setDetails] = useState(() => localStorage.getItem("softlet.detail") === "1");
   const [startup, setStartup] = useState(() => localStorage.getItem("softlet.startup") ?? "home");
+  const [profile, setProfile] = useState<ModelProfile | null>(null);
+  const [modelTest, setModelTest] = useState<ModelTestResult | null>(null);
+  const [modelNotice, setModelNotice] = useState<string | null>(null);
+  const [modelBusy, setModelBusy] = useState(false);
+
+  useEffect(() => {
+    if (settings?.model !== undefined) setProfile(settings.model.profile);
+  }, [settings?.model]);
 
   async function reload() {
     try {
@@ -53,6 +61,43 @@ export function Settings({
   useEffect(() => {
     void reload();
   }, []);
+
+  async function saveModel() {
+    if (profile === null) return;
+    setModelBusy(true);
+    setModelNotice(null);
+    try {
+      const { model } = await api.saveModel(profile);
+      setProfile(model.profile);
+      setModelNotice("已保存，下一轮对话生效");
+      await reload();
+      onChanged();
+    } catch (cause) {
+      setModelNotice(`保存失败：${cause instanceof Error ? cause.message : String(cause)}`);
+    } finally {
+      setModelBusy(false);
+    }
+  }
+
+  async function testModel() {
+    if (profile === null) return;
+    setModelBusy(true);
+    setModelTest(null);
+    setModelNotice(null);
+    try {
+      const result = await api.testModel(profile);
+      setModelTest(result);
+      setModelNotice(
+        result.ok
+          ? `连接正常（${result.latencyMs ?? 0}ms）`
+          : `连接失败：${result.error ?? "未知错误"}`
+      );
+    } catch (cause) {
+      setModelNotice(`连接失败：${cause instanceof Error ? cause.message : String(cause)}`);
+    } finally {
+      setModelBusy(false);
+    }
+  }
 
   async function rename() {
     if (renaming === null || renaming.name.trim() === "") return;
@@ -284,31 +329,157 @@ export function Settings({
 
         {section === "model" ? (
           <div className="section">
-            <div className="setting-row">
-              <div className="label">当前规划器</div>
-              <div className="control">
-                <span className="mono small">
-                  {settings?.planner.kind === "ai" ? settings.planner.model : "脚本规划器"}
-                </span>
-              </div>
-            </div>
-            <div className="setting-row">
-              <div className="label">
-                密钥来源
-                <div className="desc">环境变量优先，其次是 &lt;home&gt;/.config/softlet/credentials.env（600）。</div>
-              </div>
-              <div className="control">
-                <span className="mono small">{settings?.planner.source ?? "未配置"}</span>
-              </div>
-            </div>
-            <div className="setting-row">
-              <div className="label">连通性</div>
-              <div className="control">
-                <button className="ghost" onClick={() => void reload()}>
-                  重新检查
-                </button>
-              </div>
-            </div>
+            {profile === null ? (
+              <p className="muted small">宿主没有提供可编辑的模型配置。</p>
+            ) : (
+              <>
+                <div className="setting-row">
+                  <div className="label">当前规划器</div>
+                  <div className="control">
+                    <span className="mono small">
+                      {settings?.planner.kind === "ai"
+                        ? `${settings.planner.model ?? "已连接"}${settings.planner.reasoning === undefined || settings.planner.reasoning === "auto" ? "" : ` · 思考${settings.planner.reasoning === "on" ? "开" : "关"}`}`
+                        : "脚本规划器（未配置密钥）"}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="setting-row">
+                  <div className="label">
+                    Base URL
+                    <div className="desc">OpenAI 兼容地址；保存后不再受环境变量影响。</div>
+                  </div>
+                  <div className="control">
+                    <input
+                      aria-label="Base URL"
+                      value={profile.baseURL}
+                      onChange={(event) => setProfile({ ...profile, baseURL: event.target.value })}
+                    />
+                  </div>
+                </div>
+
+                <div className="setting-row">
+                  <div className="label">
+                    模型
+                    <div className="desc">可手填；点“测试连接”拉取服务端模型列表。</div>
+                  </div>
+                  <div className="control">
+                    <input
+                      aria-label="模型名称"
+                      list="softlet-model-options"
+                      value={profile.model}
+                      onChange={(event) => setProfile({ ...profile, model: event.target.value })}
+                    />
+                    <datalist id="softlet-model-options">
+                      {(modelTest?.models ?? settings?.model?.availableModels ?? []).map((id) => (
+                        <option key={id} value={id} />
+                      ))}
+                    </datalist>
+                  </div>
+                </div>
+
+                <div className="setting-row">
+                  <div className="label">
+                    思考
+                    <div className="desc">自动跟随模型默认；开启/关闭会显式传给服务端。</div>
+                  </div>
+                  <div className="control">
+                    <select
+                      aria-label="思考模式"
+                      value={profile.reasoning}
+                      onChange={(event) =>
+                        setProfile({ ...profile, reasoning: event.target.value as ModelProfile["reasoning"] })
+                      }
+                    >
+                      <option value="auto">自动</option>
+                      <option value="on">开启</option>
+                      <option value="off">关闭</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="setting-row">
+                  <div className="label">Temperature</div>
+                  <div className="control">
+                    <input
+                      aria-label="Temperature"
+                      type="number"
+                      min={0}
+                      max={2}
+                      step={0.1}
+                      placeholder="默认"
+                      value={profile.temperature ?? ""}
+                      onChange={(event) =>
+                        setProfile({
+                          ...profile,
+                          temperature: event.target.value === "" ? undefined : Number(event.target.value)
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="setting-row">
+                  <div className="label">最大输出 tokens</div>
+                  <div className="control">
+                    <input
+                      aria-label="最大输出 tokens"
+                      type="number"
+                      min={1}
+                      max={65536}
+                      step={1}
+                      placeholder="默认"
+                      value={profile.maxOutputTokens ?? ""}
+                      onChange={(event) =>
+                        setProfile({
+                          ...profile,
+                          maxOutputTokens: event.target.value === "" ? undefined : Number(event.target.value)
+                        })
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="setting-row">
+                  <div className="label">
+                    密钥
+                    <div className="desc">
+                      只从环境变量或 &lt;home&gt;/.config/softlet/credentials.env 读取，页面不回读、不展示。
+                    </div>
+                  </div>
+                  <div className="control">
+                    <span className="mono small">
+                      {settings?.model?.key.configured === true
+                        ? `已配置（${settings.model.key.source ?? "未知来源"}）`
+                        : "未配置"}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="setting-row">
+                  <div className="label">配置来源</div>
+                  <div className="control">
+                    <span className="mono small">
+                      {settings?.model?.profileSource ?? "未知"} · {settings?.model?.settingsFile ?? ""}
+                    </span>
+                  </div>
+                </div>
+
+                {settings?.model?.warning !== undefined ? (
+                  <p className="error-text">{settings.model.warning}</p>
+                ) : null}
+
+                <div className="row">
+                  <button className="primary" disabled={modelBusy} onClick={() => void saveModel()}>
+                    保存
+                  </button>
+                  <button className="ghost" disabled={modelBusy} onClick={() => void testModel()}>
+                    测试连接
+                  </button>
+                  {modelNotice !== null ? <span className="small muted">{modelNotice}</span> : null}
+                </div>
+              </>
+            )}
           </div>
         ) : null}
 

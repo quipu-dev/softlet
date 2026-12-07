@@ -1,4 +1,6 @@
 export { createAiPlanner, createDeepSeekPlanner } from "./ai-planner.js";
+export { DEFAULT_MODEL_PROFILE, parseModelProfile } from "./profile.js";
+export type { ModelProfile, ModelProvider, ProfileParseResult, ReasoningMode } from "./profile.js";
 export type { AiPlannerOptions, DeepSeekPlannerOptions } from "./ai-planner.js";
 export { SYSTEM_PROMPT, buildUserPrompt } from "./prompt.js";
 export { currentRunSignal, runSignal, withRunSignal } from "./signal.js";

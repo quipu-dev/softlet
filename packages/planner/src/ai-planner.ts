@@ -12,10 +12,15 @@ import {
 } from "@softlet/kernel";
 import { SYSTEM_PROMPT, buildUserPrompt } from "./prompt.js";
 import { currentRunSignal } from "./signal.js";
+import type { ReasoningMode } from "./profile.js";
 
 export type AiPlannerOptions = {
   model: LanguageModel;
   maxRetries?: number;
+  /** Omitted or `auto` keeps the provider default. */
+  reasoning?: ReasoningMode;
+  temperature?: number;
+  maxOutputTokens?: number;
   now?: () => string;
   nextId?: () => string;
 };
@@ -38,6 +43,9 @@ export function createAiPlanner(options: AiPlannerOptions): Planner {
     onChunk?: (chunk: PlannerChunk) => void,
     onUsage?: (usage: TokenUsage) => void
   ): Promise<Action | Action[]> {
+    const thinking = options.reasoning === "on"
+      ? "enabled"
+      : options.reasoning === "off" ? "disabled" : undefined;
     const result = streamText({
       model: options.model,
       system: SYSTEM_PROMPT,
@@ -45,7 +53,12 @@ export function createAiPlanner(options: AiPlannerOptions): Planner {
       tools: toAiTools(context.availableTools),
       toolChoice: "auto",
       maxRetries: options.maxRetries ?? 2,
-      abortSignal: currentRunSignal()
+      abortSignal: currentRunSignal(),
+      ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
+      ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
+      ...(thinking === undefined
+        ? {}
+        : { providerOptions: { deepseek: { thinking: { type: thinking } } } })
     });
 
     let text = "";
@@ -121,6 +134,9 @@ export type DeepSeekPlannerOptions = {
   apiKey: string;
   baseURL?: string;
   model: string;
+  reasoning?: ReasoningMode;
+  temperature?: number;
+  maxOutputTokens?: number;
 };
 
 /** Convenience factory so hosts do not import the provider package directly. */
@@ -130,5 +146,10 @@ export function createDeepSeekPlanner(options: DeepSeekPlannerOptions): Planner 
     ...(options.baseURL === undefined ? {} : { baseURL: options.baseURL })
   });
 
-  return createAiPlanner({ model: provider(options.model) });
+  return createAiPlanner({
+    model: provider(options.model),
+    ...(options.reasoning === undefined ? {} : { reasoning: options.reasoning }),
+    ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
+    ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens })
+  });
 }

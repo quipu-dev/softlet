@@ -20,8 +20,13 @@ The planner needs a model. Put a DeepSeek key in
 
 ```
 DEEPSEEK_API_KEY=sk-...
-# optional: DEEPSEEK_MODEL=..., DEEPSEEK_BASE_URL=...
 ```
+
+Model, base URL, reasoning, temperature and output cap live in
+`<home>/.config/softlet/settings.json` (mode 600) and are edited under
+**设置 → 模型**. The env vars `DEEPSEEK_MODEL` / `DEEPSEEK_BASE_URL` only seed the
+first boot; once `settings.json` exists it is authoritative. Keys are never
+returned to the browser.
 
 Without a key the host still boots and the loop still runs, but the planner only
 answers — the page does not grow. `GET /health` says which planner is wired.
@@ -31,7 +36,7 @@ answers — the page does not grow. `GET /health` says which planner is wired.
 - **Home** (`#/`): cards for every software (blocks, tables, rows, last
   activity), search, samples in the empty state.
 - **Software** (`#/s/<id>`): canvas only. The ball in the corner opens
-  *对话* (conversation, approvals, tool trail) and *快捷* (switch software,
+  *对话* (conversation and execution transcript) and *快捷* (switch software,
   new, home, settings). Top-left pill opens the switcher; top-right holds
   history and single-step undo/redo.
 - **Settings** (`#/settings`): instances (open, rename, export, delete,

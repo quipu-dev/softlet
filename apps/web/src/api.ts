@@ -6,6 +6,9 @@ import type {
   InstanceDetail,
   InstanceMeta,
   InstanceSummary,
+  ModelConfig,
+  ModelProfile,
+  ModelTestResult,
   Page,
   Row,
   RunSummary,
@@ -34,6 +37,16 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   settings: () => request<AppSettings>("/api/settings"),
+  saveModel: (profile: ModelProfile) =>
+    request<{ model: ModelConfig }>("/api/settings/model", {
+      method: "PUT",
+      body: JSON.stringify({ profile })
+    }),
+  testModel: (profile?: ModelProfile) =>
+    request<ModelTestResult>("/api/settings/model/test", {
+      method: "POST",
+      body: JSON.stringify(profile === undefined ? {} : { profile })
+    }),
   instances: () => request<{ instances: InstanceSummary[] }>("/api/instances"),
   createInstance: (name: string) =>
     request<{ instance: InstanceMeta }>("/api/instances", {
