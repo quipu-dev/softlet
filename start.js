@@ -211,6 +211,8 @@ function build() {
   }
   closeSync(log);
 
+  // A cell that never built has no artifact root yet; rename needs its parent.
+  mkdirSync(outRoot, { recursive: true });
   for (const pkg of packages) {
     const outDir = outDirOf(pkg);
     rmSync(outDir, { recursive: true, force: true });
