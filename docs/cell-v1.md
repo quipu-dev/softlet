@@ -38,6 +38,7 @@
 | `model.provider` / `baseURL` / `model` / `reasoning` / `temperature` / `maxOutputTokens` | 否 | 模型 profile；不含密钥 |
 | `check.command` | 否 | 候选世代里的附加检查命令（`bash -c`，cwd 为候选） |
 | `check.timeoutMs` | 否 | 附加检查的超时，默认 60000 |
+| `check.sandbox` | 否 | `auto`（默认）用 bwrap；`require` 缺 bwrap 即失败；`off` 不用 |
 
 ## 命令与端点
 
@@ -71,6 +72,14 @@ node core/cli.js verify   # 只校验 core 哈希
 `app/gen/N+1`，`current` 不动。`core` 或清单哈希与 `agent.json` 不符时，
 `/health` 报 `core: "mismatch"`，对话拒绝写入——判官变了，裁决无效。
 
+检查在 bwrap 里执行（可用时）：整个根只读，只有候选世代与临时 `data/` 可写，
+检查代码改不了真正的 `core/`；没有 bwrap 时退化为普通进程，`sandbox` 检查项
+会写明 `none`。
+
+启动时做一次恢复：删掉未完成的指针临时文件；`current` 丢失或指向不存在的
+世代时，指回最近一次提交；删除没有任何事务记录的候选；账本末行撕裂则另起
+一行，不让新记录粘在半行后面。
+
 保留最近 5 个提交世代与最近 3 个被拒候选，其余目录清掉；账本只追加。
 
 ## 边界
@@ -87,8 +96,13 @@ node core/cli.js verify   # 只校验 core 哈希
 ```sh
 pnpm cell:new <dir> [--name name] [--port 4319]
 pnpm cell:check <dir>
+pnpm cell:detach <dir> [--live] [--keep]
 ```
 
 `cell:new` 打包 vendor、编译 core、生成第 1 代、写入 core 哈希、安装依赖，并做一次
 `/health` 冒烟；`cell:check` 再独立验证目录、清单、`app/current` 指针、core 哈希、
 无泄漏，以及启动后的 `/health`、`/`、`/api/history`、`/api/transactions`。
+
+`cell:detach` 把 cell 复制到别处，在最小环境里重跑：复制后没有符号链接逃出
+文件夹、没有文件提到主仓库；core 校验、提交、拒绝、回滚、启动与 `/app/` 全部
+在 bwrap 遮住主仓库路径的环境里通过。加 `--live` 时再跑一轮真模型改动。

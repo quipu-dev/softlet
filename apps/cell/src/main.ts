@@ -39,9 +39,10 @@ const port = Number(process.env.PORT ?? manifest.runtime?.port ?? 4319);
 const session = currentSession(dataDir, manifest.name);
 
 const store = new CellStore(ROOT);
-const defaultCoreStatus = store.verifyCore();
 /** The check harness boots a candidate directly instead of through `current`. */
 const pinnedAppRoot = process.env.SOFTLET_APP_ROOT;
+const recovery = pinnedAppRoot === undefined ? store.recover() : [];
+const defaultCoreStatus = store.verifyCore();
 
 const profile: CellProfile = {
   baseURL: manifest.model?.baseURL ?? "https://api.deepseek.com",
@@ -328,6 +329,7 @@ server.listen(port, "127.0.0.1", () => {
   if (!runner.ready) console.warn("model: no API key; chat is disabled until DEEPSEEK_API_KEY is set");
   if (defaultCoreStatus === "mismatch") console.warn("core: hash mismatch; growth is disabled");
   if (defaultCoreStatus === "unrecorded") console.warn("core: no recorded hash; growth is unverified");
+  if (recovery.length > 0) console.warn(`recovered: ${recovery.join(", ")}`);
 });
 
 function shutdown(): void {

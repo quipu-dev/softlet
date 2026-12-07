@@ -22,7 +22,8 @@
     "walkthrough": "tsx tools/walkthrough.ts",
     "e2e:stream": "tsx tests/live/stream.live.ts",
     "cell:new": "tsx tools/cell-new.ts",
-    "cell:check": "tsx tools/cell-check.ts"
+    "cell:check": "tsx tools/cell-check.ts",
+    "cell:detach": "tsx tools/cell-detach.ts"
   },
   "devDependencies": {
     "@cfworker/json-schema": "^4.1.1",

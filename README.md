@@ -15,6 +15,7 @@ A cell is one folder, one software, runnable without this repo:
 ```sh
 pnpm cell:new ../my-cell --name my-cell
 pnpm cell:check ../my-cell     # contract + boot check
+pnpm cell:detach ../my-cell    # copy elsewhere, mask the repo, prove it lives
 cd ../my-cell && pnpm start
 ```
 

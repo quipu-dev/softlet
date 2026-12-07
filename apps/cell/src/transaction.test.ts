@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -98,6 +98,37 @@ describe("cell generations", () => {
     expect(store.currentGeneration()).toBe(9);
     expect(store.generations().length).toBeLessThanOrEqual(6);
     expect(store.generations()).toContain(9);
+  });
+
+  it("drops an orphan generation left by an interrupted turn", () => {
+    const store = setup();
+    mkdirSync(join(root, "app", "gen", "2"));
+    const actions = store.recover();
+    expect(actions).toContain("dropped_orphan_2");
+    expect(store.generations()).toEqual([1]);
+    expect(store.currentGeneration()).toBe(1);
+  });
+
+  it("restores current to the last committed generation", async () => {
+    const store = setup();
+    const candidate = store.begin();
+    writeFileSync(join(candidate.dir, "index.html"), "<h1>two</h1>\n");
+    await store.commit(candidate, pass);
+
+    unlinkSync(join(root, "app", "current"));
+    const actions = store.recover();
+    expect(actions).toContain("restored_pointer_2");
+    expect(store.currentGeneration()).toBe(2);
+  });
+
+  it("starts a fresh ledger line after a torn one", async () => {
+    const store = setup();
+    appendFileSync(join(root, ".softlet", "transactions.jsonl"), '{"at":');
+    const candidate = store.begin();
+    await store.commit(candidate, pass);
+    expect(store.records().at(-1)?.kind).toBe("commit");
+    const lines = readFileSync(join(root, ".softlet", "transactions.jsonl"), "utf8").split("\n");
+    expect(lines.join("\n")).toContain('"kind":"commit"');
   });
 
   it("checks syntax before anything boots", async () => {

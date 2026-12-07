@@ -7,7 +7,7 @@
  * `app/gen/N+1`, and nothing else moves the pointer.
  */
 import { createHash } from "node:crypto";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import {
   appendFileSync,
   cpSync,
@@ -21,6 +21,7 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  unlinkSync,
   writeFileSync
 } from "node:fs";
 import { createServer as createNetServer } from "node:net";
@@ -33,7 +34,7 @@ export type CheckResult = { name: string; ok: boolean; detail?: string };
 
 export type TransactionRecord = {
   at: string;
-  kind: "commit" | "reject" | "rollback";
+  kind: "commit" | "reject" | "rollback" | "recovery";
   generation: number;
   previous?: number;
   checks?: CheckResult[];
@@ -58,8 +59,35 @@ type Manifest = {
   version?: string;
   core?: { version?: string; hash?: string };
   app?: { root?: string };
-  check?: { command?: string; timeoutMs?: number };
+  check?: { command?: string; timeoutMs?: number; sandbox?: "auto" | "require" | "off" };
 };
+
+export type Sandbox = "bwrap" | "none";
+
+let sandboxProbe: Sandbox | undefined;
+
+/** `bwrap` with a read-only root, if this machine lets us build one. */
+export function sandboxMode(): Sandbox {
+  if (sandboxProbe !== undefined) return sandboxProbe;
+  try {
+    execFileSync("bwrap", ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "true"], {
+      timeout: 8_000,
+      stdio: "ignore"
+    });
+    sandboxProbe = "bwrap";
+  } catch {
+    sandboxProbe = "none";
+  }
+  return sandboxProbe;
+}
+
+function sandboxed(command: string[], options: { cwd: string; writable: string[] }): { file: string; args: string[] } {
+  if (sandboxMode() === "none") return { file: command[0] ?? "node", args: command.slice(1) };
+  const args = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"];
+  for (const path of options.writable) args.push("--bind", path, path);
+  args.push("--chdir", options.cwd, ...command);
+  return { file: "bwrap", args };
+}
 
 /** Sorted, path-and-content digest of `core/` plus the manifest (minus its own hash). */
 export function computeCoreHash(cellRoot: string): string {
@@ -221,6 +249,55 @@ export class CellStore {
     return records;
   }
 
+  /**
+   * Reconcile a cell after an interrupted turn: drop stray pointer temps,
+   * restore a missing or broken `current`, and remove candidates no
+   * transaction ever claimed.
+   */
+  recover(): string[] {
+    const actions: string[] = [];
+    if (!existsSync(this.appDir)) return actions;
+
+    for (const name of readdirSync(this.appDir)) {
+      if (name.startsWith(".current.") && name.endsWith(".tmp")) {
+        rmSync(join(this.appDir, name), { force: true });
+        actions.push("removed_temp_pointer");
+      }
+    }
+
+    const records = this.records(1000);
+    const committed = new Set(records.filter((record) => record.kind === "commit").map((record) => record.generation));
+    const rejected = new Set(records.filter((record) => record.kind === "reject").map((record) => record.generation));
+    const existing = this.generations();
+
+    let current = this.currentGeneration();
+    if (current === undefined || !existsSync(this.generationDir(current))) {
+      const target =
+        [...existing].filter((generation) => committed.has(generation)).sort((a, b) => b - a)[0] ??
+        (existing.includes(1) ? 1 : undefined);
+      if (target !== undefined) {
+        this.switchTo(target);
+        current = target;
+        actions.push(`restored_pointer_${target}`);
+      }
+    }
+
+    for (const generation of existing) {
+      if (generation === current || committed.has(generation) || rejected.has(generation)) continue;
+      // The generation a cell is born with has no commit record.
+      if (generation === 1) continue;
+      rmSync(this.generationDir(generation), { recursive: true, force: true });
+      actions.push(`dropped_orphan_${generation}`);
+    }
+
+    if (current !== undefined && current > 1 && !committed.has(current)) {
+      actions.push(`current_unrecorded_${current}`);
+    }
+
+    if (actions.length > 0) this.record({ kind: "recovery", generation: current ?? 0, note: actions.join(",") });
+    return actions;
+  }
+
   status(): {
     cell: string;
     current?: number;
@@ -259,7 +336,10 @@ export class CellStore {
     const dir = join(this.root, ".softlet");
     mkdirSync(dir, { recursive: true });
     const record: TransactionRecord = { at: new Date().toISOString(), coreHash: computeCoreHash(this.root), ...entry };
-    appendFileSync(join(dir, "transactions.jsonl"), `${JSON.stringify(record)}\n`);
+    const path = join(dir, "transactions.jsonl");
+    // A crash may leave a torn last line; start a fresh one instead of gluing.
+    const torn = existsSync(path) && readFileSync(path, "utf8").split("\n").at(-1) !== "";
+    appendFileSync(path, `${torn ? "\n" : ""}${JSON.stringify(record)}\n`);
   }
 
   /** Keep the pointer's neighbourhood; old candidates are disposable. */
@@ -284,6 +364,14 @@ export class CellStore {
 export async function runChecks(store: CellStore, candidate: Candidate): Promise<CheckResult[]> {
   const results: CheckResult[] = [layoutCheck(candidate.dir), syntaxCheck(candidate.dir)];
   if (results.some((result) => !result.ok)) return results;
+
+  const policy = store.manifest().check?.sandbox ?? "auto";
+  const sandbox = sandboxMode();
+  if (policy === "require" && sandbox === "none") {
+    return [...results, { name: "sandbox", ok: false, detail: "bwrap unavailable" }];
+  }
+  results.push({ name: "sandbox", ok: true, detail: sandbox });
+
   const command = store.manifest().check?.command;
   if (typeof command === "string" && command.trim() !== "") {
     results.push(await commandCheck(store, candidate, command));
@@ -319,11 +407,13 @@ function syntaxCheck(dir: string): CheckResult {
 
 async function commandCheck(store: CellStore, candidate: Candidate, command: string): Promise<CheckResult> {
   const timeout = store.manifest().check?.timeoutMs ?? 60_000;
+  const spec = sandboxed(["bash", "-c", command], { cwd: candidate.dir, writable: [candidate.dir] });
   const result = await new Promise<{ code: number; output: string }>((done) => {
-    const child = spawn("bash", ["-c", command], {
+    const child = spawn(spec.file, spec.args, {
       cwd: candidate.dir,
       env: { ...process.env, CELL_APP_DIR: candidate.dir },
-      stdio: ["ignore", "pipe", "pipe"]
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true
     });
     let output = "";
     child.stdout.on("data", (chunk) => (output += String(chunk)));
@@ -362,7 +452,11 @@ async function bootCheck(store: CellStore, candidate: Candidate): Promise<CheckR
     if (existsSync(live)) cpSync(live, data, { recursive: true });
     else mkdirSync(data, { recursive: true });
 
-    const child = spawn("node", [join(root, "core", "main.js")], {
+    const spec = sandboxed([process.execPath, join(root, "core", "main.js")], {
+      cwd: root,
+      writable: [candidate.dir, data]
+    });
+    const child = spawn(spec.file, spec.args, {
       cwd: root,
       env: {
         ...process.env,
@@ -372,7 +466,8 @@ async function bootCheck(store: CellStore, candidate: Candidate): Promise<CheckR
         SOFTLET_CREDENTIALS: join(root, "no-credentials"),
         DEEPSEEK_API_KEY: ""
       },
-      stdio: ["ignore", "pipe", "pipe"]
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true
     });
     let output = "";
     child.stdout.on("data", (chunk) => (output += String(chunk)));
@@ -401,9 +496,7 @@ async function bootCheck(store: CellStore, candidate: Candidate): Promise<CheckR
 
       return { name: "health", ok: true };
     } finally {
-      child.kill("SIGTERM");
-      await new Promise((wait) => setTimeout(wait, 300));
-      if (child.exitCode === null) child.kill("SIGKILL");
+      await stop(child);
     }
   } catch (error) {
     return { name: "health", ok: false, detail: error instanceof Error ? error.message : String(error) };
@@ -421,6 +514,24 @@ export function freePort(): Promise<number> {
       server.close(() => done(port));
     });
   });
+}
+
+/** bwrap is the process-group leader; signalling the group reaps the sandbox too. */
+async function stop(child: ChildProcess): Promise<void> {
+  const signal = (name: NodeJS.Signals): void => {
+    try {
+      if (child.pid !== undefined) process.kill(-child.pid, name);
+      else child.kill(name);
+    } catch {
+      child.kill(name);
+    }
+  };
+  if (child.exitCode !== null) return;
+  signal("SIGTERM");
+  await new Promise((wait) => setTimeout(wait, 400));
+  if (child.exitCode === null) signal("SIGKILL");
+  child.stdout?.destroy();
+  child.stderr?.destroy();
 }
 
 function run(command: string, args: string[], cwd: string, timeout: number): { code: number; stdout: string; stderr: string } {
