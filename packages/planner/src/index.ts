@@ -1,6 +1,7 @@
-export { createAiPlanner, createDeepSeekPlanner, emittedActionSchema } from "./ai-planner.js";
+export { createAiPlanner, createDeepSeekPlanner } from "./ai-planner.js";
 export type { AiPlannerOptions, DeepSeekPlannerOptions } from "./ai-planner.js";
 export { SYSTEM_PROMPT, buildUserPrompt } from "./prompt.js";
+export { currentRunSignal, runSignal, withRunSignal } from "./signal.js";
 
 import type { Action, AgentContext, Planner } from "@softlet/kernel";
 
@@ -12,11 +13,8 @@ export type ScriptPlannerOptions = {
 };
 
 /**
- * M0 planner: no model call, no tools, one `final_answer` per step.
- *
- * It exists so the host can exercise the kernel boundary end to end before any
- * provider is wired in. The AI SDK adapter replaces it; nothing outside this
- * package depends on its choice of action.
+ * Scripted planner for tests and for hosts without credentials. No model call,
+ * no tools, one `final_answer` per step.
  */
 export function createScriptPlanner(options: ScriptPlannerOptions = {}): Planner {
   const now = options.now ?? (() => new Date().toISOString());

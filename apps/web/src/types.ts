@@ -132,3 +132,29 @@ export type AppSettings = {
   versions: Record<string, string | number>;
   instances: string[];
 };
+
+export type StreamFrame =
+  | { v: 1; type: "start"; runId: string }
+  | { v: 1; type: "text"; text: string }
+  | { v: 1; type: "thinking"; text: string }
+  | {
+      v: 1;
+      type: "tool";
+      phase: "start" | "end";
+      name?: string;
+      id?: string;
+      ok?: boolean;
+      error?: string;
+    }
+  | { v: 1; type: "done"; summary: Omit<RunSummary, "events"> }
+  | { v: 1; type: "error"; message: string };
+
+export type StreamTool = { id?: string; name?: string; phase: "start" | "end"; ok?: boolean; error?: string };
+
+export type StreamState = {
+  text: string;
+  thinking: string;
+  tools: StreamTool[];
+  status: "running" | "done" | "error";
+  error?: string;
+};

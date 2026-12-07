@@ -106,6 +106,41 @@ beforeEach(() => {
         updates.push(JSON.parse(String(init?.body)));
         return respond({ row: { id: 1, reps: 120 } });
       }
+      if (url === "/api/instances/demo/messages/stream" && method === "POST") {
+        sent.push(JSON.parse(String(init?.body)));
+        records = [
+          ...records,
+          { type: "turn/user", seq: records.length + 1, time: 3, data: { text: "再来一列" } },
+          { type: "assistant/message", seq: records.length + 2, time: 4, data: { text: "好的，已经加上了。" } }
+        ];
+        const frames = [
+          { v: 1, type: "start", runId: "run-1" },
+          { v: 1, type: "text", text: "好的，" },
+          { v: 1, type: "thinking", text: "先看页面" },
+          { v: 1, type: "text", text: "已经加上了。" },
+          {
+            v: 1,
+            type: "done",
+            summary: { runId: "run-1", status: "completed", steps: 1, output: "好的，已经加上了。" }
+          }
+        ];
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream({
+          start(controller) {
+            for (const frame of frames) {
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(frame)}\n\n`));
+            }
+            controller.close();
+          }
+        });
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          body: stream,
+          text: () => Promise.resolve("")
+        } as unknown as Response);
+      }
+
       if (url === "/api/instances/demo/messages" && method === "POST") {
         sent.push(JSON.parse(String(init?.body)));
         records = [
@@ -150,7 +185,8 @@ describe("Softlet shell", () => {
     fireEvent.click(screen.getByText("发送"));
 
     await waitFor(() => expect(sent).toEqual([{ text: "再来一列" }]));
-    await screen.findByText("好的，已经加上了。");
+    // The stream bubble and the persisted record can both exist for a moment.
+    expect((await screen.findAllByText(/好的，已经加上了。/)).length).toBeGreaterThan(0);
   });
 
   it("keeps the software name and history controls inside the ball panel", async () => {

@@ -1,5 +1,7 @@
 import type {
   AppSettings,
+  StreamFrame,
+  StreamState,
   TrashEntry,
   VersionState,
   InstanceDetail,
@@ -53,6 +55,67 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ text })
     }),
+  streamMessage: async (
+    id: string,
+    text: string,
+    handlers: {
+      onText: (chunk: string) => void;
+      onThinking: (chunk: string) => void;
+      onTool: (tool: NonNullable<Extract<StreamFrame, { type: "tool" }>>) => void;
+      onStart: (runId: string) => void;
+    },
+    signal: AbortSignal
+  ): Promise<Omit<RunSummary, "events">> => {
+    const response = await fetch(`/api/instances/${id}/messages/stream`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text }),
+      signal
+    });
+
+    if (!response.ok) {
+      const raw = await response.text();
+      let message = `HTTP ${response.status}`;
+      try {
+        const parsed = JSON.parse(raw) as { error?: unknown };
+        if (typeof parsed.error === "string") message = parsed.error;
+      } catch {
+        if (raw !== "") message = raw;
+      }
+      throw new Error(message);
+    }
+    if (response.body === null) throw new Error("stream has no body");
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+
+      let split = buffer.indexOf("\n\n");
+      while (split >= 0) {
+        const chunk = buffer.slice(0, split);
+        buffer = buffer.slice(split + 2);
+        split = buffer.indexOf("\n\n");
+
+        for (const line of chunk.split("\n")) {
+          if (!line.startsWith("data: ")) continue;
+          const frame = JSON.parse(line.slice("data: ".length)) as StreamFrame;
+          if (frame.type === "text") handlers.onText(frame.text);
+          else if (frame.type === "thinking") handlers.onThinking(frame.text);
+          else if (frame.type === "tool") handlers.onTool(frame);
+          else if (frame.type === "start") handlers.onStart(frame.runId);
+          else if (frame.type === "error") throw new Error(frame.message);
+          else if (frame.type === "done") return frame.summary;
+        }
+      }
+    }
+
+    throw new Error("stream ended without a result");
+  },
   session: (id: string) => request<{ session: { id: string; createdAt: number; records: SessionRecord[] } }>(`/api/instances/${id}/session`),
   checkout: (id: string, seq: number) =>
     request<{ page: Page; versions: VersionState }>(`/api/instances/${id}/history/checkout`, {

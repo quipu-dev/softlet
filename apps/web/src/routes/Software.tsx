@@ -6,7 +6,7 @@ import { HistoryDrawer } from "../components/HistoryDrawer.js";
 import { Overlay, type OverlayPage } from "../components/Overlay.js";
 import { QuickPane } from "../components/QuickPane.js";
 import { useDock } from "../hooks/useDock.js";
-import type { InstanceDetail, InstanceSummary, SessionRecord } from "../types.js";
+import type { InstanceDetail, InstanceSummary, SessionRecord, StreamState, StreamTool } from "../types.js";
 
 export function Software({
   id,
@@ -27,6 +27,9 @@ export function Software({
   const [error, setError] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [stream, setStream] = useState<StreamState | null>(null);
+  const [showDetails] = useState(() => localStorage.getItem("softlet.detail") === "1");
+  const abortRef = useRef<AbortController | null>(null);
   const [page, setPage] = useState<OverlayPage>("chat");
   const [open, setOpen] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -68,20 +71,102 @@ export function Software({
   }, [drawer, open]);
 
   async function send(text: string) {
+    if (busy || stream !== null) return;
+
+    const controller = new AbortController();
+    abortRef.current = controller;
     setBusy(true);
     setChatError(null);
+    setStream({ text: "", thinking: "", tools: [], status: "running" });
+
+    let pendingText = "";
+    let pendingThinking = "";
+    let raf = 0;
+
+    const flush = () => {
+      raf = 0;
+      const chunkText = pendingText;
+      const chunkThinking = pendingThinking;
+      pendingText = "";
+      pendingThinking = "";
+      if (chunkText === "" && chunkThinking === "") return;
+      setStream((prev) =>
+        prev === null
+          ? prev
+          : { ...prev, text: prev.text + chunkText, thinking: prev.thinking + chunkThinking }
+      );
+    };
+
+    const schedule = () => {
+      if (raf === 0) raf = requestAnimationFrame(flush);
+    };
+
     try {
-      const run = await api.message(id, text);
+      const summary = await api.streamMessage(
+        id,
+        text,
+        {
+          onStart: () => undefined,
+          onText: (chunk) => {
+            pendingText += chunk;
+            schedule();
+          },
+          onThinking: (chunk) => {
+            pendingThinking += chunk;
+            schedule();
+          },
+          onTool: (tool) =>
+            setStream((prev) =>
+              prev === null
+                ? prev
+                : {
+                    ...prev,
+                    tools: mergeTool(prev.tools, {
+                      ...(tool.id === undefined ? {} : { id: tool.id }),
+                      ...(tool.name === undefined ? {} : { name: tool.name }),
+                      phase: tool.phase,
+                      ...(tool.ok === undefined ? {} : { ok: tool.ok }),
+                      ...(tool.error === undefined ? {} : { error: tool.error })
+                    })
+                  }
+            )
+        },
+        controller.signal
+      );
+
+      if (raf !== 0) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+      flush();
+      setStream(null);
       await load();
       onChanged();
-      if (run.status === "failed" || run.status === "stopped") {
-        setChatError(run.error ?? "这一步没有完成");
+      if (summary.status === "failed" || summary.status === "stopped") {
+        setChatError(summary.error ?? "这一步没有完成");
       }
     } catch (cause) {
-      setChatError(cause instanceof Error ? cause.message : String(cause));
+      if (raf !== 0) {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      }
+      const message = cause instanceof Error ? cause.message : String(cause);
+      if (controller.signal.aborted) {
+        setChatError("已停止。");
+        setStream(null);
+      } else {
+        setChatError(message);
+        setStream((prev) => (prev === null ? prev : { ...prev, status: "error", error: message }));
+      }
+      await load().catch(() => undefined);
     } finally {
+      abortRef.current = null;
       setBusy(false);
     }
+  }
+
+  function stop() {
+    abortRef.current?.abort();
   }
 
   async function checkout(seq: number) {
@@ -213,8 +298,12 @@ export function Software({
                 records={detail.session.records}
                 hasBlocks={detail.page.blocks.length > 0}
                 busy={busy}
+                streaming={stream !== null && stream.status === "running"}
+                stream={stream}
+                detail={showDetails}
                 error={chatError}
                 onSend={(text) => void send(text)}
+                onStop={stop}
               />
             ) : (
               <QuickPane
@@ -259,4 +348,16 @@ export function Software({
       ) : null}
     </div>
   );
+}
+
+function mergeTool(tools: StreamTool[], incoming: StreamTool): StreamTool[] {
+  if (incoming.id !== undefined) {
+    const index = tools.findIndex((tool) => tool.id === incoming.id);
+    if (index >= 0) {
+      const next = [...tools];
+      next[index] = { ...tools[index], ...incoming };
+      return next;
+    }
+  }
+  return [...tools, incoming];
 }

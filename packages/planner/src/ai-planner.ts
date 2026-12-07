@@ -1,5 +1,5 @@
-import { generateText, jsonSchema, tool, type LanguageModel } from "ai";
 import { createDeepSeek } from "@ai-sdk/deepseek";
+import { jsonSchema, streamText, tool, type LanguageModel, type ToolSet } from "ai";
 import {
   createRandomIdGenerator,
   type Action,
@@ -7,33 +7,11 @@ import {
   type JsonObject,
   type Planner,
   type PlannerChunk,
-  type TokenUsage
+  type TokenUsage,
+  type ToolDescription
 } from "@softlet/kernel";
 import { SYSTEM_PROMPT, buildUserPrompt } from "./prompt.js";
-
-/** Wire format the model must fill through the `emit_action` tool. */
-export const emittedActionSchema = {
-  type: "object",
-  additionalProperties: false,
-  required: ["kind"],
-  properties: {
-    kind: { type: "string", enum: ["tool_call", "final_answer", "ask_user"] },
-    toolName: { type: "string" },
-    arguments: { type: "object", additionalProperties: true },
-    content: { type: "string" },
-    question: { type: "string" },
-    reason: { type: "string" }
-  }
-} as const;
-
-type EmittedAction = {
-  kind: "tool_call" | "final_answer" | "ask_user";
-  toolName?: string;
-  arguments?: JsonObject;
-  content?: string;
-  question?: string;
-  reason?: string;
-};
+import { currentRunSignal } from "./signal.js";
 
 export type AiPlannerOptions = {
   model: LanguageModel;
@@ -43,94 +21,100 @@ export type AiPlannerOptions = {
 };
 
 /**
- * Planner backed by AI SDK structured tool calls.
+ * Planner backed by native tool calling.
  *
- * One `generateText` call produces exactly one action. The kernel owns the loop;
- * the planner owns turning one model turn into one `Action`.
+ * The model speaks (streamed to the user through `onChunk`) and calls the
+ * kernel's tools directly. One model turn becomes one kernel Action: a tool
+ * call, a batch of tool calls, or a final answer made of the streamed text.
+ * Execution, schema validation and policy stay in the kernel.
  */
 export function createAiPlanner(options: AiPlannerOptions): Planner {
   const now = options.now ?? (() => new Date().toISOString());
   const ids = createRandomIdGenerator("action");
   const nextId = options.nextId ?? (() => ids.nextId());
 
-  function toAction(emitted: EmittedAction): Action {
-    switch (emitted.kind) {
-      case "tool_call": {
-        if (typeof emitted.toolName !== "string" || emitted.toolName === "") {
-          throw new Error("planner: tool_call without toolName");
+  async function plan(
+    context: AgentContext,
+    onChunk?: (chunk: PlannerChunk) => void,
+    onUsage?: (usage: TokenUsage) => void
+  ): Promise<Action | Action[]> {
+    const result = streamText({
+      model: options.model,
+      system: SYSTEM_PROMPT,
+      prompt: buildUserPrompt(context),
+      tools: toAiTools(context.availableTools),
+      toolChoice: "auto",
+      maxRetries: options.maxRetries ?? 2,
+      abortSignal: currentRunSignal()
+    });
+
+    let text = "";
+    let index = 0;
+    let usage: TokenUsage | undefined;
+    const calls: { toolName: string; input: JsonObject }[] = [];
+
+    for await (const part of result.fullStream) {
+      switch (part.type) {
+        case "text-delta":
+          text += part.text;
+          onChunk?.({ type: "text", content: part.text, index: index++ });
+          break;
+        case "reasoning-delta":
+          onChunk?.({ type: "thinking", content: part.text, index: index++ });
+          break;
+        case "tool-call":
+          calls.push({ toolName: part.toolName, input: part.input as JsonObject });
+          break;
+        case "finish": {
+          const total = part.totalUsage;
+          usage = {
+            inputTokens: total.inputTokens ?? 0,
+            outputTokens: total.outputTokens ?? 0,
+            totalTokens: total.totalTokens ?? 0
+          };
+          break;
         }
-        return {
+        case "error":
+          throw part.error instanceof Error ? part.error : new Error(String(part.error));
+        default:
+          break;
+      }
+    }
+
+    if (usage !== undefined) onUsage?.(usage);
+
+    if (calls.length > 0) {
+      return calls.map(
+        (call): Action => ({
           id: nextId(),
           type: "tool_call",
-          toolName: emitted.toolName,
-          arguments: (emitted.arguments ?? {}) as JsonObject,
-          ...(emitted.reason === undefined ? {} : { reason: emitted.reason }),
+          toolName: call.toolName,
+          arguments: call.input,
           createdAt: now()
-        };
-      }
-      case "ask_user":
-        return {
-          id: nextId(),
-          type: "ask_user",
-          question: emitted.question ?? "能再具体一点吗？",
-          createdAt: now()
-        };
-      case "final_answer":
-        return {
-          id: nextId(),
-          type: "final_answer",
-          content: emitted.content ?? "",
-          createdAt: now()
-        };
-      default:
-        throw new Error(`planner: unknown action kind ${String((emitted as { kind?: unknown }).kind)}`);
+        })
+      );
     }
+
+    return {
+      id: nextId(),
+      type: "final_answer",
+      content: text.trim() === "" ? "这次没有需要改动的地方。" : text,
+      createdAt: now()
+    };
   }
 
-  return {
-    async plan(
-      context: AgentContext,
-      _onChunk?: (chunk: PlannerChunk) => void,
-      onUsage?: (usage: TokenUsage) => void
-    ): Promise<Action> {
-      const result = await generateText({
-        model: options.model,
-        system: SYSTEM_PROMPT,
-        prompt: buildUserPrompt(context),
-        tools: {
-          emit_action: tool({
-            description: "输出这一步唯一的动作",
-            inputSchema: jsonSchema(emittedActionSchema)
-          })
-        },
-        toolChoice: { type: "tool", toolName: "emit_action" },
-        // No temperature: DeepSeek ignores it while thinking is enabled, and a
-        // silently ignored knob is worse than no knob.
-        maxRetries: options.maxRetries ?? 2
-      });
+  return { plan };
+}
 
-      if (onUsage !== undefined) {
-        onUsage({
-          inputTokens: result.usage.inputTokens ?? 0,
-          outputTokens: result.usage.outputTokens ?? 0,
-          totalTokens: result.usage.totalTokens ?? 0
-        });
-      }
-
-      const call = result.toolCalls[0];
-      if (call === undefined) {
-        // The model ignored the forced tool: surface its text instead of looping.
-        return {
-          id: nextId(),
-          type: "final_answer",
-          content: result.text.trim() === "" ? "（模型没有返回动作）" : result.text,
-          createdAt: now()
-        };
-      }
-
-      return toAction(call.input as EmittedAction);
-    }
-  };
+function toAiTools(available: ToolDescription[]): ToolSet {
+  const tools: ToolSet = {};
+  for (const description of available) {
+    tools[description.name] = tool({
+      description: description.description,
+      inputSchema: jsonSchema(description.inputSchema as never)
+    });
+  }
+  return tools;
 }
 
 export type DeepSeekPlannerOptions = {

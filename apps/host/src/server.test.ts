@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Planner } from "@softlet/kernel";
 import { createScriptPlanner } from "@softlet/planner";
 import { applyPatch } from "@softlet/schema";
 import { openInstance } from "@softlet/store";
@@ -244,6 +245,86 @@ describe("host server", () => {
       body: JSON.stringify({ text: "并发" })
     });
     expect(busy.status).toBe(409);
+  });
+
+  it("streams text, thinking and tool lifecycle over SSE", async () => {
+    let call = 0;
+    const streaming: Planner = {
+      plan: async (_context, onChunk) => {
+        call += 1;
+        onChunk?.({ type: "text", content: call === 1 ? "我先看看页面。" : "已经加好了。", index: 0 });
+        if (call === 1) {
+          return {
+            id: "stream-1",
+            type: "tool_call",
+            toolName: "read_page",
+            arguments: {},
+            createdAt: "2026-12-07T00:00:00.000Z"
+          };
+        }
+        onChunk?.({ type: "thinking", content: "检查一下有没有遗漏。", index: 1 });
+        return {
+          id: "stream-2",
+          type: "final_answer",
+          content: "已经加好了。",
+          createdAt: "2026-12-07T00:00:01.000Z"
+        };
+      }
+    };
+
+    const streamHome = mkdtempSync(join(tmpdir(), "softlet-stream-"));
+    const streamServer = createHostServer({
+      home: streamHome,
+      planner: streaming,
+      plannerInfo: { kind: "script" },
+      webRoot: join(streamHome, "no-ui")
+    });
+    await new Promise<void>((resolve) => streamServer.listen(0, "127.0.0.1", resolve));
+    const streamBase = `http://127.0.0.1:${(streamServer.address() as AddressInfo).port}`;
+
+    const created = await fetch(`${streamBase}/api/instances`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "流式" })
+    });
+    const { instance } = (await created.json()) as { instance: { id: string } };
+
+    const response = await fetch(`${streamBase}/api/instances/${instance.id}/messages/stream`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "加个表单" })
+    });
+
+    expect(response.headers.get("content-type")).toContain("text/event-stream");
+    const raw = await response.text();
+    const frames = raw
+      .split("\n\n")
+      .filter((chunk) => chunk.startsWith("data: "))
+      .map((chunk) => JSON.parse(chunk.slice("data: ".length)) as Record<string, unknown>);
+
+    const kinds = frames.map((frame) => frame.type);
+    expect(kinds[0]).toBe("start");
+    expect(kinds).toContain("thinking");
+    expect(kinds).toContain("tool");
+    expect(kinds).toContain("text");
+    expect(kinds.at(-1)).toBe("done");
+
+    const toolPhases = frames.filter((frame) => frame.type === "tool").map((frame) => frame.phase);
+    expect(toolPhases).toEqual(["start", "end"]);
+
+    const streamed = frames
+      .filter((frame) => frame.type === "text")
+      .map((frame) => String(frame.text))
+      .join("");
+    expect(streamed).toContain("我先看看页面。");
+    expect(streamed).toContain("已经加好了。");
+
+    const done = frames.at(-1)?.summary as { status?: string } | undefined;
+    expect(done?.status).toBe("completed");
+
+    await new Promise<void>((resolve, reject) =>
+      streamServer.close((error) => (error ? reject(error) : resolve()))
+    );
   });
 
   it("refuses data for a table the page does not use", async () => {

@@ -31,6 +31,7 @@ export function Settings({
   const [busy, setBusy] = useState(false);
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
   const [theme, setTheme] = useState<ThemeMode>(readTheme);
+  const [details, setDetails] = useState(() => localStorage.getItem("softlet.detail") === "1");
   const [startup, setStartup] = useState(() => localStorage.getItem("softlet.startup") ?? "home");
 
   async function reload() {
@@ -159,6 +160,22 @@ export function Settings({
                   <option value="home">主页</option>
                   <option value="last">上次打开的软件</option>
                 </select>
+              </div>
+            </div>
+            <div className="setting-row">
+              <div className="label">
+                显示执行细节
+                <div className="desc">展开思考过程与工具调用卡片；默认只显示对话正文。</div>
+              </div>
+              <div className="control">
+                <input
+                  type="checkbox"
+                  checked={details}
+                  onChange={(event) => {
+                    setDetails(event.target.checked);
+                    localStorage.setItem("softlet.detail", event.target.checked ? "1" : "0");
+                  }}
+                />
               </div>
             </div>
             <div className="setting-row">

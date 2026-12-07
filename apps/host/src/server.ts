@@ -113,6 +113,10 @@ function inferKind(value: unknown): FieldKind {
   return "text";
 }
 
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
 export function createHostServer(options: ServerOptions): Server {
   const home = options.home ?? resolveHome();
   const webRoot = options.webRoot ?? fileURLToPath(new URL("../../web/dist/", import.meta.url));
@@ -253,6 +257,16 @@ export function createHostServer(options: ServerOptions): Server {
       throw new HttpError(405, "method_not_allowed");
     }
 
+    if (segments.length === 5 && segments[3] === "messages" && segments[4] === "stream" && req.method === "POST") {
+      const streamBody = (await readJson(req)) as { text?: unknown } | undefined;
+      if (typeof streamBody?.text !== "string" || streamBody.text.trim() === "") {
+        throw new HttpError(400, "text_required");
+      }
+      if (runner.isLocked()) throw new HttpError(409, "another run is already active for this instance");
+      await streamMessage(runner, streamBody.text.trim(), res);
+      return;
+    }
+
     if (segments.length === 4) {
       const action = segments[3];
 
@@ -383,6 +397,113 @@ export function createHostServer(options: ServerOptions): Server {
     }
 
     throw new HttpError(404, "not_found");
+  }
+
+  async function streamMessage(
+    runner: InstanceRunner,
+    text: string,
+    res: ServerResponse
+  ): Promise<void> {
+    res.writeHead(200, {
+      "content-type": "text/event-stream; charset=utf-8",
+      "cache-control": "no-cache, no-transform",
+      connection: "keep-alive",
+      "x-accel-buffering": "no"
+    });
+
+    const controller = new AbortController();
+    let finished = false;
+    const onClose = (): void => {
+      if (!finished) controller.abort();
+    };
+    res.on("close", onClose);
+
+    let textBuffer = "";
+    let thinkingBuffer = "";
+    let timer: NodeJS.Timeout | undefined;
+
+    const write = (payload: unknown): void => {
+      if (finished || res.writableEnded || res.destroyed) return;
+      res.write(`data: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    const flush = (): void => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (thinkingBuffer !== "") {
+        write({ v: 1, type: "thinking", text: thinkingBuffer });
+        thinkingBuffer = "";
+      }
+      if (textBuffer !== "") {
+        write({ v: 1, type: "text", text: textBuffer });
+        textBuffer = "";
+      }
+    };
+
+    const scheduleFlush = (): void => {
+      timer ??= setTimeout(flush, 24);
+    };
+
+    const heartbeat = setInterval(() => {
+      if (!finished) res.write(": ping\n\n");
+    }, 15_000);
+
+    try {
+      const summary = await runner.run(text, {
+        signal: controller.signal,
+        onEvent: (event) => {
+          const payload = asRecord(event.payload);
+          switch (event.type) {
+            case "task_started":
+              write({ v: 1, type: "start", runId: event.runId });
+              break;
+            case "reasoning_chunk": {
+              const content = typeof payload.content === "string" ? payload.content : "";
+              if (content === "") break;
+              if (payload.chunkType === "thinking") thinkingBuffer += content;
+              else textBuffer += content;
+              scheduleFlush();
+              break;
+            }
+            case "tool_started":
+              flush();
+              write({ v: 1, type: "tool", phase: "start", name: payload.toolName, id: payload.actionId });
+              break;
+            case "tool_completed":
+            case "tool_failed":
+              flush();
+              write({
+                v: 1,
+                type: "tool",
+                phase: "end",
+                name: payload.toolName,
+                id: payload.actionId,
+                ok: payload.success === true,
+                ...(typeof payload.error === "string" ? { error: payload.error } : {})
+              });
+              break;
+            default:
+              break;
+          }
+        }
+      });
+
+      flush();
+      const { events: _events, ...rest } = summary;
+      write({ v: 1, type: "done", summary: rest });
+      finished = true;
+      res.end();
+    } catch (error) {
+      flush();
+      write({ v: 1, type: "error", message: error instanceof Error ? error.message : String(error) });
+      finished = true;
+      res.end();
+    } finally {
+      clearInterval(heartbeat);
+      res.off("close", onClose);
+    }
   }
 
   function serveStatic(pathname: string, res: ServerResponse): void {

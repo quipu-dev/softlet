@@ -19,7 +19,8 @@
     "verify": "pnpm build && pnpm typecheck && pnpm test && pnpm smoke",
     "spike:d2": "tsx spikes/d2-schema/validate.ts && tsx spikes/d2-schema/repair-check.ts",
     "upstream:diff": "bash tools/upstream-diff.sh",
-    "walkthrough": "tsx tools/walkthrough.ts"
+    "walkthrough": "tsx tools/walkthrough.ts",
+    "e2e:stream": "tsx tests/live/stream.live.ts"
   },
   "devDependencies": {
     "@cfworker/json-schema": "^4.1.1",

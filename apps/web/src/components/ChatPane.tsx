@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { SessionRecord } from "../types.js";
+import type { SessionRecord, StreamState } from "../types.js";
 
 const HIDDEN = new Set(["turn/start", "turn/usage", "session/title", "session"]);
 const TOOL_LABELS: Record<string, string> = {
@@ -15,21 +15,38 @@ export function ChatPane({
   records,
   hasBlocks,
   busy,
+  streaming,
+  stream,
+  detail,
   error,
-  onSend
+  onSend,
+  onStop
 }: {
   records: SessionRecord[];
   hasBlocks: boolean;
   busy: boolean;
+  streaming: boolean;
+  stream: StreamState | null;
+  detail: boolean;
   error: string | null;
   onSend: (text: string) => void;
+  onStop: () => void;
 }) {
   const [draft, setDraft] = useState("");
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const stickRef = useRef(true);
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ block: "end" });
-  }, [records.length, busy]);
+    const element = bodyRef.current;
+    if (element === null) return;
+    if (stickRef.current) element.scrollTop = element.scrollHeight;
+  }, [records.length, stream?.text.length, stream?.thinking.length, stream?.tools.length, busy]);
+
+  function onScroll() {
+    const element = bodyRef.current;
+    if (element === null) return;
+    stickRef.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+  }
 
   const results = new Map<string, SessionRecord>();
   for (const record of records) {
@@ -38,23 +55,20 @@ export function ChatPane({
     }
   }
 
-  const resolved = new Set(
-    records
-      .filter((record) => record.type === "approval/resolved")
-      .map((record) => String(record.data.approvalId))
-  );
-
   function send() {
     const text = draft.trim();
     if (text === "" || busy) return;
     setDraft("");
+    stickRef.current = true;
     onSend(text);
   }
 
+  const hasStream = stream !== null && (stream.text !== "" || stream.thinking !== "" || stream.tools.length > 0 || streaming);
+
   return (
     <>
-      <div className="chat-body">
-        {records.length === 0 ? (
+      <div className="chat-body" ref={bodyRef} onScroll={onScroll}>
+        {records.length === 0 && !hasStream ? (
           <div className="msg note">
             {hasBlocks
               ? "说一句话继续改这个软件，比如「再加一个最近 7 天的汇总」。"
@@ -82,6 +96,7 @@ export function ChatPane({
           }
 
           if (record.type === "tool/call") {
+            if (!detail) return null;
             const actionId = String(record.data.actionId ?? record.data.toolName ?? record.seq);
             const result = results.get(actionId);
             const ok = result === undefined ? true : result.data.success === true;
@@ -99,19 +114,19 @@ export function ChatPane({
           }
 
           if (record.type === "turn/end") {
-            const error = record.data.error;
-            if (error === undefined || error === null) return null;
+            const endError = record.data.error;
+            if (endError === undefined || endError === null) return null;
             return (
               <div className="msg note" key={`e-${record.seq}`}>
-                这一步停下了：{String(error)}
+                这一步停下了：{String(endError)}
               </div>
             );
           }
 
-          if (record.type === "history/restore") {
+          if (record.type === "history/checkout" || record.type === "history/restore") {
             return (
               <div className="msg note" key={`h-${record.seq}`}>
-                页面已回滚到一个历史版本。
+                页面已切换到一个历史版本。
               </div>
             );
           }
@@ -119,15 +134,54 @@ export function ChatPane({
           return null;
         })}
 
+        {hasStream ? (
+          <>
+            {detail && stream.thinking !== "" ? (
+              <details className="thinking" open={streaming}>
+                <summary>思考 · {stream.thinking.length} 字</summary>
+                <pre>{stream.thinking}</pre>
+              </details>
+            ) : null}
+
+            {detail
+              ? stream.tools.map((tool, index) => (
+                  <div
+                    className="tool-chip"
+                    data-ok={tool.phase === "end" ? tool.ok !== false : true}
+                    key={`${tool.id ?? tool.name ?? "tool"}-${index}`}
+                  >
+                    {tool.phase === "start" ? "…" : tool.ok === false ? "✗" : "✓"}{" "}
+                    {TOOL_LABELS[tool.name ?? ""] ?? tool.name ?? "工具"}
+                    {tool.error !== undefined ? `：${tool.error}` : ""}
+                  </div>
+                ))
+              : null}
+
+            {stream.text !== "" ? (
+              <div className="msg assistant">
+                {stream.text}
+                {streaming ? <span className="caret" /> : null}
+              </div>
+            ) : streaming ? (
+              <div className="msg note">
+                <span className="caret" /> 正在思考…
+              </div>
+            ) : null}
+
+            {stream.status === "error" && stream.error !== undefined ? (
+              <div className="error-text">{stream.error}</div>
+            ) : null}
+          </>
+        ) : null}
+
         {error !== null ? <div className="error-text">{error}</div> : null}
-        <div ref={bottomRef} />
       </div>
 
       <div className="composer">
         <textarea
           rows={2}
           value={draft}
-          placeholder={busy ? "处理中…" : "说说你想让它长成什么样"}
+          placeholder={busy ? "正在回复…" : "说说你想让它长成什么样"}
           onChange={(event) => setDraft(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
@@ -137,9 +191,15 @@ export function ChatPane({
           }}
           disabled={busy}
         />
-        <button className="primary" onClick={send} disabled={busy || draft.trim() === ""}>
-          {busy ? "…" : "发送"}
-        </button>
+        {streaming ? (
+          <button className="ghost" onClick={onStop}>
+            停止
+          </button>
+        ) : (
+          <button className="primary" onClick={send} disabled={busy || draft.trim() === ""}>
+            {busy ? "…" : "发送"}
+          </button>
+        )}
       </div>
     </>
   );

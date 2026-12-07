@@ -14,6 +14,7 @@ import {
 } from "@softlet/kernel";
 import { FileStateStore, createScopedStateStore, type Instance } from "@softlet/store";
 import { currentSession, type SessionFile } from "@softlet/session";
+import { withRunSignal } from "@softlet/planner";
 import { createInstanceTools } from "./tools.js";
 
 const AGENT: Agent = {
@@ -53,6 +54,13 @@ export class RunConflictError extends Error {
     this.name = "RunConflictError";
   }
 }
+
+export type RunStreamOptions = {
+  /** Called for every kernel event while the run is in flight. */
+  onEvent?: (event: AgentEvent) => void;
+  /** Stops the model call and the tool loop. */
+  signal?: AbortSignal;
+};
 
 export type RunSummary = {
   runId: string;
@@ -113,7 +121,12 @@ export class InstanceRunner {
     return this.#session;
   }
 
-  async run(text: string): Promise<RunSummary> {
+  /** True when another run owns the instance lock. */
+  isLocked(): boolean {
+    return this.#hasActiveLock();
+  }
+
+  async run(text: string, options: RunStreamOptions = {}): Promise<RunSummary> {
     return this.#withLock(async () => {
       const sequence = ++this.#sequence;
       const task: Task = {
@@ -130,7 +143,24 @@ export class InstanceRunner {
       };
 
       const before = this.#observer.events.length;
-      const result = await this.#engine.run({ agent: AGENT, task, host });
+      const runObserver =
+        options.onEvent === undefined
+          ? undefined
+          : {
+              emit: async (event: AgentEvent): Promise<void> => {
+                options.onEvent?.(event);
+              }
+            };
+
+      const result = await withRunSignal(options.signal, () =>
+        this.#engine.run({
+          agent: AGENT,
+          task,
+          host,
+          ...(runObserver === undefined ? {} : { observer: runObserver }),
+          ...(options.signal === undefined ? {} : { runtime: { abortSignal: options.signal } })
+        })
+      );
       const events = this.#observer.events.slice(before);
 
       this.#recordTurn({ text, runId: result.state.runId, events, result });
@@ -156,18 +186,21 @@ export class InstanceRunner {
     }
   }
 
-  #acquireLock(): void {
-    if (existsSync(this.#lockPath)) {
-      try {
-        const lock = JSON.parse(readFileSync(this.#lockPath, "utf8")) as { pid?: number; at?: number };
-        const age = Date.now() - (lock.at ?? 0);
-        const alive = typeof lock.pid === "number" && isAlive(lock.pid);
-        if (alive && age < LOCK_TTL_MS) throw new RunConflictError();
-      } catch (error) {
-        if (error instanceof RunConflictError) throw error;
-        // Unreadable lock: treat it as stale and take over.
-      }
+  #hasActiveLock(): boolean {
+    if (!existsSync(this.#lockPath)) return false;
+    try {
+      const lock = JSON.parse(readFileSync(this.#lockPath, "utf8")) as { pid?: number; at?: number };
+      const age = Date.now() - (lock.at ?? 0);
+      const alive = typeof lock.pid === "number" && isAlive(lock.pid);
+      return alive && age < LOCK_TTL_MS;
+    } catch {
+      // Unreadable lock: treat it as stale.
+      return false;
     }
+  }
+
+  #acquireLock(): void {
+    if (this.#hasActiveLock()) throw new RunConflictError();
 
     mkdirSync(this.instance.stateDir, { recursive: true });
     writeFileSync(this.#lockPath, `${JSON.stringify({ pid: process.pid, at: Date.now() })}\n`);
@@ -313,7 +346,11 @@ function summarise(result: AgentResult, events: AgentEvent[]): RunSummary {
     runId: result.state.runId,
     status: result.status,
     steps: events.filter((event) => event.type === "action_selected").length,
-    events: events.map((event) => ({ type: event.type, payload: event.payload }))
+    // Token-level reasoning chunks are for live streaming; keeping them in a
+    // JSON summary turns one turn into a megabyte of payload.
+    events: events
+      .filter((event) => event.type !== "reasoning_chunk")
+      .map((event) => ({ type: event.type, payload: event.payload }))
   };
 
   switch (result.status) {

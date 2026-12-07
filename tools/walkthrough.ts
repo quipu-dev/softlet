@@ -262,11 +262,9 @@ async function main(): Promise<void> {
     mobile: false
   });
 
-  // Deterministic theme for screenshots.
-  await evaluate(cdp, `localStorage.setItem("softlet.theme", "light")`);
+  // 1. home (navigate first: localStorage is origin-scoped)
   await goto(cdp, "#/");
-
-  // 1. home
+  await evaluate(cdp, `localStorage.setItem("softlet.theme", "light")`);
   await goto(cdp, "#/");
   await waitFor(cdp, ".home");
   await shot(cdp, "home");
@@ -378,6 +376,8 @@ async function main(): Promise<void> {
     if (filled !== true) throw new Error("could not fill the composer");
     await new Promise((resolve) => setTimeout(resolve, 400));
     await clickText(cdp, "发送", "button");
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    await shot(cdp, "streaming");
     await waitFor(cdp, ".block", 120_000);
     await evaluate(cdp, "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))");
     await new Promise((resolve) => setTimeout(resolve, 300));
