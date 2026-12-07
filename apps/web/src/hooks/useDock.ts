@@ -17,8 +17,8 @@ function defaultState(): DockState {
   const height = typeof window === "undefined" ? 800 : window.innerHeight;
   // Narrow screens: sit low-right like a chat bubble; wide screens: around two
   // thirds down so it stays clear of the reading line.
-  const y = width < 720 ? height - SIZE - MARGIN : Math.round(height * 0.66);
-  const x = width - SIZE - (width < 720 ? 16 : MARGIN);
+  const y = width < 720 ? height - SIZE - 12 : Math.round(height * 0.66);
+  const x = width - SIZE - (width < 720 ? 12 : MARGIN);
   return { edge: "right", x, y };
 }
 

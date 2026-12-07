@@ -105,7 +105,7 @@ input:focus, textarea:focus, select:focus, button:focus-visible {
 .software { min-height: 100vh; position: relative; }
 .canvas { max-width: 960px; margin: 0 auto; padding: 72px 24px 96px; }
 .canvas-title { font-size: 26px; letter-spacing: -0.01em; margin: 0 0 20px; }
-.canvas-empty { display: grid; place-items: center; min-height: 60vh; text-align: center; gap: 8px; }
+.canvas-empty { display: grid; place-items: center; align-content: center; min-height: 60vh; text-align: center; gap: 12px; }
 .canvas-empty h2 { font-size: 22px; margin: 0; }
 
 /* ---------- floating ball + panel ---------- */
@@ -277,8 +277,9 @@ table.data th { color: var(--text-muted); font-weight: 500; font-size: 12px; }
   .settings-body { padding: 20px 16px 80px; }
   .setting-row { flex-wrap: wrap; }
   .setting-row .label { width: 100%; }
-  .canvas { padding: 64px 16px 120px; }
+  .canvas { padding: 64px 16px 150px; }
   .panel { width: calc(100vw - 24px) !important; left: 12px !important; right: 12px !important; bottom: 16px !important; top: auto !important; max-height: 78vh; }
+  .ball { width: 44px; height: 44px; }
   .ball[data-open="true"] { display: none; }
   .home { padding: 28px 16px 96px; }
   .home-head { flex-wrap: wrap; }

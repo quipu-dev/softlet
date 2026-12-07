@@ -285,7 +285,19 @@ async function main(): Promise<void> {
   await clickText(cdp, "快捷", ".tab");
   await shot(cdp, "panel-quick");
 
-  // 5. history drawer
+  // 5. multi-step undo / redo from the quick pane
+  await clickText(cdp, "撤销");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await shot(cdp, "undo");
+  await clickText(cdp, "", ".ball");
+  await clickText(cdp, "快捷", ".tab");
+  await clickText(cdp, "重做");
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  await shot(cdp, "redo");
+
+  // 6. history drawer
+  await clickText(cdp, "", ".ball");
+  await clickText(cdp, "快捷", ".tab");
   await clickText(cdp, "历史");
   await waitFor(cdp, ".drawer");
   await shot(cdp, "history-drawer");
