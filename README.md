@@ -36,6 +36,8 @@ answers — the page does not grow. `GET /health` says which planner is wired.
   history and single-step undo/redo.
 - **Settings** (`#/settings`): instances (open, rename, export, delete,
   import), model status, storage paths and versions, theme, about.
+- Replies stream token by token over SSE (`/messages/stream`); thinking and tool
+  cards are behind 设置 → 通用 → 显示执行细节. 停止 aborts the model call.
 - Writes apply immediately (no approval gate, see `docs/adr/0012-remove-approval-gate.md`).
   Every page write is a version: undo/redo step through the cursor, the history
   drawer lists all of them. Row deletes are soft and have their own recycle bin;
@@ -47,6 +49,7 @@ answers — the page does not grow. `GET /health` says which planner is wired.
 pnpm verify      # build + typecheck + 331 tests + HTTP smoke
 pnpm e2e:m1      # grow -> restart -> approve -> insert -> restart -> still there
 pnpm e2e:live    # same loop against the configured model (skips without a key)
+pnpm e2e:stream  # streaming acceptance: time-to-first-token, frame mix, page grew
 pnpm spike:d2    # the schema comparison that chose the page format
 pnpm walkthrough # browser QA over CDP (needs a running host and headless Chrome)
 ```

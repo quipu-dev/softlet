@@ -20,3 +20,4 @@
 | [0012](0012-remove-approval-gate.md) | 取消审批门，用快照与软删除补偿 | 已接受 |
 | [0013](0013-multi-step-undo.md) | 多步撤销用版本游标，实例格式升到 v2 | 已接受 |
 | [0014](0014-recycle-bins.md) | 行与实例的回收站，替代删除前确认 | 已接受 |
+| [0015](0015-streaming-output.md) | 流式输出走 SSE，planner 改原生工具调用 | 已接受 |
