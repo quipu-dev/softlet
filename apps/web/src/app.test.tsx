@@ -168,6 +168,23 @@ describe("Softlet shell", () => {
     await screen.findByText("好的，已经加上了。");
   });
 
+  it("keeps the software name and history controls inside the ball panel", async () => {
+    window.location.hash = "#/s/demo";
+    render(<App />);
+
+    await screen.findByText("最近记录");
+    fireEvent.click(screen.getByLabelText("对话"));
+    fireEvent.click(await screen.findByText("快捷"));
+
+    const panel = screen.getByRole("dialog", { name: "对话与快捷入口" });
+    expect(within(panel).getByText("当前软件")).toBeDefined();
+    // The name appears as the current software and again in the switcher list.
+    expect(within(panel).getAllByText("俯卧撑打卡").length).toBeGreaterThan(0);
+
+    fireEvent.click(within(panel).getByText("历史"));
+    await screen.findByText("页面历史");
+  });
+
   it("asks for approval and resolves it", async () => {
     withApproval = true;
     window.location.hash = "#/s/demo";

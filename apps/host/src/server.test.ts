@@ -87,11 +87,15 @@ describe("host server", () => {
   it("creates an instance with an empty page and an empty session", async () => {
     const id = await newInstance("打卡");
     const { body } = await call<{
+      instance: { id: string };
       page: { blocks: unknown[] };
       tables: unknown[];
       session: { id: string; records: unknown[] };
     }>(`/api/instances/${id}`);
 
+    // The detail response used to serialise the Instance class, which has no id
+    // field, so the client requested /api/instances/undefined/...
+    expect(body.instance.id).toBe(id);
     expect(body.page.blocks).toEqual([]);
     expect(body.tables).toEqual([]);
     expect(body.session.records).toEqual([]);

@@ -108,36 +108,6 @@ input:focus, textarea:focus, select:focus, button:focus-visible {
 .canvas-empty { display: grid; place-items: center; min-height: 60vh; text-align: center; gap: 8px; }
 .canvas-empty h2 { font-size: 22px; margin: 0; }
 
-.chrome {
-  position: fixed; inset: 16px 16px auto 16px;
-  display: flex; justify-content: space-between; align-items: center;
-  pointer-events: none; z-index: 20;
-}
-.chrome > * { pointer-events: auto; }
-
-.name-pill {
-  display: inline-flex; align-items: center; gap: 8px;
-  border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--surface) 88%, transparent);
-  backdrop-filter: blur(10px);
-  border-radius: 999px; padding: 6px 12px 6px 10px;
-  font-size: 13px; color: var(--text-muted);
-  opacity: 0.75; transition: opacity 140ms ease;
-}
-.name-pill:hover { opacity: 1; }
-.name-pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-
-.chrome-actions {
-  display: flex; gap: 6px;
-  opacity: 0.35; transition: opacity 140ms ease;
-}
-.chrome-actions:hover, .chrome-actions:focus-within { opacity: 1; }
-.chrome-actions button {
-  background: color-mix(in srgb, var(--surface) 88%, transparent);
-  backdrop-filter: blur(10px);
-  font-size: 12px; padding: 6px 10px;
-}
-
 /* ---------- floating ball + panel ---------- */
 
 .ball {
@@ -200,6 +170,8 @@ input:focus, textarea:focus, select:focus, button:focus-visible {
 .composer textarea { flex: 1; resize: none; font-size: 13.5px; max-height: 120px; }
 
 .quick { padding: 10px; display: flex; flex-direction: column; gap: 4px; overflow-y: auto; }
+.quick-current { display: flex; flex-direction: column; gap: 6px; padding: 6px 8px 10px; }
+.quick-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
 .quick-item {
   display: flex; align-items: center; gap: 8px; width: 100%; text-align: left;
   border: 1px solid transparent; background: transparent; padding: 8px 10px; border-radius: 8px;

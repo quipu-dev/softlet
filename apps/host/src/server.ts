@@ -213,7 +213,7 @@ export function createHostServer(options: ServerOptions): Server {
     if (segments.length === 3) {
       if (req.method === "GET") {
         send(res, 200, {
-          instance,
+          instance: instance.meta,
           page: runner.page(),
           tables: runner.tables(),
           history: instance.history(),

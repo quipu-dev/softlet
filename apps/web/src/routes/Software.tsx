@@ -156,39 +156,6 @@ export function Software({
 
   return (
     <div className="software">
-      <header className="chrome">
-        <button
-          className="name-pill"
-          onClick={() => {
-            setPage("quick");
-            setOpen(true);
-          }}
-        >
-          <span className="dot" />
-          {detail.page.title || detail.instance.name}
-        </button>
-
-        <div className="chrome-actions">
-          <button className="ghost" onClick={() => setDrawer(true)}>
-            历史
-          </button>
-          <button
-            className="ghost"
-            disabled={!canUndo || busy}
-            onClick={() => latest !== undefined && void restore(latest.at, "undo")}
-          >
-            撤销
-          </button>
-          <button
-            className="ghost"
-            disabled={!canRedo || busy}
-            onClick={() => latest !== undefined && void restore(latest.at, "redo")}
-          >
-            重做
-          </button>
-        </div>
-      </header>
-
       <main className="canvas">
         {detail.page.blocks.length === 0 ? (
           <div className="canvas-empty">
@@ -272,12 +239,27 @@ export function Software({
               <QuickPane
                 instances={instances}
                 currentId={id}
+                currentTitle={detail.page.title || detail.instance.name}
                 busy={busy}
+                canUndo={canUndo}
+                canRedo={canRedo}
                 onOpen={(next) => {
                   setOpen(false);
                   onOpen(next);
                 }}
                 onCreate={(name) => void createInstance(name)}
+                onHistory={() => {
+                  setOpen(false);
+                  setDrawer(true);
+                }}
+                onUndo={() => {
+                  setOpen(false);
+                  if (latest !== undefined) void restore(latest.at, "undo");
+                }}
+                onRedo={() => {
+                  setOpen(false);
+                  if (latest !== undefined) void restore(latest.at, "redo");
+                }}
                 onHome={onHome}
                 onSettings={onSettings}
               />

@@ -4,17 +4,29 @@ import type { InstanceSummary } from "../types.js";
 export function QuickPane({
   instances,
   currentId,
+  currentTitle,
   busy,
+  canUndo,
+  canRedo,
   onOpen,
   onCreate,
+  onHistory,
+  onUndo,
+  onRedo,
   onHome,
   onSettings
 }: {
   instances: InstanceSummary[];
   currentId?: string;
+  currentTitle?: string;
   busy: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
   onOpen: (id: string) => void;
   onCreate: (name: string) => void;
+  onHistory: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
   onHome: () => void;
   onSettings: () => void;
 }) {
@@ -23,6 +35,23 @@ export function QuickPane({
 
   return (
     <div className="quick">
+      <div className="quick-current">
+        <div className="faint small">当前软件</div>
+        <div className="quick-title">{currentTitle ?? "未命名"}</div>
+        <div className="row">
+          <button className="ghost" onClick={onHistory}>
+            历史
+          </button>
+          <button className="ghost" disabled={!canUndo || busy} onClick={onUndo}>
+            撤销
+          </button>
+          <button className="ghost" disabled={!canRedo || busy} onClick={onRedo}>
+            重做
+          </button>
+        </div>
+      </div>
+      <div className="quick-sep" />
+
       {instances.length > 0 ? <div className="faint small">切换软件</div> : null}
 
       {instances.map((instance) => (
