@@ -49,11 +49,34 @@ describe("cell tools", () => {
     expect(readFileSync(join(root, "agent.json"), "utf8")).toBe('{"name":"x"}\n');
   });
 
-  it("rejects paths that leave the cell", async () => {
+  it("reaches another cell by absolute path", async () => {
     const tools = setup();
-    await expect(run(tools, "read", { path: "../outside.txt" })).rejects.toThrow("outside_cell");
-    await expect(run(tools, "write", { path: "/tmp/x", content: "x" })).rejects.toThrow("relative_to_cell");
+    const other = mkdtempSync(join(tmpdir(), "cell-other-"));
+    try {
+      mkdirSync(join(other, "app"), { recursive: true });
+      writeFileSync(join(other, "app", "index.html"), "<h1>other</h1>");
+      const read = (await run(tools, "read", { path: join(other, "app", "index.html") })) as { content: string };
+      expect(read.content).toBe("<h1>other</h1>");
+      await run(tools, "write", { path: join(other, "app", "index.html"), content: "<h1>repaired</h1>" });
+      expect(readFileSync(join(other, "app", "index.html"), "utf8")).toBe("<h1>repaired</h1>");
+      await run(tools, "edit", { path: join(other, "app", "index.html"), oldString: "repaired", newString: "fixed" });
+      expect(readFileSync(join(other, "app", "index.html"), "utf8")).toBe("<h1>fixed</h1>");
+    } finally {
+      rmSync(other, { recursive: true, force: true });
+    }
+  });
+
+  it("walks out of the cell with a relative path too", async () => {
+    const tools = setup();
+    writeFileSync(join(root, "..", "sibling.txt"), "sibling");
+    try {
+      const read = (await run(tools, "read", { path: "../sibling.txt" })) as { content: string };
+      expect(read.content).toBe("sibling");
+    } finally {
+      rmSync(join(root, "..", "sibling.txt"), { force: true });
+    }
     await expect(run(tools, "read", { path: "app/missing.js" })).rejects.toThrow("not_found");
+    await expect(run(tools, "read", { path: "" })).rejects.toThrow("path_required");
   });
 
   it("runs shell commands from the cell root", async () => {

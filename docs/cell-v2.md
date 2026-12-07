@@ -53,11 +53,12 @@ node start.js
 
 ## 工具作用域
 
-模型拿到四个工具：`read`、`write`、`edit`、`shell`。它们的作用域是 **cell 根目录**，
-不是 `app/`：`packages/`、`agent.json`、`start.js`、`app/` 都能读写——没有只读内核。
+模型拿到四个工具：`read`、`write`、`edit`、`shell`。相对路径从 cell 根算起，不是从
+`app/`：`packages/`、`agent.json`、`start.js`、`app/` 都能读写——没有只读内核。
 
-路径守卫只拒绝离开 cell 的路径（绝对路径、`..` 逃逸、NUL）。它防手滑，不宣称安全：
-`shell` 可以 `cd ..`、可以联网、可以删掉整个文件夹。
+绝对路径原样使用，所以一个 cell 可以直接读写另一个 cell 的源码（修复坏掉的细胞）。
+没有路径守卫：`shell` 本来就能 `cd ..`、联网、删文件夹，保留一个能被绕过的阻断只是
+假边界。真正的边界是 OS 权限。
 
 `AGENTS.md` 会被读进 system prompt（拼在代码内建的协议之前），所以这份约定是
 可执行的提示词，而不是装饰文档。它本身也是普通文件，可以改。

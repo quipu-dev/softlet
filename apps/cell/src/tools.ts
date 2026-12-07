@@ -1,10 +1,11 @@
 /**
- * The four tools the model gets. Their root is the cell folder: every part of
- * the software is editable, so the guard only stops a path from leaving the cell.
+ * The four tools the model gets. Relative paths resolve against the cell folder;
+ * absolute paths reach anywhere, because a cell repairs other cells and `shell`
+ * could always leave anyway.
  */
 import { exec } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, relative, resolve, sep } from "node:path";
+import { dirname, relative, resolve } from "node:path";
 import { ToolRegistry, type JsonObject } from "@softlet/kernel";
 
 export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell"] as const;
@@ -22,21 +23,21 @@ export type CellToolsOptions = {
 export function createCellTools(options: CellToolsOptions): ToolRegistry {
   const root = resolve(options.cellRoot);
 
-  /** Resolve a path against the cell; the only hard rule is "do not leave it". */
-  function inside(rel: unknown): { rel: string; target: string } {
-    const value = typeof rel === "string" ? rel.trim() : "";
+  /**
+   * Relative paths resolve against the cell; absolute paths are used as given.
+   * There is no boundary here — the OS owns the real one.
+   */
+  function targetOf(path: unknown): { rel: string; target: string } {
+    const value = typeof path === "string" ? path.trim() : "";
     if (value === "") throw new Error("path_required");
-    if (value.startsWith("/") || value.includes("\0")) throw new Error("path_must_be_relative_to_cell");
-    const target = resolve(root, value);
-    if (target !== root && !target.startsWith(root + sep)) throw new Error("path_outside_cell");
-    return { rel: relative(root, target) || ".", target };
+    return { rel: value, target: resolve(root, value) };
   }
 
   const registry = new ToolRegistry();
 
   registry.register({
     name: "read",
-    description: "读取 cell 里的文件或目录。路径相对 cell 根，例如 app/index.html 或 .（列目录）。",
+    description: "读取文件或目录。相对路径从 cell 根算起（app/index.html、.），绝对路径指向任何地方（包括别的 cell）。",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -46,7 +47,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     sideEffectLevel: "read",
     requiredScopes: [],
     execute: async (args) => {
-      const { rel, target } = inside(args.path);
+      const { rel, target } = targetOf(args.path);
       if (!existsSync(target)) throw new Error(`not_found: ${rel}`);
       const stat = statSync(target);
       if (stat.isDirectory()) {
@@ -63,7 +64,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
 
   registry.register({
     name: "write",
-    description: "写入 cell 里的文件；父目录不存在会自动创建。整文件覆盖，改局部请优先用 edit。",
+    description: "写入文件；父目录不存在会自动创建。整文件覆盖，改局部请优先用 edit。绝对路径可以写到别的 cell。",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -73,7 +74,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     sideEffectLevel: "write",
     requiredScopes: [],
     execute: async (args) => {
-      const { rel, target } = inside(args.path);
+      const { rel, target } = targetOf(args.path);
       const content = typeof args.content === "string" ? args.content : "";
       if (content.length > MAX_WRITE) throw new Error("content_too_large");
       mkdirSync(dirname(target), { recursive: true });
@@ -85,7 +86,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
 
   registry.register({
     name: "edit",
-    description: "在 cell 里的文件中把 oldString 替换成 newString。oldString 必须恰好出现一次。",
+    description: "在文件里把 oldString 替换成 newString。oldString 必须恰好出现一次。绝对路径可以指向别的 cell。",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -99,7 +100,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     sideEffectLevel: "write",
     requiredScopes: [],
     execute: async (args) => {
-      const { rel, target } = inside(args.path);
+      const { rel, target } = targetOf(args.path);
       if (!existsSync(target)) throw new Error(`not_found: ${rel}`);
       const oldString = typeof args.oldString === "string" ? args.oldString : "";
       const newString = typeof args.newString === "string" ? args.newString : "";
