@@ -358,22 +358,55 @@ describe("host server", () => {
       .filter((chunk) => chunk.startsWith("data: "))
       .map((chunk) => JSON.parse(chunk.slice("data: ".length)) as Record<string, unknown>);
 
-    const kinds = frames.map((frame) => frame.type);
-    expect(kinds[0]).toBe("start");
-    expect(kinds).toContain("thinking");
-    expect(kinds).toContain("tool");
-    expect(kinds).toContain("text");
-    expect(kinds.at(-1)).toBe("done");
+    expect(frames.at(-1)?.type).toBe("done");
+    const records = frames
+      .filter((frame) => frame.type === "record")
+      .map((frame) => frame.record as {
+        type: string;
+        seq: number;
+        data: Record<string, unknown>;
+      });
+    const types = records.map((record) => record.type);
+    expect(types.slice(0, 2)).toEqual(["turn/user", "turn/start"]);
+    expect(types).toContain("assistant/partial");
+    expect(types).toContain("tool/call");
+    expect(types).toContain("tool/result");
+    expect(types).toContain("assistant/message");
+    expect(types).toContain("turn/end");
 
-    const toolPhases = frames.filter((frame) => frame.type === "tool").map((frame) => frame.phase);
-    expect(toolPhases).toEqual(["start", "end"]);
-
-    const streamed = frames
-      .filter((frame) => frame.type === "text")
-      .map((frame) => String(frame.text))
+    const streamedText = records
+      .filter((record) => record.type === "assistant/partial")
+      .map((record) => String(record.data.text ?? ""))
       .join("");
-    expect(streamed).toContain("我先看看页面。");
-    expect(streamed).toContain("已经加好了。");
+    const streamedThinking = records
+      .filter((record) => record.type === "assistant/partial")
+      .map((record) => String(record.data.thinking ?? ""))
+      .join("");
+    expect(streamedText).toContain("我先看看页面。");
+    expect(streamedThinking).toContain("检查一下有没有遗漏。");
+
+    const toolCall = records.find((record) => record.type === "tool/call");
+    expect(toolCall?.data.actionId).toEqual(expect.any(String));
+    expect(toolCall?.data.toolName).toBe("read_page");
+    expect(toolCall?.data.arguments).toEqual({});
+    expect(toolCall?.data.step).toEqual(expect.any(Number));
+    expect(typeof toolCall?.data.startedAt).toBe("string");
+
+    const result = records.find((record) => record.type === "tool/result");
+    expect(result?.data.actionId).toBe(toolCall?.data.actionId);
+    expect(result?.data.success).toBe(true);
+    expect(result?.data.result).toMatchObject({ version: expect.any(Number) });
+    expect(result?.data.meta).toMatchObject({ kind: "page" });
+    expect(typeof result?.data.latencyMs).toBe("number");
+
+    const callIndex = records.findIndex((record) => record.type === "tool/call");
+    const resultIndex = records.findIndex((record) => record.type === "tool/result");
+    expect(callIndex).toBeGreaterThan(-1);
+    expect(resultIndex).toBeGreaterThan(callIndex);
+
+    const message = records.find((record) => record.type === "assistant/message");
+    expect(message?.data.text).toBe("已经加好了。");
+    expect(message?.data.step).toEqual(expect.any(Number));
 
     const done = frames.at(-1)?.summary as { status?: string } | undefined;
     expect(done?.status).toBe("completed");
@@ -452,7 +485,7 @@ describe("host server", () => {
 
     const decoder = new TextDecoder();
     let seen = "";
-    while (!seen.includes('"type":"text"')) {
+    while (!seen.includes("半截回复。")) {
       const read = await reader.read();
       if (read.done) break;
       seen += decoder.decode(read.value, { stream: true });
@@ -552,7 +585,7 @@ describe("host server", () => {
     if (reader === undefined) throw new Error("stream has no body");
     const decoder = new TextDecoder();
     let seen = "";
-    while (!seen.includes('"type":"text"')) {
+    while (!seen.includes("停之前。")) {
       const read = await reader.read();
       if (read.done) break;
       seen += decoder.decode(read.value, { stream: true });

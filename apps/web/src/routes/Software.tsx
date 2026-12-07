@@ -6,7 +6,7 @@ import { HistoryDrawer } from "../components/HistoryDrawer.js";
 import { Overlay, type OverlayPage } from "../components/Overlay.js";
 import { QuickPane } from "../components/QuickPane.js";
 import { useDock } from "../hooks/useDock.js";
-import type { InstanceDetail, InstanceSummary, SessionRecord, StreamState, StreamTool } from "../types.js";
+import type { InstanceDetail, InstanceSummary, SessionRecord } from "../types.js";
 
 export function Software({
   id,
@@ -27,9 +27,10 @@ export function Software({
   const [error, setError] = useState<string | null>(null);
   const [chatError, setChatError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [stream, setStream] = useState<StreamState | null>(null);
+  const [running, setRunning] = useState(false);
   const [showDetails] = useState(() => localStorage.getItem("softlet.detail") === "1");
   const abortRef = useRef<AbortController | null>(null);
+  const lastSeq = useRef(0);
   const [page, setPage] = useState<OverlayPage>("chat");
   const [open, setOpen] = useState(false);
   const [drawer, setDrawer] = useState(false);
@@ -41,9 +42,28 @@ export function Software({
 
   const load = useCallback(async () => {
     const next = await api.detail(id);
+    lastSeq.current = next.session.records.reduce((max, record) => Math.max(max, record.seq), 0);
     setDetail(next);
     return next;
   }, [id]);
+
+  const appendRecords = useCallback((incoming: SessionRecord[]) => {
+    if (incoming.length === 0) return;
+    setDetail((previous) => {
+      if (previous === null) return previous;
+      const known = new Set(previous.session.records.map((record) => record.seq));
+      const fresh = incoming.filter((record) => !known.has(record.seq));
+      if (fresh.length === 0) return previous;
+      lastSeq.current = fresh.reduce((max, record) => Math.max(max, record.seq), lastSeq.current);
+      return {
+        ...previous,
+        session: {
+          ...previous.session,
+          records: [...previous.session.records, ...fresh].sort((left, right) => left.seq - right.seq)
+        }
+      };
+    });
+  }, []);
 
   useEffect(() => {
     setDetail(null);
@@ -77,44 +97,21 @@ export function Software({
   }, [drawer, open]);
 
   // A refresh (or a reopened tab) leaves the host still running the turn.
-  // Poll its records so the draft keeps growing instead of freezing.
+  // Pull only the new records; the same projection renders them.
   useEffect(() => {
     if (detail === null || detail.running !== true) return;
     let cancelled = false;
-    setBusy(true);
-
-    const initial = latestDraft(detail.session.records);
-    setStream({
-      text: initial?.text ?? "",
-      thinking: initial?.thinking ?? "",
-      tools: [],
-      status: "running",
-      ...(initial === undefined ? {} : { runId: initial.runId })
-    });
+    setRunning(true);
 
     const tick = async () => {
       try {
-        const next = await api.detail(id);
+        const next = await api.session(id, lastSeq.current);
         if (cancelled) return;
-        setDetail(next);
-        const draft = latestDraft(next.session.records);
-        if (draft !== undefined) {
-          setStream((prev) =>
-            prev === null
-              ? prev
-              : {
-                  ...prev,
-                  text: draft.text,
-                  thinking: draft.thinking,
-                  runId: draft.runId,
-                  status: "running"
-                }
-          );
-        }
+        appendRecords(next.session.records);
         if (!next.running) {
           cancelled = true;
-          setStream(null);
-          setBusy(false);
+          setRunning(false);
+          await load();
         }
       } catch {
         // The host may be restarting; keep the interval and try again.
@@ -127,106 +124,35 @@ export function Software({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [detail?.running, id]);
+  }, [detail?.running, id, appendRecords, load]);
 
   async function send(text: string) {
-    if (busy || stream !== null) return;
+    if (running || busy) return;
 
     const controller = new AbortController();
     abortRef.current = controller;
-    let stillRunning = false;
-    setBusy(true);
+    setRunning(true);
     setChatError(null);
-    setStream({ text: "", thinking: "", tools: [], status: "running" });
-
-    let pendingText = "";
-    let pendingThinking = "";
-    let raf = 0;
-
-    const flush = () => {
-      raf = 0;
-      const chunkText = pendingText;
-      const chunkThinking = pendingThinking;
-      pendingText = "";
-      pendingThinking = "";
-      if (chunkText === "" && chunkThinking === "") return;
-      setStream((prev) =>
-        prev === null
-          ? prev
-          : { ...prev, text: prev.text + chunkText, thinking: prev.thinking + chunkThinking }
-      );
-    };
-
-    const schedule = () => {
-      if (raf === 0) raf = requestAnimationFrame(flush);
-    };
 
     try {
       const summary = await api.streamMessage(
         id,
         text,
-        {
-          onStart: (runId) =>
-            setStream((prev) => (prev === null ? prev : { ...prev, runId })),
-          onText: (chunk) => {
-            pendingText += chunk;
-            schedule();
-          },
-          onThinking: (chunk) => {
-            pendingThinking += chunk;
-            schedule();
-          },
-          onTool: (tool) =>
-            setStream((prev) =>
-              prev === null
-                ? prev
-                : {
-                    ...prev,
-                    tools: mergeTool(prev.tools, {
-                      ...(tool.id === undefined ? {} : { id: tool.id }),
-                      ...(tool.name === undefined ? {} : { name: tool.name }),
-                      phase: tool.phase,
-                      ...(tool.ok === undefined ? {} : { ok: tool.ok }),
-                      ...(tool.error === undefined ? {} : { error: tool.error })
-                    })
-                  }
-            )
-        },
+        { onRecord: (record) => appendRecords([record]) },
         controller.signal
       );
-
-      if (raf !== 0) {
-        cancelAnimationFrame(raf);
-        raf = 0;
-      }
-      flush();
-      setStream(null);
-      const next = await load();
-      stillRunning = next.running === true;
+      await load();
       onChanged();
       if (summary.status === "failed" || summary.status === "stopped") {
         setChatError(summary.error ?? "这一步没有完成");
       }
     } catch (cause) {
-      if (raf !== 0) {
-        cancelAnimationFrame(raf);
-        raf = 0;
-      }
       const message = cause instanceof Error ? cause.message : String(cause);
-      if (controller.signal.aborted) {
-        setChatError("已停止。");
-        setStream(null);
-      } else {
-        setChatError(message);
-        setStream((prev) => (prev === null ? prev : { ...prev, status: "error", error: message }));
-      }
-      const next = await load().catch(() => undefined);
-      stillRunning = next?.running === true;
+      setChatError(controller.signal.aborted ? "已停止。" : message);
+      await load().catch(() => undefined);
     } finally {
       abortRef.current = null;
-      // A run that survived the socket close keeps the composer locked; the
-      // polling effect owns the state from here.
-      if (!stillRunning) setBusy(false);
+      setRunning(false);
     }
   }
 
@@ -284,6 +210,7 @@ export function Software({
   const next = versions.cursor < versions.entries.length - 1 ? versions.entries[versions.cursor + 1] : undefined;
   const canUndo = previous !== undefined;
   const canRedo = next !== undefined;
+  const locked = busy || running;
 
   return (
     <div className="software">
@@ -363,9 +290,7 @@ export function Software({
               <ChatPane
                 records={detail.session.records}
                 hasBlocks={detail.page.blocks.length > 0}
-                busy={busy}
-                streaming={stream !== null && stream.status === "running"}
-                stream={stream}
+                running={running}
                 detail={showDetails}
                 error={chatError}
                 onSend={(text) => void send(text)}
@@ -376,7 +301,7 @@ export function Software({
                 instances={instances}
                 currentId={id}
                 currentTitle={detail.page.title || detail.instance.name}
-                busy={busy}
+                busy={locked}
                 canUndo={canUndo}
                 canRedo={canRedo}
                 onOpen={(next) => {
@@ -405,60 +330,8 @@ export function Software({
       ) : null}
 
       {drawer ? (
-        <HistoryDrawer
-          versions={versions}
-          busy={busy}
-          onCheckout={(seq) => void checkout(seq)}
-          onClose={() => setDrawer(false)}
-        />
+        <HistoryDrawer versions={versions} busy={locked} onCheckout={(seq) => void checkout(seq)} onClose={() => setDrawer(false)} />
       ) : null}
     </div>
   );
-}
-
-type Draft = { runId: string; text: string; thinking: string };
-
-/** The newest unfinished run's checkpoints, concatenated in record order. */
-function latestDraft(records: SessionRecord[]): Draft | undefined {
-  const finished = new Set<string>();
-  for (const record of records) {
-    const runId = typeof record.data.runId === "string" ? record.data.runId : undefined;
-    if (runId === undefined) continue;
-    if (record.type === "turn/end" || record.type === "assistant/message") finished.add(runId);
-  }
-
-  const merged = new Map<string, Draft & { seq: number }>();
-  for (const record of records) {
-    if (record.type !== "assistant/partial") continue;
-    const runId = typeof record.data.runId === "string" ? record.data.runId : undefined;
-    if (runId === undefined) continue;
-    const previous = merged.get(runId);
-    merged.set(runId, {
-      runId,
-      seq: record.seq,
-      text: (previous?.text ?? "") + String(record.data.text ?? ""),
-      thinking: (previous?.thinking ?? "") + String(record.data.thinking ?? "")
-    });
-  }
-
-  let draft: Draft | undefined;
-  let newest = -1;
-  for (const [runId, value] of merged) {
-    if (finished.has(runId) || value.seq <= newest) continue;
-    newest = value.seq;
-    draft = { runId, text: value.text, thinking: value.thinking };
-  }
-  return draft;
-}
-
-function mergeTool(tools: StreamTool[], incoming: StreamTool): StreamTool[] {
-  if (incoming.id !== undefined) {
-    const index = tools.findIndex((tool) => tool.id === incoming.id);
-    if (index >= 0) {
-      const next = [...tools];
-      next[index] = { ...tools[index], ...incoming };
-      return next;
-    }
-  }
-  return [...tools, incoming];
 }

@@ -12,8 +12,8 @@
 ## 决定
 
 1. **草稿按增量追加**：内核每来一段 `reasoning_chunk`，宿主最多每 400ms 往 session 追加
-   一条 `assistant/partial`，内容为自上次以来的增量 `{runId, text, thinking}`；读取时按
-   `runId` 顺序拼接。`turn/user` 与 `turn/start` 在回合开始时先写，`assistant/message` 与
+   一条 `assistant/partial`，内容为自上次以来的增量 `{runId, step, text, thinking}`；读取时按
+   `runId` 与 `step` 顺序拼接。`turn/user` 与 `turn/start` 在回合开始时先写，`assistant/message` 与
    `turn/end` 在结束时写。
 2. **运行归宿主，不归 socket**：客户端断开只停止 SSE 写入，不再 abort；本轮继续跑完并
    落盘。停止按钮改走显式 `POST /instances/:id/messages/stop`。

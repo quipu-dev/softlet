@@ -14,7 +14,7 @@ import {
   type Task
 } from "@softlet/kernel";
 import { FileStateStore, createScopedStateStore, type Instance } from "@softlet/store";
-import { currentSession, type SessionFile } from "@softlet/session";
+import { currentSession, type SessionFile, type SessionRecord } from "@softlet/session";
 import { withRunSignal } from "@softlet/planner";
 import { createInstanceTools } from "./tools.js";
 
@@ -59,8 +59,8 @@ export class RunConflictError extends Error {
 }
 
 export type RunStreamOptions = {
-  /** Called for every kernel event while the run is in flight. */
-  onEvent?: (event: AgentEvent) => void;
+  /** Called for every session record as it is appended, in order. */
+  onRecord?: (record: SessionRecord) => void;
   /** Stops the model call and the tool loop. */
   signal?: AbortSignal;
 };
@@ -85,17 +85,21 @@ export type TableSummary = { table: string; columns: { name: string; kind: strin
 
 const LOCK_TTL_MS = 10 * 60 * 1000;
 
-/** How often a streaming turn writes a draft checkpoint to the session. */
-const PARTIAL_WRITE_MS = 400;
+/** Checkpoint cadence: also the live frame cadence on the SSE side. */
+const PARTIAL_WRITE_MS = 100;
+
+/** Tool results above this size keep only a preview in the session. */
+const RESULT_PREVIEW_BYTES = 32 * 1024;
 
 type RunDraft = {
   runId?: string;
-  text: string;
-  thinking: string;
+  step: number;
   pendingText: string;
   pendingThinking: string;
   lastWrite: number;
   userRecorded: boolean;
+  started: boolean;
+  calls: Map<string, { toolName: string; arguments: Record<string, unknown> }>;
 };
 
 export class InstanceRunner {
@@ -104,6 +108,7 @@ export class InstanceRunner {
   readonly #observer = new InMemoryObserver();
   readonly #session: SessionFile;
   readonly #lockPath: string;
+  #onRecord?: (record: SessionRecord) => void;
   #sequence = 0;
 
   constructor(instance: Instance, planner: Planner) {
@@ -163,42 +168,39 @@ export class InstanceRunner {
 
       const before = this.#observer.events.length;
       const draft: RunDraft = {
-        text: "",
-        thinking: "",
+        step: 0,
         pendingText: "",
         pendingThinking: "",
         lastWrite: 0,
-        userRecorded: false
-      };
-      const runObserver = {
-        emit: async (event: AgentEvent): Promise<void> => {
-          this.#observeDraft(draft, text, event);
-          options.onEvent?.(event);
-        }
+        userRecorded: false,
+        started: false,
+        calls: new Map()
       };
 
-      const result = await withRunSignal(options.signal, () =>
-        this.#engine.run({
-          agent: AGENT,
-          task,
-          host,
-          observer: runObserver,
-          ...(options.signal === undefined ? {} : { runtime: { abortSignal: options.signal } })
-        })
-      );
-      const events = this.#observer.events.slice(before);
+      this.#onRecord = options.onRecord;
+      try {
+        const result = await withRunSignal(options.signal, () =>
+          this.#engine.run({
+            agent: AGENT,
+            task,
+            host,
+            observer: {
+              emit: async (event: AgentEvent): Promise<void> => {
+                this.#recordEvent(draft, text, event);
+              }
+            },
+            ...(options.signal === undefined ? {} : { runtime: { abortSignal: options.signal } })
+          })
+        );
+        const events = this.#observer.events.slice(before);
 
-      this.#recordTurn({
-        text,
-        runId: result.state.runId,
-        events,
-        result,
-        draft,
-        aborted: options.signal?.aborted === true
-      });
-      this.instance.touch();
+        this.#finishTurn({ text, result, draft, aborted: options.signal?.aborted === true });
+        this.instance.touch();
 
-      return summarise(result, events);
+        return summarise(result, events);
+      } finally {
+        this.#onRecord = undefined;
+      }
     });
   }
 
@@ -238,52 +240,126 @@ export class InstanceRunner {
     writeFileSync(this.#lockPath, `${JSON.stringify({ pid: process.pid, at: Date.now() })}\n`);
   }
 
-  #observeDraft(draft: RunDraft, text: string, event: AgentEvent): void {
+  /** Append the record for one kernel event as soon as it happens. */
+  #recordEvent(draft: RunDraft, text: string, event: AgentEvent): void {
     if (typeof event.runId === "string" && event.runId !== "") draft.runId = event.runId;
     const runId = draft.runId;
+    if (runId === undefined) return;
+    const payload = asRecord(event.payload);
 
     switch (event.type) {
       case "task_started":
-        if (runId !== undefined && !draft.userRecorded) {
-          this.#session.append("turn/user", { text, runId });
+        if (!draft.userRecorded) {
+          this.#record("turn/user", { text, runId });
           draft.userRecorded = true;
         }
-        if (runId !== undefined) {
-          this.#session.append("turn/start", { runId }, { eventId: event.id });
+        if (!draft.started) {
+          this.#record("turn/start", { runId }, { eventId: event.id });
+          draft.started = true;
         }
+        break;
+
+      case "context_built":
+        draft.step = numberField(payload, "step") ?? draft.step;
         break;
 
       case "reasoning_chunk": {
-        const payload = asRecord(event.payload);
         const content = typeof payload.content === "string" ? payload.content : "";
         if (content === "") break;
-        if (payload.chunkType === "thinking") {
-          draft.thinking += content;
-          draft.pendingThinking += content;
-        } else {
-          draft.text += content;
-          draft.pendingText += content;
-        }
-        if (Date.now() - draft.lastWrite >= PARTIAL_WRITE_MS) this.#writeDraft(draft);
+        draft.step = numberField(payload, "plannerStep") ?? draft.step;
+        if (payload.chunkType === "thinking") draft.pendingThinking += content;
+        else draft.pendingText += content;
+        if (Date.now() - draft.lastWrite >= PARTIAL_WRITE_MS) this.#flushDraft(draft);
         break;
       }
 
-      case "tool_started":
-        this.#writeDraft(draft);
+      case "action_selected": {
+        if (payload.actionType !== "tool_call") break;
+        this.#flushDraft(draft);
+        const action = asRecord(payload.action);
+        const actionId = typeof action.id === "string"
+          ? action.id
+          : typeof payload.actionId === "string" ? payload.actionId : undefined;
+        if (actionId === undefined) break;
+        const toolName = typeof payload.toolName === "string"
+          ? payload.toolName
+          : String(action.toolName ?? "unknown");
+        const args = asRecord(action.arguments);
+        draft.calls.set(actionId, { toolName, arguments: args });
+        this.#record(
+          "tool/call",
+          {
+            runId,
+            step: draft.step,
+            actionId,
+            toolName,
+            arguments: args,
+            risk: TOOL_RISK[toolName] ?? "write",
+            startedAt: event.timestamp
+          },
+          { eventId: event.id }
+        );
+        break;
+      }
+
+      case "observation_recorded": {
+        const observation = asRecord(payload.observation);
+        const actionId = typeof payload.actionId === "string"
+          ? payload.actionId
+          : typeof observation.actionId === "string" ? observation.actionId : undefined;
+        if (actionId === undefined) break;
+        const call = draft.calls.get(actionId);
+        this.#record(
+          "tool/result",
+          {
+            runId,
+            step: draft.step,
+            actionId,
+            ...(call === undefined ? {} : { toolName: call.toolName }),
+            success: observation.success === true,
+            ...(typeof observation.error === "string" ? { error: observation.error } : {}),
+            ...(typeof observation.startedAt === "string" ? { startedAt: observation.startedAt } : {}),
+            ...(typeof observation.completedAt === "string" ? { completedAt: observation.completedAt } : {}),
+            ...(typeof observation.latencyMs === "number" ? { latencyMs: observation.latencyMs } : {}),
+            ...resultFields(observation.result),
+            ...(call === undefined ? {} : { meta: toolMeta(call.toolName, call.arguments, observation.result) })
+          },
+          { eventId: event.id }
+        );
+        break;
+      }
+
+      case "token_usage":
+        this.#record(
+          "turn/usage",
+          {
+            runId,
+            ...(typeof payload.inputTokens === "number" ? { input: payload.inputTokens } : {}),
+            ...(typeof payload.outputTokens === "number" ? { output: payload.outputTokens } : {})
+          },
+          { eventId: event.id }
+        );
         break;
     }
   }
 
+  /** Append one record and forward it to the live listener. */
+  #record(type: string, data: Record<string, unknown>, options: { eventId?: string; time?: number } = {}): void {
+    const record = this.#session.append(type, data, options);
+    if (record !== undefined) this.#onRecord?.(record);
+  }
+
   /**
-   * Appends the text produced since the last checkpoint. Deltas keep one long
+   * Append the text produced since the last checkpoint. Deltas keep one long
    * turn near its own size instead of writing the growing prefix over and over;
-   * readers concatenate the records of one runId.
+   * readers concatenate the records of one runId and step.
    */
-  #writeDraft(draft: RunDraft): void {
+  #flushDraft(draft: RunDraft): void {
     if (draft.runId === undefined) return;
     if (draft.pendingText === "" && draft.pendingThinking === "") return;
-    this.#session.append("assistant/partial", {
+    this.#record("assistant/partial", {
       runId: draft.runId,
+      step: draft.step,
       text: draft.pendingText,
       thinking: draft.pendingThinking
     });
@@ -292,101 +368,25 @@ export class InstanceRunner {
     draft.lastWrite = Date.now();
   }
 
-  #recordTurn(input: {
-    text?: string;
-    runId: string;
-    events: AgentEvent[];
+  #finishTurn(input: {
+    text: string;
     result: AgentResult;
     draft: RunDraft;
     aborted: boolean;
   }): void {
-    const { text, runId, events, result, draft, aborted } = input;
-    const session = this.#session;
+    const { text, result, draft, aborted } = input;
+    const runId = result.state.runId;
 
-    if (text !== undefined && !draft.userRecorded) session.append("turn/user", { text, runId });
-    // A completed turn already has the full output; only unfinished turns need
-    // the last checkpoint kept.
-    if (result.status !== "completed") this.#writeDraft(draft);
-
-    for (const event of events) {
-      const payload = asRecord(event.payload);
-
-      switch (event.type) {
-        case "task_started":
-          session.append("turn/start", { runId }, { eventId: event.id });
-          break;
-
-        case "action_selected": {
-          if (payload.actionType !== "tool_call") break;
-          const action = asRecord(payload.action);
-          session.append(
-            "tool/call",
-            {
-              runId,
-              toolName: payload.toolName,
-              arguments: action.arguments ?? {},
-              risk: TOOL_RISK[String(payload.toolName)] ?? "write"
-            },
-            { eventId: event.id }
-          );
-          break;
-        }
-
-        case "tool_completed":
-        case "tool_failed":
-          session.append(
-            "tool/result",
-            {
-              runId,
-              actionId: payload.actionId,
-              toolName: payload.toolName,
-              success: payload.success === true,
-              ...(typeof payload.error === "string" ? { error: payload.error } : {})
-            },
-            { eventId: event.id }
-          );
-          break;
-
-        case "approval_requested": {
-          const request = asRecord(payload.approvalRequest);
-          const action = asRecord(request.action);
-          session.append(
-            "approval/requested",
-            {
-              runId,
-              approvalId: payload.approvalId,
-              toolName: action.toolName,
-              arguments: action.arguments ?? {},
-              risk: TOOL_RISK[String(action.toolName)] ?? "write",
-              reason: payload.reason
-            },
-            { eventId: event.id }
-          );
-          break;
-        }
-
-        case "approval_resolved":
-          session.append(
-            "approval/resolved",
-            {
-              runId,
-              approvalId: payload.approvalId,
-              decision: payload.decision,
-              ...(typeof payload.reason === "string" ? { reason: payload.reason } : {})
-            },
-            { eventId: event.id }
-          );
-          break;
-
-        case "token_usage":
-          session.append(
-            "turn/usage",
-            { runId, input: payload.inputTokens, output: payload.outputTokens },
-            { eventId: event.id }
-          );
-          break;
-      }
+    if (!draft.userRecorded) {
+      this.#record("turn/user", { text, runId });
+      draft.userRecorded = true;
     }
+    if (!draft.started) {
+      this.#record("turn/start", { runId });
+      draft.started = true;
+    }
+    // Keep the tail (thinking, and the final-step text the message supersedes).
+    this.#flushDraft(draft);
 
     // An aborted planner (failed or parked) is a user stop, not an error: the
     // user asked for it, and a red failure note would misreport what happened.
@@ -394,10 +394,10 @@ export class InstanceRunner {
     const terminal = ["completed", "stopped", "failed"].includes(result.status);
 
     if (result.status === "completed") {
-      session.append("assistant/message", { runId, text: result.output });
+      this.#record("assistant/message", { runId, step: draft.step, text: result.output });
     }
     if (result.status === "failed" && !stoppedByUser) {
-      session.append("assistant/message", { runId, text: `这一步失败了：${result.error}` });
+      this.#record("assistant/message", { runId, step: draft.step, text: `这一步失败了：${result.error}` });
     }
 
     if (terminal) {
@@ -411,7 +411,7 @@ export class InstanceRunner {
               ? undefined
               : result.reason
             : undefined;
-      session.append("turn/end", {
+      this.#record("turn/end", {
         runId,
         status: stoppedByUser ? "stopped" : result.status,
         ...(errorText === undefined ? {} : { error: errorText })
@@ -437,6 +437,91 @@ function isAlive(pid: number): boolean {
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
+}
+
+function numberField(record: Record<string, unknown>, key: string): number | undefined {
+  const value = record[key];
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/** Store small results whole, large ones as a marked preview. */
+function resultFields(result: unknown): Record<string, unknown> {
+  if (result === undefined) return {};
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(result) ?? "null";
+  } catch {
+    return { truncated: true };
+  }
+  const bytes = Buffer.byteLength(serialized);
+  if (bytes <= RESULT_PREVIEW_BYTES) return { result };
+  return {
+    resultPreview: serialized.slice(0, RESULT_PREVIEW_BYTES),
+    truncated: true,
+    resultBytes: bytes
+  };
+}
+
+/** Tool-owned presentation facts; never re-derived from the result shape by the UI. */
+function toolMeta(
+  toolName: string,
+  args: Record<string, unknown>,
+  result: unknown
+): Record<string, unknown> | undefined {
+  const value = asRecord(result);
+  const table = typeof value.table === "string" ? value.table : String(args.table ?? "");
+  const rowId = typeof args.rowId === "number" ? args.rowId : Number(args.rowId);
+
+  switch (toolName) {
+    case "read_page":
+      return {
+        kind: "page",
+        title: typeof value.title === "string" ? value.title : "",
+        blocks: Array.isArray(value.blocks) ? value.blocks.length : 0
+      };
+
+    case "apply_page_patch": {
+      const page = asRecord(value.page);
+      const blocks = Array.isArray(page.blocks) ? page.blocks : [];
+      return {
+        kind: "page",
+        title: typeof page.title === "string" ? page.title : "",
+        blocks: blocks.length,
+        blockTypes: blocks
+          .map((block) => asRecord(block).type)
+          .filter((type): type is string => typeof type === "string")
+      };
+    }
+
+    case "ensure_columns":
+      return {
+        kind: "columns",
+        table,
+        columns: Array.isArray(value.columns) ? value.columns.length : 0
+      };
+
+    case "query_rows":
+      return {
+        kind: "rows",
+        table,
+        total: typeof value.total === "number" ? value.total : 0,
+        returned: Array.isArray(value.items) ? value.items.length : 0
+      };
+
+    case "update_row":
+      return {
+        kind: "row",
+        table,
+        rowId: Number.isFinite(rowId) ? rowId : 0,
+        fields: Object.keys(asRecord(args.values)).filter((key) => key !== "id")
+      };
+
+    case "delete_row":
+      return { kind: "delete", table, rowId: Number.isFinite(rowId) ? rowId : 0 };
+
+    default:
+      return undefined;
+  }
 }
 
 function summarise(result: AgentResult, events: AgentEvent[]): RunSummary {

@@ -114,10 +114,6 @@ function inferKind(value: unknown): FieldKind {
   return "text";
 }
 
-function asRecord(value: unknown): Record<string, unknown> {
-  return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
-}
-
 export function createHostServer(options: ServerOptions): Server {
   const home = options.home ?? resolveHome();
   const webRoot = options.webRoot ?? fileURLToPath(new URL("../../web/dist/", import.meta.url));
@@ -304,12 +300,15 @@ export function createHostServer(options: ServerOptions): Server {
       }
 
       if (action === "session" && req.method === "GET") {
+        const after = Number(url.searchParams.get("after") ?? 0);
+        const cutoff = Number.isFinite(after) ? after : 0;
         send(res, 200, {
           session: {
             id: runner.session().id,
             createdAt: runner.session().header.createdAt,
-            records: runner.session().records()
-          }
+            records: runner.session().records().filter((record) => record.seq > cutoff)
+          },
+          running: runner.isLocked()
         });
         return;
       }
@@ -442,32 +441,9 @@ export function createHostServer(options: ServerOptions): Server {
     let finished = false;
     res.on("error", () => undefined);
 
-    let textBuffer = "";
-    let thinkingBuffer = "";
-    let timer: NodeJS.Timeout | undefined;
-
     const write = (payload: unknown): void => {
       if (finished || res.writableEnded || res.destroyed) return;
       res.write(`data: ${JSON.stringify(payload)}\n\n`);
-    };
-
-    const flush = (): void => {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        timer = undefined;
-      }
-      if (thinkingBuffer !== "") {
-        write({ v: 1, type: "thinking", text: thinkingBuffer });
-        thinkingBuffer = "";
-      }
-      if (textBuffer !== "") {
-        write({ v: 1, type: "text", text: textBuffer });
-        textBuffer = "";
-      }
-    };
-
-    const scheduleFlush = (): void => {
-      timer ??= setTimeout(flush, 24);
     };
 
     const heartbeat = setInterval(() => {
@@ -477,50 +453,16 @@ export function createHostServer(options: ServerOptions): Server {
     try {
       const summary = await runner.run(text, {
         signal: controller.signal,
-        onEvent: (event) => {
-          const payload = asRecord(event.payload);
-          switch (event.type) {
-            case "task_started":
-              write({ v: 1, type: "start", runId: event.runId });
-              break;
-            case "reasoning_chunk": {
-              const content = typeof payload.content === "string" ? payload.content : "";
-              if (content === "") break;
-              if (payload.chunkType === "thinking") thinkingBuffer += content;
-              else textBuffer += content;
-              scheduleFlush();
-              break;
-            }
-            case "tool_started":
-              flush();
-              write({ v: 1, type: "tool", phase: "start", name: payload.toolName, id: payload.actionId });
-              break;
-            case "tool_completed":
-            case "tool_failed":
-              flush();
-              write({
-                v: 1,
-                type: "tool",
-                phase: "end",
-                name: payload.toolName,
-                id: payload.actionId,
-                ok: payload.success === true,
-                ...(typeof payload.error === "string" ? { error: payload.error } : {})
-              });
-              break;
-            default:
-              break;
-          }
-        }
+        // Records are appended as the kernel reports facts, so the live view
+        // is the same stream the session keeps.
+        onRecord: (record) => write({ v: 1, type: "record", record })
       });
 
-      flush();
       const { events: _events, ...rest } = summary;
       write({ v: 1, type: "done", summary: rest });
       finished = true;
       if (!res.destroyed) res.end();
     } catch (error) {
-      flush();
       write({ v: 1, type: "error", message: error instanceof Error ? error.message : String(error) });
       finished = true;
       if (!res.destroyed) res.end();

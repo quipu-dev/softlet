@@ -76,6 +76,7 @@ function respond(body: unknown, status = 200) {
 beforeEach(() => {
   records = [];
   running = false;
+  localStorage.clear();
   sent = [];
   updates = [];
   window.location.hash = "#/";
@@ -98,6 +99,17 @@ beforeEach(() => {
         return respond({ home: "/tmp/instances", planner: { kind: "script" }, versions: { app: "0.2.0" }, instances: ["demo"] });
       }
       if (url === "/api/instances/demo" && method === "GET") return respond(detail());
+      if (url.startsWith("/api/instances/demo/session") && method === "GET") {
+        const after = Number(new URL(url, "http://x").searchParams.get("after") ?? 0);
+        return respond({
+          session: {
+            id: "s1",
+            createdAt: 1,
+            records: records.filter((record) => record.seq > after)
+          },
+          running
+        });
+      }
       if (url.startsWith("/api/instances/demo/data/pushups") && method === "GET") {
         return respond({
           items: [{ id: 1, reps: 100, created_at: "2026-12-07T08:00:00.000Z" }],
@@ -111,20 +123,68 @@ beforeEach(() => {
       }
       if (url === "/api/instances/demo/messages/stream" && method === "POST") {
         sent.push(JSON.parse(String(init?.body)));
+        const base = records.length;
+        const callId = "call-1";
         records = [
           ...records,
-          { type: "turn/user", seq: records.length + 1, time: 3, data: { text: "再来一列" } },
-          { type: "assistant/message", seq: records.length + 2, time: 4, data: { text: "好的，已经加上了。" } }
+          { type: "turn/user", seq: base + 1, time: 3, data: { text: "再来一列", runId: "run-1" } },
+          { type: "turn/start", seq: base + 2, time: 3, data: { runId: "run-1" } },
+          {
+            type: "assistant/partial",
+            seq: base + 3,
+            time: 4,
+            data: { text: "好的，", thinking: "先看页面", runId: "run-1", step: 0 }
+          },
+          {
+            type: "tool/call",
+            seq: base + 4,
+            time: 4,
+            data: {
+              runId: "run-1",
+              step: 0,
+              actionId: callId,
+              toolName: "read_page",
+              arguments: {},
+              startedAt: "2026-12-07T00:00:00.000Z"
+            }
+          },
+          {
+            type: "tool/result",
+            seq: base + 5,
+            time: 4,
+            data: {
+              runId: "run-1",
+              step: 0,
+              actionId: callId,
+              toolName: "read_page",
+              success: true,
+              result: { version: 1, title: "俯卧撑打卡", blocks: [] },
+              meta: { kind: "page", title: "俯卧撑打卡", blocks: 0 },
+              latencyMs: 12,
+              startedAt: "2026-12-07T00:00:00.000Z",
+              completedAt: "2026-12-07T00:00:00.012Z"
+            }
+          },
+          {
+            type: "assistant/partial",
+            seq: base + 6,
+            time: 5,
+            data: { text: "已经加上了。", thinking: "", runId: "run-1", step: 1 }
+          },
+          {
+            type: "assistant/message",
+            seq: base + 7,
+            time: 5,
+            data: { text: "好的，已经加上了。", runId: "run-1", step: 1 }
+          },
+          { type: "turn/end", seq: base + 8, time: 6, data: { runId: "run-1", status: "completed" } }
         ];
         const frames = [
-          { v: 1, type: "start", runId: "run-1" },
-          { v: 1, type: "text", text: "好的，" },
-          { v: 1, type: "thinking", text: "先看页面" },
-          { v: 1, type: "text", text: "已经加上了。" },
+          ...records.slice(base).map((record) => ({ v: 1, type: "record", record })),
           {
             v: 1,
             type: "done",
-            summary: { runId: "run-1", status: "completed", steps: 1, output: "好的，已经加上了。" }
+            summary: { runId: "run-1", status: "completed", steps: 2, output: "好的，已经加上了。" }
           }
         ];
         const encoder = new TextEncoder();
@@ -226,7 +286,7 @@ describe("Softlet shell", () => {
     running = false;
     records = [
       { type: "turn/user", seq: 1, time: 1, data: { text: "写一段", runId: "run-9" } },
-      { type: "assistant/partial", seq: 2, time: 2, data: { text: "半截回复。", thinking: "", runId: "run-9" } },
+      { type: "assistant/partial", seq: 2, time: 2, data: { text: "半截回复。", thinking: "", runId: "run-9", step: 0 } },
       { type: "turn/end", seq: 3, time: 3, data: { status: "stopped", runId: "run-9" } }
     ];
     window.location.hash = "#/s/demo";
@@ -241,8 +301,8 @@ describe("Softlet shell", () => {
     running = true;
     records = [
       { type: "turn/user", seq: 1, time: 1, data: { text: "慢慢说", runId: "run-9" } },
-      { type: "assistant/partial", seq: 2, time: 2, data: { text: "半截", thinking: "", runId: "run-9" } },
-      { type: "assistant/partial", seq: 3, time: 3, data: { text: "回复。", thinking: "", runId: "run-9" } }
+      { type: "assistant/partial", seq: 2, time: 2, data: { text: "半截", thinking: "", runId: "run-9", step: 0 } },
+      { type: "assistant/partial", seq: 3, time: 3, data: { text: "回复。", thinking: "", runId: "run-9", step: 0 } }
     ];
     window.location.hash = "#/s/demo";
     render(<App />);
@@ -254,7 +314,7 @@ describe("Softlet shell", () => {
     running = false;
     records = [
       ...records,
-      { type: "assistant/message", seq: 4, time: 4, data: { text: "半截回复。收尾。", runId: "run-9" } },
+      { type: "assistant/message", seq: 4, time: 4, data: { text: "半截回复。收尾。", runId: "run-9", step: 0 } },
       { type: "turn/end", seq: 5, time: 5, data: { status: "completed", runId: "run-9" } }
     ];
     await waitFor(() => expect(screen.getByText("半截回复。收尾。")).toBeDefined(), { timeout: 3000 });
@@ -278,6 +338,80 @@ describe("Softlet shell", () => {
     const search = await screen.findByPlaceholderText("搜索软件");
     fireEvent.keyDown(window, { key: "k", metaKey: true });
     expect(document.activeElement).toBe(search);
+  });
+
+  it("renders the execution transcript when details are on", async () => {
+    localStorage.setItem("softlet.detail", "1");
+    records = [
+      { type: "turn/user", seq: 1, time: 1, data: { text: "加个表单", runId: "run-1" } },
+      { type: "turn/start", seq: 2, time: 1, data: { runId: "run-1" } },
+      {
+        type: "assistant/partial",
+        seq: 3,
+        time: 2,
+        data: { thinking: "先看看页面。", text: "我来看一下。", runId: "run-1", step: 0 }
+      },
+      {
+        type: "tool/call",
+        seq: 4,
+        time: 3,
+        data: {
+          runId: "run-1",
+          step: 0,
+          actionId: "call-1",
+          toolName: "read_page",
+          arguments: {},
+          startedAt: "2026-12-07T00:00:00.000Z"
+        }
+      },
+      {
+        type: "tool/result",
+        seq: 5,
+        time: 3,
+        data: {
+          runId: "run-1",
+          step: 0,
+          actionId: "call-1",
+          toolName: "read_page",
+          success: true,
+          result: { version: 1, title: "俯卧撑打卡", blocks: [] },
+          meta: { kind: "page", title: "俯卧撑打卡", blocks: 0 },
+          latencyMs: 35,
+          startedAt: "2026-12-07T00:00:00.000Z",
+          completedAt: "2026-12-07T00:00:00.035Z"
+        }
+      },
+      {
+        type: "assistant/partial",
+        seq: 6,
+        time: 4,
+        data: { thinking: "", text: "已经加好了。", runId: "run-1", step: 1 }
+      },
+      {
+        type: "assistant/message",
+        seq: 7,
+        time: 4,
+        data: { text: "已经加好了。", runId: "run-1", step: 1 }
+      },
+      { type: "turn/end", seq: 8, time: 5, data: { runId: "run-1", status: "completed" } }
+    ];
+    window.location.hash = "#/s/demo";
+    render(<App />);
+
+    await screen.findByText("最近记录");
+    fireEvent.click(screen.getByLabelText("对话"));
+    const header = await screen.findByText("已完成", { exact: false });
+    expect(screen.queryByText("思考")).toBeNull();
+    fireEvent.click(header.closest("button")!);
+    expect(await screen.findByText("思考")).toBeDefined();
+    expect(screen.getByText("读取页面")).toBeDefined();
+    expect(screen.getByText("当前页面")).toBeDefined();
+    expect(screen.getByText("我来看一下。")).toBeDefined();
+
+    fireEvent.click(screen.getByText("读取页面").closest("button")!);
+    expect(await screen.findByText("输入")).toBeDefined();
+    expect(screen.getByText("结果")).toBeDefined();
+    expect(screen.getByText("变更")).toBeDefined();
   });
 
   it("edits a row from the table block", async () => {

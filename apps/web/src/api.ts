@@ -1,7 +1,6 @@
 import type {
   AppSettings,
   StreamFrame,
-  StreamState,
   TrashEntry,
   VersionState,
   InstanceDetail,
@@ -58,12 +57,7 @@ export const api = {
   streamMessage: async (
     id: string,
     text: string,
-    handlers: {
-      onText: (chunk: string) => void;
-      onThinking: (chunk: string) => void;
-      onTool: (tool: NonNullable<Extract<StreamFrame, { type: "tool" }>>) => void;
-      onStart: (runId: string) => void;
-    },
+    handlers: { onRecord: (record: SessionRecord) => void },
     signal: AbortSignal
   ): Promise<Omit<RunSummary, "events">> => {
     const response = await fetch(`/api/instances/${id}/messages/stream`, {
@@ -104,10 +98,7 @@ export const api = {
         for (const line of chunk.split("\n")) {
           if (!line.startsWith("data: ")) continue;
           const frame = JSON.parse(line.slice("data: ".length)) as StreamFrame;
-          if (frame.type === "text") handlers.onText(frame.text);
-          else if (frame.type === "thinking") handlers.onThinking(frame.text);
-          else if (frame.type === "tool") handlers.onTool(frame);
-          else if (frame.type === "start") handlers.onStart(frame.runId);
+          if (frame.type === "record") handlers.onRecord(frame.record);
           else if (frame.type === "error") throw new Error(frame.message);
           else if (frame.type === "done") return frame.summary;
         }
@@ -118,7 +109,11 @@ export const api = {
   },
   stop: (id: string) =>
     request<{ stopped: boolean }>(`/api/instances/${id}/messages/stop`, { method: "POST" }),
-  session: (id: string) => request<{ session: { id: string; createdAt: number; records: SessionRecord[] } }>(`/api/instances/${id}/session`),
+  session: (id: string, after = 0) =>
+    request<{
+      session: { id: string; createdAt: number; records: SessionRecord[] };
+      running: boolean;
+    }>(`/api/instances/${id}/session${after > 0 ? `?after=${after}` : ""}`),
   checkout: (id: string, seq: number) =>
     request<{ page: Page; versions: VersionState }>(`/api/instances/${id}/history/checkout`, {
       method: "POST",

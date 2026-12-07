@@ -23,3 +23,4 @@
 | [0015](0015-streaming-output.md) | 流式输出走 SSE，planner 改原生工具调用 | 已接受 |
 | [0016](0016-no-step-cap.md) | 取消宿主层步数上限，只留内核保险丝 | 已接受 |
 | [0017](0017-streaming-drafts.md) | 流式草稿落盘，断线不中断本轮 | 已接受 |
+| [0018](0018-execution-transcript.md) | 执行细节是可重建的会话转录 | 已接受 |

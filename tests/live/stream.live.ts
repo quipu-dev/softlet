@@ -78,14 +78,23 @@ try {
       const frame = JSON.parse(line.slice(6)) as Record<string, unknown>;
       frames += 1;
 
-      if (frame.type === "text") {
-        if (firstTextAt === 0) firstTextAt = Date.now() - started;
-        text += String(frame.text);
-      } else if (frame.type === "thinking") {
-        if (firstThinkingAt === 0) firstThinkingAt = Date.now() - started;
-        thinking += String(frame.text);
-      } else if (frame.type === "tool") {
-        tools.push(`${String(frame.phase)}:${String(frame.name)}`);
+      if (frame.type === "record") {
+        const record = frame.record as {
+          type: string;
+          data: Record<string, unknown>;
+        };
+        if (record.type === "assistant/partial") {
+          const delta = String(record.data.text ?? "");
+          const thought = String(record.data.thinking ?? "");
+          if (delta !== "" && firstTextAt === 0) firstTextAt = Date.now() - started;
+          if (thought !== "" && firstThinkingAt === 0) firstThinkingAt = Date.now() - started;
+          text += delta;
+          thinking += thought;
+        } else if (record.type === "tool/call") {
+          tools.push(`start:${String(record.data.toolName)}`);
+        } else if (record.type === "tool/result") {
+          tools.push(`end:${String(record.data.toolName)}`);
+        }
       } else if (frame.type === "done") {
         summary = frame.summary as { status?: string; error?: string };
       } else if (frame.type === "error") {
