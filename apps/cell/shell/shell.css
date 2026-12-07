@@ -91,6 +91,8 @@ textarea {
   min-height: 36px; max-height: 150px; outline: none;
 }
 textarea:focus { border-color: var(--accent); }
+.notice { margin: 0; padding: 2px 3px; font-size: 11px; color: var(--muted); }
+.notice.bad { color: #b4504d; }
 .hint { margin: 0; padding: 4px 18px 10px; min-height: 18px; color: var(--muted); font-size: 11px; }
 .hint.error { color: #b4504d; }
 .preview-pane { display: flex; flex-direction: column; min-height: 0; background: #fff; }

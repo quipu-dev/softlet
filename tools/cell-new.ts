@@ -7,7 +7,7 @@
  *
  *   pnpm cell:new /path/to/my-cell [--name my-cell] [--port 4319]
  */
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { execFileSync, spawn } from "node:child_process";
@@ -155,7 +155,12 @@ function writePackageJson(target: string, name: string, tarballs: string[]): voi
     private: true,
     version: "0.1.0",
     type: "module",
-    scripts: { start: "node core/main.js" },
+    scripts: {
+      start: "node core/main.js",
+      status: "node core/cli.js status",
+      log: "node core/cli.js log",
+      rollback: "node core/cli.js rollback"
+    },
     dependencies
   };
   writeFileSync(join(target, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`);
@@ -228,11 +233,16 @@ async function main(): Promise<void> {
 
     const tarballs = PACKAGES.map((name) => packPackage(name, stageRoot, join(target, "vendor")));
     compileHost(target);
-    cpSync(join(ROOT, "apps/cell/app"), join(target, "app"), { recursive: true });
+    const appTarget = join(target, "app");
+    mkdirSync(join(appTarget, "gen", "1"), { recursive: true });
+    cpSync(join(ROOT, "apps/cell/app"), join(appTarget, "gen", "1"), { recursive: true });
+    symlinkSync(join("gen", "1"), join(appTarget, "current"), "dir");
     cpSync(join(ROOT, "apps/cell/shell"), join(target, "core", "shell"), { recursive: true });
     cpSync(join(ROOT, "apps/cell/AGENTS.md"), join(target, "AGENTS.md"));
     writeManifest(target, options.name, options.port);
     writePackageJson(target, options.name, tarballs);
+    // The manifest is complete now; record the hash the cell will verify at boot.
+    execFileSync("node", [join("core", "cli.js"), "seal"], { cwd: target, stdio: "inherit" });
 
     console.log(`cell:new: installing dependencies in ${relative(process.cwd(), target) || "."}`);
     execFileSync("pnpm", ["install"], { cwd: target, stdio: "inherit" });

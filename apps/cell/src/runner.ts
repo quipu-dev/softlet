@@ -29,6 +29,8 @@ export type CellRunResult = {
   output?: string;
   error?: string;
   steps: number;
+  /** True when the turn wrote into the candidate generation. */
+  changed: boolean;
 };
 
 export type Emit = (event: Record<string, unknown>) => void;
@@ -48,18 +50,18 @@ const SYSTEM_PROMPT = `你是「__NAME__」这个本地软件细胞的构建者�
 3. 一次只做一件事；改动要小，能让浏览器刷新后立刻看到。
 4. 不要改 core/、agent.json、vendor/；不要声称自己改了这些地方。
 5. 用中文，简短说明你做了什么，不要复述工具参数。
-6. app/ 是纯前端源码，没有构建步骤：index.html、app.js、style.css 改完刷新就生效。`;
+6. app/ 是纯前端源码，没有构建步骤：index.html、app.js、style.css 改完刷新就生效。
+7. 你的写入会先进候选世代，整轮结束后统一检查（语法、启动、读旧记忆）。检查失败则整代丢弃、上一代继续服务，所以一次只改必要的东西。`;
 
 export class CellRunner {
   readonly #planner?: Planner;
   readonly #session: SessionFile;
-  readonly #appRoot: string;
   readonly #name: string;
   readonly #history: Turn[];
+  #turnAppRoot: string | undefined;
 
-  constructor(options: { name: string; appRoot: string; session: SessionFile; apiKey?: string; profile: CellProfile }) {
+  constructor(options: { name: string; session: SessionFile; apiKey?: string; profile: CellProfile }) {
     this.#name = options.name;
-    this.#appRoot = options.appRoot;
     this.#session = options.session;
     this.#history = options.session
       .records()
@@ -88,11 +90,14 @@ export class CellRunner {
     return this.#planner !== undefined;
   }
 
-  async run(text: string, emit: Emit, signal?: AbortSignal): Promise<CellRunResult> {
+  async run(text: string, options: { appRoot: string; emit: Emit; signal?: AbortSignal }): Promise<CellRunResult> {
     const planner = this.#planner;
     if (planner === undefined) throw new Error("no_api_key");
 
-    const tools = createCellTools({ appRoot: this.#appRoot, onChange: () => emit({ type: "app/changed" }) });
+    const { appRoot, emit, signal } = options;
+    this.#turnAppRoot = appRoot;
+    let changed = false;
+    const tools = createCellTools({ appRoot, onChange: () => (changed = true) });
     const engine = createAgentEngine({
       planner,
       policy: new BasicPolicy({
@@ -189,7 +194,13 @@ export class CellRunner {
     this.#session.append("turn/assistant", { text: answer });
     this.#history.push({ role: "user", text }, { role: "assistant", text: answer });
     emit({ type: "done", status: result.status, text: answer });
-    return { status: result.status, ...(output === undefined ? {} : { output }), ...(error === undefined ? {} : { error }), steps: toolSteps };
+    return {
+      status: result.status,
+      ...(output === undefined ? {} : { output }),
+      ...(error === undefined ? {} : { error }),
+      steps: toolSteps,
+      changed
+    };
   }
 
   #prompt(context: AgentContext): string {
@@ -208,7 +219,7 @@ export class CellRunner {
       `用户最新这句话：${context.task.input}`,
       "",
       "app/ 当前结构：",
-      appOutline(this.#appRoot),
+      appOutline(this.#turnAppRoot ?? ""),
       "",
       "本回合最近的动作：",
       actions.length === 0 ? "（无）" : actions.join("\n"),

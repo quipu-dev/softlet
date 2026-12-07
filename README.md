@@ -20,7 +20,9 @@ cd ../my-cell && pnpm start
 
 Layout, manifest fields and endpoints are frozen in [docs/cell-v1.md](docs/cell-v1.md).
 The cell has no build step: `app/` is plain source served directly, and the key
-stays outside the folder.
+stays outside the folder. Every turn that writes becomes a generation: the
+candidate is checked (syntax, boot, old memory), then `app/current` moves; a
+failed check keeps the previous generation, and `pnpm rollback` steps back.
 
 ## Run it
 

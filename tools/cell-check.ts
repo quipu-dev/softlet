@@ -7,10 +7,10 @@
  * generated manifest has no workspace links, absolute repo paths or secrets,
  * and the cell boots and answers /health, / and /api/history on its own.
  */
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { createServer as createNetServer } from "node:net";
 import { join, resolve } from "node:path";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 
 const dir = process.argv[2];
 if (dir === undefined) {
@@ -25,9 +25,25 @@ function check(condition: boolean, message: string): void {
   if (!condition) problems.push(message);
 }
 
-for (const entry of ["agent.json", "package.json", "core/main.js", "core/runner.js", "core/shell/index.html", "core/shell/shell.js", "app/index.html", "AGENTS.md"]) {
+for (const entry of [
+  "agent.json",
+  "package.json",
+  "core/main.js",
+  "core/runner.js",
+  "core/cli.js",
+  "core/shell/index.html",
+  "core/shell/shell.js",
+  "app/gen/1/index.html",
+  "app/current",
+  ".softlet/state.json",
+  "AGENTS.md"
+]) {
   check(existsSync(join(cell, entry)), `missing ${entry}`);
 }
+
+const pointer = join(cell, "app", "current");
+check(existsSync(pointer) && lstatSync(pointer).isSymbolicLink(), "app/current is not a symlink");
+
 
 const textFiles: string[] = [];
 function walk(path: string): void {
@@ -51,8 +67,21 @@ for (const file of textFiles) {
   check(!text.includes("DEEPSEEK_API_KEY="), `credential assignment in ${file}`);
 }
 
-const manifest = JSON.parse(readFileSync(join(cell, "agent.json"), "utf8")) as { name?: string; runtime?: { port?: number } };
+const manifest = JSON.parse(readFileSync(join(cell, "agent.json"), "utf8")) as {
+  name?: string;
+  runtime?: { port?: number };
+  core?: { hash?: string };
+};
 check(typeof manifest.name === "string" && manifest.name !== "", "manifest.name missing");
+check(typeof manifest.core?.hash === "string" && manifest.core.hash.startsWith("sha256:"), "manifest core.hash missing");
+
+try {
+  const verified = execFileSync("node", ["core/cli.js", "verify"], { cwd: cell, encoding: "utf8" });
+  check(verified.includes("core ok"), `core verify said: ${verified.trim()}`);
+} catch (error) {
+  const output = error instanceof Error ? error.message : String(error);
+  check(false, `core hash does not verify: ${output.slice(-300)}`);
+}
 
 function freePort(): Promise<number> {
   return new Promise((done) => {
@@ -113,6 +142,12 @@ async function boot(): Promise<void> {
     check(history?.status === 200, "history endpoint failed");
     const body = history === undefined ? undefined : ((await history.json()) as { messages?: unknown[] });
     check(Array.isArray(body?.messages), "history payload missing messages");
+
+    const transactions = await fetch(`http://127.0.0.1:${port}/api/transactions`).catch(() => undefined);
+    check(transactions?.status === 200, "transactions endpoint failed");
+    const ledger = transactions === undefined ? undefined : ((await transactions.json()) as { current?: number; records?: unknown[] });
+    check(ledger?.current === 1, `transactions current ${String(ledger?.current)}`);
+    check(Array.isArray(ledger?.records), "transactions payload missing records");
   } finally {
     child.kill("SIGTERM");
     await new Promise((wait) => setTimeout(wait, 300));

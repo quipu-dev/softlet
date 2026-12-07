@@ -11,7 +11,7 @@ temperature 都没有入口，换模型要重启，cell 模板也没有可复制
 
 ## 决定
 
-1. **两文件分离**：`~/.config/softlet/settings.json`（0600）存 `ModelProfile`；密钥仍只存
+1. **两文件分离**：`<home>/.config/softlet/settings.json`（0600）存 `ModelProfile`；密钥仍只存
    `credentials.env`（0600）或环境变量。设置页不回读密钥，只显示"已配置/来源"。
 2. **profile 是权威**：`provider / baseURL / model / reasoning / temperature / maxOutputTokens`。
    一旦 settings.json 存在，模型与地址以它为准；环境变量只在没有设置文件时提供旧默认值。

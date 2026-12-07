@@ -146,7 +146,8 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
 
 /** A compact outline of app/ for the prompt; avoids a read call on every turn. */
 export function appOutline(appRoot: string, depth = 3): string {
-  const root = resolve(appRoot);
+  const root = resolve(appRoot || ".");
+  if (appRoot === "" || !existsSync(root)) return "（空）";
   const lines: string[] = [];
   function walk(dir: string, level: number): void {
     if (level > depth) return;

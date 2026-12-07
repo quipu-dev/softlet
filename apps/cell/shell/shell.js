@@ -61,6 +61,14 @@ function appendAssistant(text) {
   else addMessage("assistant", text);
 }
 
+function addNotice(text, bad = false) {
+  const line = document.createElement("p");
+  line.className = `notice${bad ? " bad" : ""}`;
+  line.textContent = text;
+  turn().append(line);
+  if (nearBottom()) scroll();
+}
+
 function addThinking(text) {
   let box = turn().querySelector("details.thinking");
   if (!box) {
@@ -138,9 +146,13 @@ async function load() {
     $("name").textContent = health.cell ?? "cell";
     document.title = health.cell ?? "cell";
     $("model").textContent = health.model ?? "no model";
-    if (health.key === "configured") setStatus("ok", "ready");
+    const generation = typeof health.generation === "number" ? ` · gen ${health.generation}` : "";
+    if (health.core === "mismatch") {
+      setStatus("warn", "core 已变");
+      setHint("core/ 或清单与出生时记录的哈希不一致，生长已停用。旧一代仍在服务。", true);
+    } else if (health.key === "configured") setStatus("ok", `ready${generation}`);
     else {
-      setStatus("warn", "no API key");
+      setStatus("warn", `no API key${generation}`);
       setHint("没有找到 DEEPSEEK_API_KEY。密钥放在细胞外，然后重启。", true);
     }
     const history = await (await fetch("/api/history")).json();
@@ -207,6 +219,15 @@ async function sendMessage() {
           addToolCall(event.name, event.arguments);
         } else if (event.type === "tool" && event.phase === "result") {
           finishTool(event.name, event.ok, event.preview);
+        } else if (event.type === "transaction") {
+          if (event.status === "committed") {
+            addNotice(`已提交第 ${event.generation} 代`);
+            setStatus("ok", `ready · gen ${event.generation}`);
+          } else if (event.status === "rejected") {
+            const detail = event.error ?? "检查未通过";
+            addNotice(`检查未通过，仍是第 ${event.previous ?? "当前"} 代：${detail}`, true);
+            setHint("这一轮没有生效，旧一代继续服务。可以让它再试一次。", true);
+          }
         } else if (event.type === "app/changed") {
           scheduleReload();
         } else if (event.type === "done") {
