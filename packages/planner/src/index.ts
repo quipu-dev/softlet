@@ -1,4 +1,14 @@
 export { createAiPlanner, createDeepSeekPlanner } from "./ai-planner.js";
+export {
+  createConversationPlanner,
+  createDeepSeekConversationPlanner,
+  toModelMessages,
+  type ConversationMessage,
+  type ConversationRecord,
+  type ConversationToolCall,
+  type ConversationPlannerOptions,
+  type DeepSeekConversationPlannerOptions
+} from "./conversation.js";
 export { DEFAULT_MODEL_PROFILE, parseModelProfile } from "./profile.js";
 export type { ModelProfile, ModelProvider, ProfileParseResult, ReasoningMode } from "./profile.js";
 export type { AiPlannerOptions, DeepSeekPlannerOptions } from "./ai-planner.js";

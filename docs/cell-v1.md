@@ -9,12 +9,12 @@
   agent.json          # 清单：身份、入口、端口、模型 profile、core 版本与哈希
   core/main.js        # 预构建运行时：健康检查、对话、工具循环、事务
   core/transaction.js # 世代、检查、原子切换、回滚、core 哈希
-  core/cli.js         # status / log / rollback / verify
-  core/shell/         # 固定外壳：全屏 app 画布 + 悬浮球（对话、世代）
+  core/cli.js         # status / log / rollback / verify / replay
+  core/shell/         # 固定外壳：全屏 app 画布 + 悬浮球（对话、会话、世代）
   app/current         # 符号链接，指向当前世代 gen/N
   app/gen/N/          # 每个世代一棵可运行的候选树
   .softlet/           # 事务账本 transactions.jsonl 与 core 哈希状态
-  data/               # 运行时数据：会话与聊天记录，不进 git
+  data/               # 运行时数据：sessions/<id>/session.v1.jsonl，不进 git
   vendor/*.tgz        # @softlet 运行时包，离线可装
   AGENTS.md           # 给 cell 里的 agent 的边界说明
   package.json        # 只有 file:vendor 依赖，没有 workspace:*
@@ -49,10 +49,15 @@ pnpm status      # 当前世代、core 状态、最近事务
 pnpm log         # 逐行事务账本
 pnpm rollback    # 回到上一个提交过的世代
 node core/cli.js verify   # 只校验 core 哈希
+node core/cli.js replay [session]   # 打印这一会话会发给模型的消息
 ```
 
 - `GET /health` → `{ ok, cell, version, planner, model, key, tools, generation, core, transaction }`
 - `GET /api/history` → `{ cell, messages: [{ role, text, thinking? }] }`
+- `GET /api/sessions` → `{ current, sessions: [{ id, createdAt, title?, records }] }`
+- `POST /api/sessions` `{ title? }` → `{ current }`；新建并切换
+- `POST /api/sessions/select` `{ id }` → `{ current }`；切换会话
+- `POST /api/sessions/delete` `{ id }` → `{ ok }`；不能删当前会话
 - `GET /api/transactions` → `{ cell, current, generations, core, records: [...] }`
 - `POST /api/rollback` `{ to? }` → `{ ok, from, to }`；缺省回到上一个提交过的世代
 - `POST /api/chat` `{ text }` → SSE：`text` / `thinking` / `tool` / `transaction` / `app/changed` / `done` / `error`
@@ -82,6 +87,13 @@ node core/cli.js verify   # 只校验 core 哈希
 一行，不让新记录粘在半行后面。
 
 保留最近 5 个提交世代与最近 3 个被拒候选，其余目录清掉；账本只追加。
+
+## 会话与上下文
+
+- 一个 cell 可以有多个会话，`data/sessions/current` 指向当前会话；切换是显式动作，回合进行中拒绝切换。
+- 会话日志除 `turn/*`、`tool/*` 外，还写 `message/user`、`message/assistant`（reasoning / text / toolCalls）、`message/tool`、`message/notice`；模型上下文由这些消息投影而来。
+- 每次模型调用发送完整历史；不截断、不摘要、不压缩。上下文超出模型窗口时返回错误，由使用者新建或切换会话。
+- 工具调用保留 provider 的 `tool_call_id`；结果与调用成对进入下一轮。被拒绝或中止的回合写成 `message/notice`，模型下一轮能看到。
 
 ## 边界
 

@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -157,6 +157,24 @@ export function openSession(instanceDir: string, id: string): SessionFile {
   const first = readFileSync(path, "utf8").split("\n")[0] ?? "";
   const header = JSON.parse(first) as SessionHeader;
   return new SessionFile(instanceDir, header);
+}
+
+/** Point the instance at an existing session without creating one. */
+export function selectSession(instanceDir: string, id: string): SessionFile {
+  const file = openSession(instanceDir, id);
+  writeFileSync(join(sessionsRoot(instanceDir), CURRENT_POINTER), `${id}\n`);
+  return file;
+}
+
+/** Delete a session that is not current. */
+export function deleteSession(instanceDir: string, id: string): void {
+  const pointer = join(sessionsRoot(instanceDir), CURRENT_POINTER);
+  if (existsSync(pointer) && readFileSync(pointer, "utf8").trim() === id) {
+    throw new Error("cannot delete the current session");
+  }
+  const dir = sessionDir(instanceDir, id);
+  if (!existsSync(dir)) throw new Error(`session not found: ${id}`);
+  rmSync(dir, { recursive: true, force: true });
 }
 
 /** The active session of an instance, created on first use. */

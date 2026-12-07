@@ -6,16 +6,18 @@
  *   node core/cli.js rollback [generation]
  *   node core/cli.js verify
  */
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { currentSession, openSession } from "@softlet/session";
 import { CellStore, computeCoreHash, formatStatus, saveCoreHash } from "./transaction.js";
+import { projectConversation } from "./conversation.js";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const store = new CellStore(root);
 const [command, argument] = process.argv.slice(2);
 
 function usage(): never {
-  console.error("usage: node core/cli.js status|log|rollback [generation]|verify|seal");
+  console.error("usage: node core/cli.js status|log|rollback [generation]|verify|seal|replay [session]");
   process.exit(2);
 }
 
@@ -37,6 +39,12 @@ switch (command) {
       console.error(`rollback failed: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     }
+    break;
+  }
+  case "replay": {
+    const dataDir = process.env.SOFTLET_HOME ?? join(root, "data");
+    const file = argument === undefined ? currentSession(dataDir, store.manifest().name ?? "cell") : openSession(dataDir, argument);
+    console.log(JSON.stringify(projectConversation(file.records()), null, 2));
     break;
   }
   case "seal": {

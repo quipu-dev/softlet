@@ -10,7 +10,7 @@ import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { currentSession, type SessionRecord } from "@softlet/session";
+import { createSession, currentSession, deleteSession, listSessions, selectSession, type SessionRecord } from "@softlet/session";
 import { CellRunner, type CellProfile } from "./runner.js";
 import { CellStore } from "./transaction.js";
 
@@ -36,7 +36,7 @@ const manifest = JSON.parse(readFileSync(join(ROOT, "agent.json"), "utf8")) as M
 const shellRoot = join(ROOT, "core", "shell");
 const dataDir = process.env.SOFTLET_HOME ?? join(ROOT, "data");
 const port = Number(process.env.PORT ?? manifest.runtime?.port ?? 4319);
-const session = currentSession(dataDir, manifest.name);
+let session = currentSession(dataDir, manifest.name);
 
 const store = new CellStore(ROOT);
 /** The check harness boots a candidate directly instead of through `current`. */
@@ -53,7 +53,7 @@ const profile: CellProfile = {
 };
 
 const apiKey = readApiKey();
-const runner = new CellRunner({ name: manifest.name, session, apiKey, profile });
+const runner = new CellRunner({ name: manifest.name, apiKey, profile });
 let busy = false;
 
 const CONTENT_TYPES: Record<string, string> = {
@@ -186,7 +186,7 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
 
   const candidate = store.begin();
   try {
-    const result = await runner.run(text, { appRoot: candidate.dir, emit, signal: abort.signal });
+    const result = await runner.run(text, { session, appRoot: candidate.dir, emit, signal: abort.signal });
     if (!result.changed) {
       store.discard(candidate);
       emit({ type: "transaction", status: "unchanged", generation: candidate.generation });
@@ -199,7 +199,11 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
         error: outcome.error ?? null,
         checks: outcome.checks
       });
-      if (outcome.ok) emit({ type: "app/changed", generation: outcome.generation });
+      if (outcome.ok) {
+        emit({ type: "app/changed", generation: outcome.generation });
+      } else {
+        session.append("message/notice", { text: `上一轮改动未生效：${outcome.error ?? "检查未通过"}` });
+      }
     }
   } catch (error) {
     store.discard(candidate);
@@ -268,6 +272,49 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       cell: manifest.name,
       messages: session.records().map(historyItem).filter((item): item is HistoryItem => item !== undefined)
     });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/sessions") {
+    send(res, 200, { current: session.id, sessions: listSessions(dataDir) });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/sessions") {
+    if (busy) throw new HttpError(409, "another_turn_is_running");
+    const body = await readJson(req);
+    const title = typeof body?.title === "string" ? body.title.trim() : "";
+    session = createSession(dataDir, manifest.name);
+    if (title !== "") session.append("session/title", { title });
+    send(res, 201, { current: session.id });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/sessions/delete") {
+    if (busy) throw new HttpError(409, "another_turn_is_running");
+    const body = await readJson(req);
+    const id = typeof body?.id === "string" ? body.id : "";
+    if (id === "") throw new HttpError(400, "id_required");
+    try {
+      deleteSession(dataDir, id);
+      send(res, 200, { ok: true });
+    } catch (error) {
+      throw new HttpError(400, error instanceof Error ? error.message : String(error));
+    }
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/sessions/select") {
+    if (busy) throw new HttpError(409, "another_turn_is_running");
+    const body = await readJson(req);
+    const id = typeof body?.id === "string" ? body.id : "";
+    if (id === "") throw new HttpError(400, "id_required");
+    try {
+      session = selectSession(dataDir, id);
+      send(res, 200, { current: session.id });
+    } catch (error) {
+      throw new HttpError(404, error instanceof Error ? error.message : String(error));
+    }
     return;
   }
 

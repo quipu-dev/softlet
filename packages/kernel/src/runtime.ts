@@ -132,6 +132,12 @@ export type AgentEngineOptions = {
    */
   reconcileDanglingToolCalls?: boolean;
   /**
+   * How many recent actions/observations/messages the planner context carries.
+   * Omitted keeps the kernel default (10). Hosts that send a complete message
+   * history set this high enough to include every step of the run.
+   */
+  contextLimit?: number;
+  /**
    * Hard upper bound on planning rounds applied to EVERY run as a last-resort
    * safety net, even when no `runBudget`/`budget` is configured. An explicit
    * `maxIterations` (per-run `budget` or `runBudget`) overrides it. Bounded
@@ -199,7 +205,8 @@ export class AgentEngine {
       memory: options.memory,
       tools: toolRegistry,
       capabilityRegistry: options.capabilityRegistry,
-      policy: this.#policy
+      policy: this.#policy,
+      ...(options.contextLimit === undefined ? {} : { recentLimit: options.contextLimit })
     });
     this.#toolScheduler = new ToolScheduler({
       registry: toolRegistry,

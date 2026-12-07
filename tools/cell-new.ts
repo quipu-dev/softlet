@@ -241,11 +241,12 @@ async function main(): Promise<void> {
     cpSync(join(ROOT, "apps/cell/AGENTS.md"), join(target, "AGENTS.md"));
     writeManifest(target, options.name, options.port);
     writePackageJson(target, options.name, tarballs);
-    // The manifest is complete now; record the hash the cell will verify at boot.
-    execFileSync("node", [join("core", "cli.js"), "seal"], { cwd: target, stdio: "inherit" });
 
     console.log(`cell:new: installing dependencies in ${relative(process.cwd(), target) || "."}`);
     execFileSync("pnpm", ["install"], { cwd: target, stdio: "inherit" });
+
+    // The manifest and vendor are complete now; record the hash the cell verifies at boot.
+    execFileSync("node", [join("core", "cli.js"), "seal"], { cwd: target, stdio: "inherit" });
 
     console.log("cell:new: smoke testing");
     await smoke(target);

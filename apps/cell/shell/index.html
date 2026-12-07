@@ -18,6 +18,7 @@
     <aside id="panel" class="panel" hidden role="dialog" aria-label="对话与世代">
       <div class="panel-head">
         <button class="tab" type="button" data-page="chat" data-active="true">对话</button>
+        <button class="tab" type="button" data-page="sessions">会话</button>
         <button class="tab" type="button" data-page="gens">世代</button>
         <span class="grow"></span>
         <span class="status" id="status"><i class="dot" id="dot"></i><span id="gen-label">—</span></span>
@@ -37,6 +38,14 @@
           <textarea id="input" rows="1" placeholder="例如：首页加一个点击计数按钮" autocomplete="off"></textarea>
           <button id="send" class="primary" type="submit">发送</button>
         </form>
+      </section>
+
+      <section class="page" id="page-sessions" hidden>
+        <div class="gen-head">
+          <span>会话</span>
+          <button id="new-session" class="ghost" type="button">＋ 新建</button>
+        </div>
+        <div class="gens" id="sessions"></div>
       </section>
 
       <section class="page" id="page-gens" hidden>

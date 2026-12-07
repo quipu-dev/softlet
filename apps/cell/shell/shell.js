@@ -122,7 +122,9 @@ function showPage(next) {
   page = next;
   for (const tab of panel.querySelectorAll(".tab")) tab.dataset.active = String(tab.dataset.page === next);
   $("page-chat").hidden = next !== "chat";
+  $("page-sessions").hidden = next !== "sessions";
   $("page-gens").hidden = next !== "gens";
+  if (next === "sessions") void loadSessions();
   if (next === "gens") void loadGens();
   if (open) placePanel();
 }
@@ -457,6 +459,105 @@ async function sendMessage() {
     input.focus();
   }
 }
+
+/* ---------- sessions ---------- */
+
+async function loadSessions() {
+  const box = $("sessions");
+  try {
+    const data = await (await fetch("/api/sessions")).json();
+    box.innerHTML = "";
+    for (const item of data.sessions ?? []) {
+      const row = document.createElement("div");
+      row.className = "gen-item";
+      row.dataset.current = String(item.id === data.current);
+
+      const id = document.createElement("span");
+      id.className = "gen-n mono";
+      id.textContent = item.title || item.id.slice(-8);
+
+      const kind = document.createElement("span");
+      kind.className = "gen-kind";
+      kind.textContent = new Date(item.createdAt).toLocaleString("zh-CN", {
+        month: "numeric",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit"
+      });
+
+      const count = document.createElement("span");
+      count.className = "gen-when";
+      count.textContent = `${item.records} 条`;
+
+      row.append(id, kind, count);
+      if (item.id !== data.current) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "ghost";
+        button.textContent = "切换";
+        button.addEventListener("click", () => switchSession(item.id));
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.className = "ghost";
+        remove.textContent = "×";
+        remove.title = "删除这个会话";
+        remove.addEventListener("click", () => deleteSession(item.id));
+        row.append(button, remove);
+      }
+      box.append(row);
+    }
+  } catch (error) {
+    box.innerHTML = "";
+    const note = document.createElement("p");
+    note.className = "gen-empty";
+    note.textContent = `读不到会话：${error}`;
+    box.append(note);
+  }
+}
+
+async function deleteSession(id) {
+  try {
+    const response = await fetch("/api/sessions/delete", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id })
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.error ?? `HTTP ${response.status}`);
+    }
+    await loadSessions();
+  } catch (error) {
+    setHint(`删除失败：${error instanceof Error ? error.message : error}`, true);
+  }
+}
+
+async function switchSession(id) {
+  try {
+    const response = await fetch("/api/sessions/select", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id })
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.error ?? `HTTP ${response.status}`);
+    }
+    window.location.reload();
+  } catch (error) {
+    setHint(`切换失败：${error instanceof Error ? error.message : error}`, true);
+  }
+}
+
+$("new-session").addEventListener("click", async () => {
+  try {
+    const response = await fetch("/api/sessions", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    window.location.reload();
+  } catch (error) {
+    setHint(`新建失败：${error instanceof Error ? error.message : error}`, true);
+  }
+});
 
 /* ---------- generations ---------- */
 

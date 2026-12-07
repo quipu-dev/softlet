@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createSession, currentSession, listSessions, openSession } from "../src/index.js";
+import { createSession, currentSession, listSessions, openSession, selectSession } from "../src/index.js";
 
 const instance = () => mkdtempSync(join(tmpdir(), "softlet-session-"));
 
@@ -29,6 +29,18 @@ describe("session records", () => {
     const reopened = openSession(dir, session.id);
     expect(reopened.records()).toHaveLength(1);
     expect(reopened.append("tool/call", {}, { eventId: "evt-1" })).toBeUndefined();
+  });
+
+  it("switches the current pointer to an existing session", () => {
+    const dir = instance();
+    const first = currentSession(dir, "demo");
+    const second = createSession(dir, "demo", { now: 2000 });
+    expect(currentSession(dir, "demo").id).toBe(second.id);
+
+    const selected = selectSession(dir, first.id);
+    expect(selected.id).toBe(first.id);
+    expect(currentSession(dir, "demo").id).toBe(first.id);
+    expect(() => selectSession(dir, "missing")).toThrow("session not found");
   });
 
   it("keeps one current session per instance and lists them", () => {

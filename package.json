@@ -23,7 +23,8 @@
     "e2e:stream": "tsx tests/live/stream.live.ts",
     "cell:new": "tsx tools/cell-new.ts",
     "cell:check": "tsx tools/cell-check.ts",
-    "cell:detach": "tsx tools/cell-detach.ts"
+    "cell:detach": "tsx tools/cell-detach.ts",
+    "loop:replay": "tsx tools/loop-replay.ts"
   },
   "devDependencies": {
     "@cfworker/json-schema": "^4.1.1",
@@ -37,6 +38,7 @@
     "jsdom": "^31.0.1",
     "tsx": "^4.23.15",
     "typescript": "~5.9.3",
-    "vitest": "^4.1.7"
+    "vitest": "^4.1.7",
+    "@softlet/session": "workspace:*"
   }
 }

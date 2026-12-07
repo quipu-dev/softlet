@@ -1,18 +1,18 @@
-/** Kernel-backed cell runner: tools, event stream and the chat transcript. */
+/** Kernel-backed cell runner: messages, tools, events and the chat transcript. */
 import {
   BasicPolicy,
   InMemoryStateStore,
   NoopMemory,
   createAgentEngine,
   type Agent,
-  type AgentContext,
   type AgentEvent,
   type AgentResult,
   type Planner
 } from "@softlet/kernel";
-import { createDeepSeekPlanner, withRunSignal } from "@softlet/planner";
+import { createDeepSeekConversationPlanner, withRunSignal, type ConversationRecord } from "@softlet/planner";
 import type { SessionFile } from "@softlet/session";
-import { appOutline, CELL_TOOL_NAMES, createCellTools } from "./tools.js";
+import { CELL_TOOL_NAMES, createCellTools } from "./tools.js";
+import { projectConversation } from "./conversation.js";
 
 export type CellProfile = {
   baseURL: string;
@@ -22,22 +22,22 @@ export type CellProfile = {
   maxOutputTokens?: number;
 };
 
-export type Turn = { role: "user" | "assistant"; text: string };
-
 export type CellRunResult = {
   status: AgentResult["status"];
   output?: string;
   error?: string;
   steps: number;
-  /** True when the turn wrote into the candidate generation. */
+  /** True when the turn wrote into the app directory. */
   changed: boolean;
+  /** Full assistant text produced by the run, when any. */
+  text?: string;
 };
 
 export type Emit = (event: Record<string, unknown>) => void;
 
 const SYSTEM_PROMPT = `你是「__NAME__」这个本地软件细胞的构建者。
 
-你能看到的只有 app/ 这个目录；你的工作是把用户想要的功能写进 app/ 的源码里。
+你能改的只有 app/ 目录；你的工作是把用户想要的功能写进 app/ 的源码里。
 可用工具：
 - read：读文件或列目录（路径相对 app/）。
 - write：整文件写入；新建文件、大改用它。
@@ -45,57 +45,71 @@ const SYSTEM_PROMPT = `你是「__NAME__」这个本地软件细胞的构建者�
 - shell：在 app/ 里跑命令（列文件、node --check）；不要用它碰 core/、agent.json 或 vendor/。
 
 规则：
-1. 先 read 再改；不要凭空猜文件内容。改完用 read 或 shell 确认，不要重复读同一文件。
+1. 对话和工具结果都在上下文里。已经看过的内容不要重复读；只有确实需要、且上下文里没有的文件才 read。
 2. 只改用户要求的东西。用户没说“顺便”，就不要顺手加功能。
-3. 一次只做一件事；改动要小，能让浏览器刷新后立刻看到。
+3. 改动直接生效：写进去就是当前状态，没有候选、没有试运行。写错了就再改，工具报错会出现在下一轮上下文里。
 4. 不要改 core/、agent.json、vendor/；不要声称自己改了这些地方。
 5. 用中文，简短说明你做了什么，不要复述工具参数。
 6. app/ 是纯前端源码，没有构建步骤：index.html、app.js、style.css 改完刷新就生效。
-7. 你的写入会先进候选世代，整轮结束后统一检查（语法、启动、读旧记忆）。检查失败则整代丢弃、上一代继续服务，所以一次只改必要的东西。`;
+7. 失败是反馈：命令失败或文件报错时，读错误、再决定下一步；不要为了“确认”反复读同一个文件。`;
 
 export class CellRunner {
-  readonly #planner?: Planner;
-  readonly #session: SessionFile;
+  readonly #apiKey?: string;
   readonly #name: string;
-  readonly #history: Turn[];
-  #turnAppRoot: string | undefined;
+  readonly #profile: CellProfile;
 
-  constructor(options: { name: string; session: SessionFile; apiKey?: string; profile: CellProfile }) {
+  constructor(options: { name: string; apiKey?: string; profile: CellProfile }) {
     this.#name = options.name;
-    this.#session = options.session;
-    this.#history = options.session
-      .records()
-      .filter((record) => record.type === "turn/user" || record.type === "turn/assistant")
-      .map((record): Turn => ({
-        role: record.type === "turn/user" ? "user" : "assistant",
-        text: typeof record.data.text === "string" ? record.data.text : ""
-      }))
-      .filter((turn) => turn.text !== "");
-
-    this.#planner = options.apiKey === undefined
-      ? undefined
-      : createDeepSeekPlanner({
-          apiKey: options.apiKey,
-          baseURL: options.profile.baseURL,
-          model: options.profile.model,
-          reasoning: options.profile.reasoning,
-          ...(options.profile.temperature === undefined ? {} : { temperature: options.profile.temperature }),
-          ...(options.profile.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.profile.maxOutputTokens }),
-          system: SYSTEM_PROMPT.replaceAll("__NAME__", options.name),
-          buildPrompt: (context) => this.#prompt(context)
-        });
+    this.#apiKey = options.apiKey;
+    this.#profile = options.profile;
   }
 
   get ready(): boolean {
-    return this.#planner !== undefined;
+    return this.#apiKey !== undefined;
   }
 
-  async run(text: string, options: { appRoot: string; emit: Emit; signal?: AbortSignal }): Promise<CellRunResult> {
-    const planner = this.#planner;
-    if (planner === undefined) throw new Error("no_api_key");
+  async run(
+    text: string,
+    options: { session: SessionFile; appRoot: string; emit: Emit; signal?: AbortSignal }
+  ): Promise<CellRunResult> {
+    const apiKey = this.#apiKey;
+    if (apiKey === undefined) throw new Error("no_api_key");
 
-    const { appRoot, emit, signal } = options;
-    this.#turnAppRoot = appRoot;
+    const { session, appRoot, emit, signal } = options;
+    const history = projectConversation(session.records());
+    session.append("message/user", { text });
+    session.append("turn/user", { text });
+
+    const persist = (record: ConversationRecord): void => {
+      if (record.kind === "assistant") {
+        session.append("message/assistant", {
+          text: record.text,
+          ...(record.reasoning === undefined ? {} : { reasoning: record.reasoning }),
+          ...(record.toolCalls === undefined ? {} : { toolCalls: record.toolCalls }),
+          model: this.#profile.model
+        });
+      } else {
+        session.append("message/tool", {
+          toolCallId: record.toolCallId,
+          name: record.name,
+          text: record.text,
+          ...(record.isError === true ? { isError: true } : {})
+        });
+      }
+    };
+
+    const planner: Planner = createDeepSeekConversationPlanner({
+      apiKey,
+      baseURL: this.#profile.baseURL,
+      model: this.#profile.model,
+      reasoning: this.#profile.reasoning,
+      system: SYSTEM_PROMPT.replaceAll("__NAME__", this.#name),
+      history,
+      ...(this.#profile.temperature === undefined ? {} : { temperature: this.#profile.temperature }),
+      ...(this.#profile.maxOutputTokens === undefined ? {} : { maxOutputTokens: this.#profile.maxOutputTokens }),
+      onRecord: persist
+    });
+
     let changed = false;
     const tools = createCellTools({ appRoot, onChange: () => (changed = true) });
     const engine = createAgentEngine({
@@ -107,7 +121,8 @@ export class CellRunner {
       }),
       stateStore: new InMemoryStateStore(),
       toolRegistry: tools,
-      memory: new NoopMemory()
+      memory: new NoopMemory(),
+      contextLimit: 1_000_000
     });
 
     const agent: Agent = {
@@ -115,12 +130,11 @@ export class CellRunner {
       name: this.#name,
       role: "builder",
       goal: "把用户想要的功能写进这个 cell 的 app/",
-      instructions: "只改 app/；先读再改；改动尽量小。",
+      instructions: "只改 app/；需要时再读；改动直接生效。",
       tools: [...CELL_TOOL_NAMES],
-      maxSteps: 1000
+      maxSteps: 10_000
     };
 
-    this.#session.append("turn/user", { text });
     let toolSteps = 0;
     const calls = new Map<string, string>();
 
@@ -143,7 +157,7 @@ export class CellRunner {
             if (actionId !== undefined) calls.set(actionId, name);
             toolSteps += 1;
             emit({ type: "tool", phase: "call", name, arguments: args });
-            this.#session.append("tool/call", { name, arguments: args });
+            session.append("tool/call", { name, arguments: args });
             break;
           }
           case "observation_recorded": {
@@ -153,11 +167,16 @@ export class CellRunner {
             const ok = observation.success === true;
             const preview = previewOf(observation);
             emit({ type: "tool", phase: "result", name, ok, preview });
-            this.#session.append("tool/result", { name, ok, preview });
+            session.append("tool/result", { name, ok, preview });
             break;
           }
           case "token_usage": {
             emit({ type: "usage", input: payload.inputTokens, output: payload.outputTokens });
+            session.append("usage", {
+              input: payload.inputTokens ?? 0,
+              output: payload.outputTokens ?? 0,
+              total: payload.totalTokens ?? 0
+            });
             break;
           }
           default:
@@ -191,45 +210,15 @@ export class CellRunner {
           ? result.reason
           : `status=${result.status}`;
     const answer = output ?? (error === undefined ? "" : `（这一轮失败：${error}）`);
-    this.#session.append("turn/assistant", { text: answer });
-    this.#history.push({ role: "user", text }, { role: "assistant", text: answer });
+    session.append("turn/assistant", { text: answer });
     emit({ type: "done", status: result.status, text: answer });
     return {
       status: result.status,
-      ...(output === undefined ? {} : { output }),
+      ...(output === undefined ? {} : { output, text: output }),
       ...(error === undefined ? {} : { error }),
       steps: toolSteps,
       changed
     };
-  }
-
-  #prompt(context: AgentContext): string {
-    const recent = this.#history.slice(-16);
-    const lines = ["以下是之前的对话（最近 16 条）：", ""];
-    if (recent.length === 0) lines.push("（这是第一句。）");
-    else for (const turn of recent) lines.push(`${turn.role === "user" ? "用户" : "你"}：${turn.text}`);
-
-    const actions = context.recentActions.slice(-4).map((action) => JSON.stringify(action).slice(0, 800));
-    const observations = context.recentObservations
-      .slice(-4)
-      .map((observation) => JSON.stringify({ success: observation.success, error: observation.error, result: observation.result }).slice(0, 1600));
-
-    lines.push(
-      "",
-      `用户最新这句话：${context.task.input}`,
-      "",
-      "app/ 当前结构：",
-      appOutline(this.#turnAppRoot ?? ""),
-      "",
-      "本回合最近的动作：",
-      actions.length === 0 ? "（无）" : actions.join("\n"),
-      "",
-      "本回合最近的工具结果：",
-      observations.length === 0 ? "（无）" : observations.join("\n"),
-      "",
-      "继续完成任务。如果已经做完，直接给用户一句简短说明，不要再调用工具。"
-    );
-    return lines.join("\n");
   }
 }
 
@@ -238,10 +227,9 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 function previewOf(observation: Record<string, unknown>): string {
-  if (typeof observation.error === "string" && observation.error !== "") return observation.error.slice(0, 1200);
+  if (typeof observation.error === "string" && observation.error !== "") return observation.error;
   try {
-    const text = JSON.stringify(observation.result ?? null);
-    return text.length > 1600 ? `${text.slice(0, 1600)}…` : text;
+    return JSON.stringify(observation.result ?? null);
   } catch {
     return "";
   }
