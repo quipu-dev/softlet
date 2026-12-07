@@ -1,6 +1,7 @@
 import type {
   AppSettings,
-  HistoryEntry,
+  TrashEntry,
+  VersionState,
   InstanceDetail,
   InstanceMeta,
   InstanceSummary,
@@ -53,19 +54,28 @@ export const api = {
       body: JSON.stringify({ text })
     }),
   session: (id: string) => request<{ session: { id: string; createdAt: number; records: SessionRecord[] } }>(`/api/instances/${id}/session`),
-  history: (id: string) => request<{ history: HistoryEntry[] }>(`/api/instances/${id}/history`),
-  restore: (id: string, at: string) =>
-    request<{ page: Page; history: HistoryEntry[] }>(`/api/instances/${id}/history/restore`, {
+  checkout: (id: string, seq: number) =>
+    request<{ page: Page; versions: VersionState }>(`/api/instances/${id}/history/checkout`, {
       method: "POST",
-      body: JSON.stringify({ at })
+      body: JSON.stringify({ seq })
     }),
+  trash: () => request<{ entries: TrashEntry[] }>("/api/trash/entries"),
+  restoreTrash: (name: string) =>
+    request<{ instance: InstanceMeta }>(`/api/trash/${name}/restore`, { method: "POST" }),
 
-  rows: (id: string, table: string, options: { limit?: number; offset?: number } = {}) => {
+  rows: (
+    id: string,
+    table: string,
+    options: { limit?: number; offset?: number; includeArchived?: boolean } = {}
+  ) => {
     const query = new URLSearchParams();
     if (options.limit !== undefined) query.set("limit", String(options.limit));
     if (options.offset !== undefined) query.set("offset", String(options.offset));
+    if (options.includeArchived === true) query.set("includeArchived", "true");
     const suffix = query.toString() === "" ? "" : `?${query.toString()}`;
-    return request<{ items: Row[]; total: number }>(`/api/instances/${id}/data/${table}${suffix}`);
+    return request<{ items: Row[]; total: number; archived: number }>(
+      `/api/instances/${id}/data/${table}${suffix}`
+    );
   },
   insertRow: (id: string, table: string, row: Record<string, unknown>) =>
     request<{ row: Row }>(`/api/instances/${id}/data/${table}`, {
@@ -79,6 +89,10 @@ export const api = {
     }),
   deleteRow: (id: string, table: string, rowId: number) =>
     request<{ archived: boolean }>(`/api/instances/${id}/data/${table}/${rowId}`, { method: "DELETE" }),
+  restoreRow: (id: string, table: string, rowId: number) =>
+    request<{ restored: boolean }>(`/api/instances/${id}/data/${table}/${rowId}/restore`, {
+      method: "POST"
+    }),
 
   exportInstance: async (id: string): Promise<Blob> => {
     const response = await fetch(`/api/instances/${id}/export`);

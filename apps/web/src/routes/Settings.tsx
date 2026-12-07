@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api.js";
 import { readTheme, writeTheme, type ThemeMode } from "../theme.js";
-import type { AppSettings, InstanceSummary } from "../types.js";
+import type { AppSettings, InstanceSummary, TrashEntry } from "../types.js";
 
 type Section = "general" | "instances" | "model" | "data" | "appearance" | "about";
 
@@ -26,6 +26,7 @@ export function Settings({
   const [section, setSection] = useState<Section>("instances");
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [instances, setInstances] = useState<InstanceSummary[]>([]);
+  const [trash, setTrash] = useState<TrashEntry[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
@@ -34,9 +35,14 @@ export function Settings({
 
   async function reload() {
     try {
-      const [nextSettings, nextInstances] = await Promise.all([api.settings(), api.instances()]);
+      const [nextSettings, nextInstances, nextTrash] = await Promise.all([
+        api.settings(),
+        api.instances(),
+        api.trash()
+      ]);
       setSettings(nextSettings);
       setInstances(nextInstances.instances);
+      setTrash(nextTrash.entries);
       setError(null);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -306,12 +312,59 @@ export function Settings({
             <div className="setting-row">
               <div className="label">
                 回收站
-                <div className="desc">删除的软件目录会移动到 .trash，不会被立刻清空。</div>
+                <div className="desc">删除的软件目录会移动到 .trash，可以在这里恢复。</div>
               </div>
               <div className="control">
-                <span className="mono small">.trash/</span>
+                <span className="mono small">{trash.length} 个</span>
               </div>
             </div>
+
+            {trash.length > 0 ? (
+              <table className="instance-table">
+                <thead>
+                  <tr>
+                    <th>已删除的软件</th>
+                    <th>删除时间</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {trash.map((entry) => (
+                    <tr key={entry.name}>
+                      <td>
+                        <div>{entry.meta.name}</div>
+                        <div className="faint small mono">{entry.name}</div>
+                      </td>
+                      <td className="small muted">{new Date(entry.meta.updatedAt).toLocaleString("zh-CN")}</td>
+                      <td>
+                        <div className="row-actions">
+                          <button
+                            className="ghost"
+                            disabled={busy}
+                            onClick={() => {
+                              void api
+                                .restoreTrash(entry.name)
+                                .then(async ({ instance }) => {
+                                  await reload();
+                                  onChanged();
+                                  onOpen(instance.id);
+                                })
+                                .catch((cause: unknown) =>
+                                  setError(cause instanceof Error ? cause.message : String(cause))
+                                );
+                            }}
+                          >
+                            恢复
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            ) : (
+              <p className="muted small">回收站是空的。</p>
+            )}
           </div>
         ) : null}
 

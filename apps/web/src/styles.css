@@ -179,6 +179,7 @@ input:focus, textarea:focus, select:focus, button:focus-visible {
 .quick-item:hover { background: var(--surface-subtle); }
 .quick-item[data-active="true"] { border-color: var(--border); background: var(--surface-subtle); }
 .quick-sep { height: 1px; background: var(--border); margin: 6px 4px; }
+.quick-item-text { display: flex; flex-direction: column; gap: 1px; line-height: 1.35; }
 
 /* ---------- home ---------- */
 
@@ -266,6 +267,8 @@ table.data th { color: var(--text-muted); font-weight: 500; font-size: 12px; }
 .history-item { display: block; width: 100%; text-align: left; border: 1px solid transparent; background: transparent; border-radius: 8px; padding: 8px 10px; }
 .history-item:hover { background: var(--surface-subtle); }
 .history-item .when { font-size: 11px; color: var(--text-faint); }
+.history-item[data-active="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.badge { font-size: 10px; color: var(--accent); border: 1px solid var(--accent); border-radius: 999px; padding: 1px 6px; }
 
 @media (max-width: 720px) {
   .settings { grid-template-columns: 1fr; }
@@ -275,7 +278,8 @@ table.data th { color: var(--text-muted); font-weight: 500; font-size: 12px; }
   .setting-row { flex-wrap: wrap; }
   .setting-row .label { width: 100%; }
   .canvas { padding: 64px 16px 120px; }
-  .panel { width: calc(100vw - 24px) !important; left: 12px !important; right: 12px !important; bottom: 84px !important; top: auto !important; max-height: 68vh; }
+  .panel { width: calc(100vw - 24px) !important; left: 12px !important; right: 12px !important; bottom: 16px !important; top: auto !important; max-height: 78vh; }
+  .ball[data-open="true"] { display: none; }
   .home { padding: 28px 16px 96px; }
   .home-head { flex-wrap: wrap; }
 }

@@ -1,4 +1,13 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  writeFileSync
+} from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { emptyPage, fieldsForTable, tablesIn, validatePage, type SlotPage } from "@softlet/schema";
@@ -7,8 +16,13 @@ import { countRows, describeTable, ensureTable, openDatabase } from "./db.js";
 /** Instance ids double as directory names and kernel tenant ids. */
 const INSTANCE_ID = /^[a-z0-9][a-z0-9-]{1,63}$/;
 
-/** Instance format, frozen at M4. Missing on disk means 0 (pre-M4). */
-export const INSTANCE_FORMAT_VERSION = 1;
+/**
+ * Instance format.
+ *  0 -> pre-M4 layout (no sessions/, no archived_at)
+ *  1 -> M4 layout
+ *  2 -> linear page versions with a cursor (multi-step undo)
+ */
+export const INSTANCE_FORMAT_VERSION = 2;
 
 export type InstanceMeta = {
   id: string;
@@ -20,12 +34,20 @@ export type InstanceMeta = {
   lastActivityAt?: string;
 };
 
-export type HistoryEntry = {
+/** One page version. `seq` is stable; `at` is its directory name. */
+export type VersionEntry = {
+  seq: number;
   at: string;
   reason: string;
   title: string;
   blocks: number;
   tables: Record<string, string[]>;
+};
+
+export type VersionState = {
+  nextSeq: number;
+  cursor: number;
+  entries: VersionEntry[];
 };
 
 export type TableSummary = { table: string; columns: { name: string; kind: string }[]; rows: number };
@@ -65,6 +87,10 @@ export function instanceDir(home: string, id: string): string {
   return join(home, "instances", id);
 }
 
+function stamp(): string {
+  return new Date().toISOString().replace(/[:.]/g, "-");
+}
+
 export function createInstance(home: string, name: string): InstanceMeta {
   const now = new Date().toISOString();
   const meta: InstanceMeta = {
@@ -79,10 +105,32 @@ export function createInstance(home: string, name: string): InstanceMeta {
 
   const dir = instanceDir(home, meta.id);
   mkdirSync(join(dir, "state"), { recursive: true });
-  mkdirSync(join(dir, "history"), { recursive: true });
+  mkdirSync(join(dir, "versions"), { recursive: true });
   mkdirSync(join(dir, "sessions"), { recursive: true });
+
+  const page = emptyPage(name);
+  const at = `0-${stamp()}`;
+  mkdirSync(join(dir, "versions", at), { recursive: true });
+  writeAtomic(join(dir, "versions", at, "app.json"), `${JSON.stringify(page, null, 2)}\n`);
+  writeAtomic(
+    join(dir, "versions", at, "meta.json"),
+    `${JSON.stringify({ seq: 0, at, reason: "create", title: page.title, blocks: 0, tables: {} }, null, 2)}\n`
+  );
+  writeAtomic(
+    join(dir, "state", "versions.json"),
+    `${JSON.stringify(
+      {
+        nextSeq: 1,
+        cursor: 0,
+        entries: [{ seq: 0, at, reason: "create", title: page.title, blocks: 0, tables: {} }]
+      },
+      null,
+      2
+    )}\n`
+  );
+
   writeAtomic(join(dir, "instance.json"), `${JSON.stringify(meta, null, 2)}\n`);
-  writeAtomic(join(dir, "app.json"), `${JSON.stringify(emptyPage(name), null, 2)}\n`);
+  writeAtomic(join(dir, "app.json"), `${JSON.stringify(page, null, 2)}\n`);
   return meta;
 }
 
@@ -94,7 +142,9 @@ export function listInstances(home: string): InstanceMeta[] {
     .filter((entry) => entry.isDirectory() && !entry.name.startsWith("."))
     .map((entry) => readMeta(join(root, entry.name)))
     .filter((meta): meta is InstanceMeta => meta !== undefined)
-    .sort((left, right) => (right.lastActivityAt ?? right.createdAt).localeCompare(left.lastActivityAt ?? left.createdAt));
+    .sort((left, right) =>
+      (right.lastActivityAt ?? right.createdAt).localeCompare(left.lastActivityAt ?? left.createdAt)
+    );
 }
 
 function readMeta(dir: string): InstanceMeta | undefined {
@@ -152,43 +202,74 @@ export class Instance {
     return parsed.page;
   }
 
-  /** Snapshot the current page and its table shape, then write the new page. */
+  /**
+   * Appends the page as a new version and moves the cursor to it. If the cursor
+   * was in the past (after undo), the redo tail is discarded first: history is
+   * linear, not a tree.
+   */
   savePage(page: SlotPage, reason: string): SlotPage {
-    this.#snapshot(this.page(), reason);
+    const state = this.#versionState();
+
+    if (state.cursor < state.entries.length - 1) {
+      for (const entry of state.entries.slice(state.cursor + 1)) {
+        rmSync(join(this.dir, "versions", entry.at), { recursive: true, force: true });
+      }
+      state.entries = state.entries.slice(0, state.cursor + 1);
+    }
+
+    const seq = state.nextSeq;
+    const at = `${seq}-${stamp()}`;
+    const dir = join(this.dir, "versions", at);
+    mkdirSync(dir, { recursive: true });
+    writeAtomic(join(dir, "app.json"), `${JSON.stringify(page, null, 2)}\n`);
+    const meta = { seq, at, reason, title: page.title, blocks: page.blocks.length, tables: tablesOf(page) };
+    writeAtomic(join(dir, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`);
+
+    state.nextSeq = seq + 1;
+    state.entries.push(meta);
+    state.cursor = state.entries.length - 1;
+    this.#writeVersionState(state);
+
     writeAtomic(join(this.dir, "app.json"), `${JSON.stringify(page, null, 2)}\n`);
     this.touch();
     return page;
   }
 
-  /** Restores a snapshot as a new revision, so the restore itself is undoable. */
-  restore(at: string): SlotPage {
-    const snapshot = this.#readSnapshot(at);
-    this.#snapshot(this.page(), `restore ${at}`);
-    writeAtomic(join(this.dir, "app.json"), `${JSON.stringify(snapshot, null, 2)}\n`);
+  /** Jumps to an existing version. Returns the page that is now current. */
+  checkout(seq: number): SlotPage {
+    const state = this.#versionState();
+    const index = state.entries.findIndex((entry) => entry.seq === seq);
+    if (index < 0) throw new InstanceError(`version not found: ${seq}`);
+
+    const entry = state.entries[index];
+    if (entry === undefined) throw new InstanceError(`version not found: ${seq}`);
+    const page = this.#readVersionPage(entry);
+
+    state.cursor = index;
+    this.#writeVersionState(state);
+    writeAtomic(join(this.dir, "app.json"), `${JSON.stringify(page, null, 2)}\n`);
     this.touch();
-    return snapshot;
+    return page;
   }
 
-  history(): HistoryEntry[] {
-    const root = join(this.dir, "history");
-    if (!existsSync(root)) return [];
+  undo(): SlotPage {
+    const state = this.#versionState();
+    if (state.cursor <= 0) throw new InstanceError("no earlier version");
+    const target = state.entries[state.cursor - 1];
+    if (target === undefined) throw new InstanceError("no earlier version");
+    return this.checkout(target.seq);
+  }
 
-    return readdirSync(root, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => {
-        const metaFile = join(root, entry.name, "snapshot.json");
-        const meta = existsSync(metaFile)
-          ? (JSON.parse(readFileSync(metaFile, "utf8")) as Partial<HistoryEntry>)
-          : {};
-        return {
-          at: entry.name,
-          reason: meta.reason ?? "unknown",
-          title: meta.title ?? "",
-          blocks: meta.blocks ?? 0,
-          tables: meta.tables ?? {}
-        };
-      })
-      .sort((left, right) => right.at.localeCompare(left.at));
+  redo(): SlotPage {
+    const state = this.#versionState();
+    if (state.cursor >= state.entries.length - 1) throw new InstanceError("no later version");
+    const target = state.entries[state.cursor + 1];
+    if (target === undefined) throw new InstanceError("no later version");
+    return this.checkout(target.seq);
+  }
+
+  versions(): VersionState {
+    return structuredClone(this.#versionState());
   }
 
   tables(): TableSummary[] {
@@ -196,9 +277,15 @@ export class Instance {
     const db = this.db();
     return tablesIn(page).map((table) => {
       const existing = describeTable(db, table);
+      // SQLite affinity cannot tell datetime from text, so the page's declared
+      // field kind wins whenever it has one.
+      const declared = new Map(fieldsForTable(page, table).map((field) => [field.name, field.kind]));
       const columns =
         existing.length > 0
-          ? existing.map((column) => ({ name: column.name, kind: column.kind }))
+          ? existing.map((column) => ({
+              name: column.name,
+              kind: declared.get(column.name) ?? column.kind
+            }))
           : fieldsForTable(page, table).map((field) => ({ name: field.name, kind: field.kind }));
       return {
         table,
@@ -242,7 +329,6 @@ export class Instance {
   }
 
   close(): void {
-    // node:sqlite has no separate close here; keep the handle until process exit.
     this.#db = undefined;
   }
 
@@ -255,37 +341,105 @@ export class Instance {
     return target;
   }
 
-  #snapshot(page: SlotPage, reason: string): void {
-    const at = uniqueStamp(join(this.dir, "history"), new Date().toISOString().replace(/[:.]/g, "-"));
-    const dir = join(this.dir, "history", at);
-    mkdirSync(dir, { recursive: true });
-
-    const tables: Record<string, string[]> = {};
-    for (const table of tablesIn(page)) {
-      tables[table] = fieldsForTable(page, table).map((field) => field.name);
+  #versionState(): VersionState {
+    // Read from disk every time: the host is the only writer, but a stale cache
+    // silently diverges whenever anything (tests, an import, a manual fix)
+    // touches the instance directory between calls.
+    const file = join(this.stateDir, "versions.json");
+    if (existsSync(file)) {
+      return JSON.parse(readFileSync(file, "utf8")) as VersionState;
     }
 
-    writeAtomic(join(dir, "app.json"), `${JSON.stringify(page, null, 2)}\n`);
-    writeAtomic(
-      join(dir, "snapshot.json"),
-      `${JSON.stringify(
-        { at, reason, title: page.title, blocks: page.blocks.length, tables },
-        null,
-        2
-      )}\n`
-    );
+    // Old instances (format 0/1) keep pre-write snapshots in history/. Turn that
+    // into a linear version list ending with the current page, once.
+    const state = this.#buildVersionsFromLegacy();
+    this.#writeVersionState(state);
+    return state;
   }
 
-  #readSnapshot(at: string): SlotPage {
-    if (!/^[0-9T-]+Z?$/.test(at) && !/^[0-9TZ-]+$/.test(at)) {
-      throw new InstanceError(`invalid snapshot id: ${JSON.stringify(at)}`);
+  #buildVersionsFromLegacy(): VersionState {
+    const entries: VersionEntry[] = [];
+    const historyRoot = join(this.dir, "history");
+
+    if (existsSync(historyRoot)) {
+      const stamps = readdirSync(historyRoot, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort();
+
+      for (const oldStamp of stamps) {
+        const source = join(historyRoot, oldStamp, "app.json");
+        if (!existsSync(source)) continue;
+
+        const page = JSON.parse(readFileSync(source, "utf8")) as SlotPage;
+        const oldMeta = readMetaFile(join(historyRoot, oldStamp, "snapshot.json"));
+        const seq = entries.length;
+        const at = `${seq}-${oldStamp}`;
+        const dir = join(this.dir, "versions", at);
+        mkdirSync(dir, { recursive: true });
+        writeAtomic(join(dir, "app.json"), `${JSON.stringify(page, null, 2)}\n`);
+        const meta = {
+          seq,
+          at,
+          reason: oldMeta.reason ?? "imported",
+          title: oldMeta.title ?? page.title,
+          blocks: oldMeta.blocks ?? page.blocks.length,
+          tables: oldMeta.tables ?? tablesOf(page)
+        };
+        writeAtomic(join(dir, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`);
+        entries.push(meta);
+      }
     }
-    const file = join(this.dir, "history", at, "app.json");
-    if (!existsSync(file)) throw new InstanceError(`snapshot not found: ${at}`);
+
+    const page = this.page();
+    const seq = entries.length;
+    const at = `${seq}-${stamp()}`;
+    const dir = join(this.dir, "versions", at);
+    mkdirSync(dir, { recursive: true });
+    writeAtomic(join(dir, "app.json"), `${JSON.stringify(page, null, 2)}\n`);
+    const meta = { seq, at, reason: "current", title: page.title, blocks: page.blocks.length, tables: tablesOf(page) };
+    writeAtomic(join(dir, "meta.json"), `${JSON.stringify(meta, null, 2)}\n`);
+    entries.push(meta);
+
+    mkdirSync(join(this.dir, "versions"), { recursive: true });
+    return { nextSeq: entries.length, cursor: entries.length - 1, entries };
+  }
+
+  #writeVersionState(state: VersionState): void {
+    const copy: VersionState = {
+      nextSeq: state.nextSeq,
+      cursor: state.cursor,
+      entries: state.entries.map((entry) => ({ ...entry }))
+    };
+    writeAtomic(join(this.stateDir, "versions.json"), `${JSON.stringify(copy, null, 2)}\n`);
+  }
+
+  #readVersionPage(entry: VersionEntry): SlotPage {
+    const file = join(this.dir, "versions", entry.at, "app.json");
+    if (!existsSync(file)) throw new InstanceError(`version file missing: ${entry.at}`);
     const parsed = validatePage(JSON.parse(readFileSync(file, "utf8")));
-    if (!parsed.ok) throw new InstanceError(`snapshot is not a valid page: ${parsed.errors.join("; ")}`);
+    if (!parsed.ok) {
+      throw new InstanceError(`version is not a valid page: ${parsed.errors.join("; ")}`);
+    }
     return parsed.page;
   }
+}
+
+function readMetaFile(file: string): Partial<VersionEntry> {
+  if (!existsSync(file)) return {};
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as Partial<VersionEntry>;
+  } catch {
+    return {};
+  }
+}
+
+function tablesOf(page: SlotPage): Record<string, string[]> {
+  const tables: Record<string, string[]> = {};
+  for (const table of tablesIn(page)) {
+    tables[table] = fieldsForTable(page, table).map((field) => field.name);
+  }
+  return tables;
 }
 
 export function openInstance(home: string, id: string): Instance {
@@ -299,15 +453,4 @@ export function discardInstanceDir(home: string, id: string): void {
   } catch {
     // Non-empty directories are left for the operator.
   }
-}
-
-/** Two writes in the same millisecond must not overwrite one snapshot. */
-function uniqueStamp(root: string, base: string): string {
-  let candidate = base;
-  let suffix = 1;
-  while (existsSync(join(root, candidate))) {
-    candidate = `${base}-${suffix}`;
-    suffix += 1;
-  }
-  return candidate;
 }

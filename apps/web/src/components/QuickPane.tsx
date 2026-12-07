@@ -61,7 +61,12 @@ export function QuickPane({
           data-active={instance.id === currentId}
           onClick={() => onOpen(instance.id)}
         >
-          <span className="grow">{instance.title || instance.name}</span>
+          <span className="grow quick-item-text">
+            <span>{instance.title || instance.name}</span>
+            {instance.title !== instance.name ? (
+              <span className="faint small">{instance.name}</span>
+            ) : null}
+          </span>
           <span className="faint small">{instance.rows} 条</span>
         </button>
       ))}

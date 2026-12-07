@@ -8,6 +8,7 @@ import {
   InstanceError,
   StorageError,
   archiveRow,
+  countArchived,
   countRows,
   createInstance,
   ensureTable,
@@ -16,9 +17,12 @@ import {
   insertRow,
   listInstances,
   listRows,
+  listTrash,
   openInstance,
   resolveHome,
+  restoreTrash,
   tableExists,
+  unarchiveRow,
   updateRow,
   type Instance,
   type InstanceMeta
@@ -178,7 +182,20 @@ export function createHostServer(options: ServerOptions): Server {
       return;
     }
 
-    if (segments[1] !== "instances") throw new HttpError(404, "not_found");
+    if (segments.length === 3 && segments[1] === "trash" && segments[2] === "entries" && req.method === "GET") {
+      send(res, 200, { entries: listTrash(home) });
+      return;
+    }
+
+    if (segments[1] !== "instances" && segments[1] !== "trash") throw new HttpError(404, "not_found");
+
+    if (segments[1] === "trash") {
+      if (segments.length === 4 && segments[3] === "restore" && req.method === "POST") {
+        send(res, 200, { instance: restoreTrash(home, segments[2] ?? "") });
+        return;
+      }
+      throw new HttpError(404, "not_found");
+    }
 
     // /api/instances
     if (segments.length === 2) {
@@ -216,7 +233,7 @@ export function createHostServer(options: ServerOptions): Server {
           instance: instance.meta,
           page: runner.page(),
           tables: runner.tables(),
-          history: instance.history(),
+          versions: instance.versions(),
           session: { id: runner.session().id, createdAt: runner.session().header.createdAt, records: runner.session().records() }
         });
         return;
@@ -260,7 +277,7 @@ export function createHostServer(options: ServerOptions): Server {
       }
 
       if (action === "history" && req.method === "GET") {
-        send(res, 200, { history: instance.history() });
+        send(res, 200, instance.versions());
         return;
       }
 
@@ -276,10 +293,13 @@ export function createHostServer(options: ServerOptions): Server {
       }
     }
 
-    if (segments.length === 5 && segments[3] === "history" && segments[4] === "restore" && req.method === "POST") {
-      const body = (await readJson(req)) as { at?: unknown } | undefined;
-      if (typeof body?.at !== "string") throw new HttpError(400, "at_required");
-      send(res, 200, { page: runner.restore(body.at), history: instance.history() });
+    if (segments.length === 5 && segments[3] === "history" && segments[4] === "checkout" && req.method === "POST") {
+      const body = (await readJson(req)) as { seq?: unknown } | undefined;
+      if (typeof body?.seq !== "number" || !Number.isInteger(body.seq)) {
+        throw new HttpError(400, "seq_required");
+      }
+      const page = runner.checkout(body.seq);
+      send(res, 200, { page, versions: instance.versions() });
       return;
     }
 
@@ -297,7 +317,8 @@ export function createHostServer(options: ServerOptions): Server {
         send(res, 200, {
           table,
           items: exists ? listRows(db, table, { limit, offset, includeArchived }) : [],
-          total: exists ? countRows(db, table, { includeArchived }) : 0
+          total: exists ? countRows(db, table, { includeArchived }) : 0,
+          archived: exists ? countArchived(db, table) : 0
         });
         return;
       }
@@ -348,6 +369,17 @@ export function createHostServer(options: ServerOptions): Server {
       }
 
       throw new HttpError(405, "method_not_allowed");
+    }
+
+    if (segments.length === 7 && segments[3] === "data" && segments[6] === "restore" && req.method === "POST") {
+      const table = segments[4] ?? "";
+      const rowId = Number(segments[5]);
+      const page = runner.page();
+      if (!tablesIn(page).includes(table)) throw new HttpError(404, "table_not_in_page");
+      if (!unarchiveRow(instance.db(), table, rowId)) throw new HttpError(404, "row_not_found");
+      instance.touch();
+      send(res, 200, { restored: true, rowId });
+      return;
     }
 
     throw new HttpError(404, "not_found");

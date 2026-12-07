@@ -15,7 +15,11 @@ function clamp(value: number, min: number, max: number): number {
 function defaultState(): DockState {
   const width = typeof window === "undefined" ? 1200 : window.innerWidth;
   const height = typeof window === "undefined" ? 800 : window.innerHeight;
-  return { edge: "right", x: width - SIZE - MARGIN, y: Math.round(height * 0.66) };
+  // Narrow screens: sit low-right like a chat bubble; wide screens: around two
+  // thirds down so it stays clear of the reading line.
+  const y = width < 720 ? height - SIZE - MARGIN : Math.round(height * 0.66);
+  const x = width - SIZE - (width < 720 ? 16 : MARGIN);
+  return { edge: "right", x, y };
 }
 
 function load(): DockState {
@@ -136,15 +140,19 @@ export function useDock(onClick: () => void): Dock {
   const viewportW = typeof window === "undefined" ? 1200 : window.innerWidth;
   const viewportH = typeof window === "undefined" ? 800 : window.innerHeight;
   const gap = 12;
+  const centerX = state.x + SIZE / 2;
+  const centerY = state.y + SIZE / 2;
+  const sideTop = clamp(centerY - height / 2, 12, viewportH - height - 12);
+  const topBottomLeft = clamp(centerX - width / 2, 12, viewportW - width - 12);
 
   const panelStyle: React.CSSProperties =
     state.edge === "right"
-      ? { left: clamp(state.x - width - gap, 12, viewportW - width - 12), top: clamp(state.y - height + SIZE, 12, viewportH - height - 12) }
+      ? { left: clamp(state.x - width - gap, 12, viewportW - width - 12), top: sideTop }
       : state.edge === "left"
-        ? { left: clamp(state.x + SIZE + gap, 12, viewportW - width - 12), top: clamp(state.y - height + SIZE, 12, viewportH - height - 12) }
+        ? { left: clamp(state.x + SIZE + gap, 12, viewportW - width - 12), top: sideTop }
         : state.edge === "top"
-          ? { left: clamp(state.x - width / 2, 12, viewportW - width - 12), top: state.y + SIZE + gap }
-          : { left: clamp(state.x - width / 2, 12, viewportW - width - 12), top: clamp(state.y - height - gap, 12, viewportH - height - 12) };
+          ? { left: topBottomLeft, top: state.y + SIZE + gap }
+          : { left: topBottomLeft, top: clamp(state.y - height - gap, 12, viewportH - height - 12) };
 
   return { state, dragging, onPointerDown, onPointerMove, onPointerUp, panelStyle, reset };
 }

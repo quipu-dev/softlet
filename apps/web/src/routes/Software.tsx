@@ -30,7 +30,6 @@ export function Software({
   const [page, setPage] = useState<OverlayPage>("chat");
   const [open, setOpen] = useState(false);
   const [drawer, setDrawer] = useState(false);
-  const [direction, setDirection] = useState<"undo" | "redo" | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
   const bootstrapped = useRef<string | null>(null);
   const pointerHandled = useRef(false);
@@ -45,7 +44,6 @@ export function Software({
 
   useEffect(() => {
     setDetail(null);
-    setDirection(null);
     void load().catch((cause: unknown) =>
       setError(cause instanceof Error ? cause.message : String(cause))
     );
@@ -86,14 +84,13 @@ export function Software({
     }
   }
 
-  async function restore(at: string, nextDirection: "undo" | "redo" | null = null) {
+  async function checkout(seq: number) {
     setBusy(true);
     setError(null);
     try {
-      await api.restore(id, at);
+      await api.checkout(id, seq);
       await load();
       setDrawer(false);
-      setDirection(nextDirection);
       onChanged();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -131,9 +128,11 @@ export function Software({
     );
   }
 
-  const latest = detail.history[0];
-  const canUndo = latest !== undefined && direction !== "undo";
-  const canRedo = latest !== undefined && direction === "undo";
+  const versions = detail.versions;
+  const previous = versions.cursor > 0 ? versions.entries[versions.cursor - 1] : undefined;
+  const next = versions.cursor < versions.entries.length - 1 ? versions.entries[versions.cursor + 1] : undefined;
+  const canUndo = previous !== undefined;
+  const canRedo = next !== undefined;
 
   return (
     <div className="software">
@@ -196,7 +195,9 @@ export function Software({
           setOpen((value) => !value);
         }}
       >
-        {open ? "×" : "◉"}
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden>
+          <path d="M21 14.5a2.5 2.5 0 0 1-2.5 2.5H8l-4.5 4V5.5A2.5 2.5 0 0 1 6 3h12.5A2.5 2.5 0 0 1 21 5.5z" />
+        </svg>
       </button>
 
       {open ? (
@@ -210,6 +211,7 @@ export function Software({
             {page === "chat" ? (
               <ChatPane
                 records={detail.session.records}
+                hasBlocks={detail.page.blocks.length > 0}
                 busy={busy}
                 error={chatError}
                 onSend={(text) => void send(text)}
@@ -233,11 +235,11 @@ export function Software({
                 }}
                 onUndo={() => {
                   setOpen(false);
-                  if (latest !== undefined) void restore(latest.at, "undo");
+                  if (previous !== undefined) void checkout(previous.seq);
                 }}
                 onRedo={() => {
                   setOpen(false);
-                  if (latest !== undefined) void restore(latest.at, "redo");
+                  if (next !== undefined) void checkout(next.seq);
                 }}
                 onHome={onHome}
                 onSettings={onSettings}
@@ -249,9 +251,9 @@ export function Software({
 
       {drawer ? (
         <HistoryDrawer
-          history={detail.history}
+          versions={versions}
           busy={busy}
-          onRestore={(at) => void restore(at)}
+          onCheckout={(seq) => void checkout(seq)}
           onClose={() => setDrawer(false)}
         />
       ) : null}

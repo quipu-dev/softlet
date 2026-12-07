@@ -16,6 +16,7 @@ export * from "./db.js";
 export * from "./file-state-store.js";
 export * from "./instance.js";
 export * from "./migrate.js";
+export * from "./trash.js";
 
 /** Raised when a run is touched through the wrong instance's store. */
 export class InstanceScopeError extends Error {

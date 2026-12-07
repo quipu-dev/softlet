@@ -13,8 +13,10 @@
 | [0005](0005-instance-as-folder.md) | 实例即文件夹，tenant 即实例 id | 已接受 |
 | [0006](0006-sqlite-and-soft-delete.md) | node:sqlite + 加法式 DDL + 软删除 | 已接受 |
 | [0007](0007-session-jsonl-records.md) | 执行记录用追加式 JSONL，eventId 去重 | 已接受 |
-| [0008](0008-undo-as-snapshots.md) | 撤销 = 页面版本快照，表结构只记录 | 已接受 |
+| [0008](0008-undo-as-snapshots.md) | 撤销 = 页面版本快照，表结构只记录 | 已接受（单步部分由 0013 取代） |
 | [0009](0009-instance-format-v1.md) | 实例格式 v1，启动迁移且先备份 | 已接受 |
 | [0010](0010-single-run-lock.md) | 同实例并发 run 用锁拒绝，不排队 | 已接受 |
 | [0011](0011-floating-ball-shell.md) | 全屏画布 + 悬浮球两层浮层，无顶栏侧栏 | 已接受 |
 | [0012](0012-remove-approval-gate.md) | 取消审批门，用快照与软删除补偿 | 已接受 |
+| [0013](0013-multi-step-undo.md) | 多步撤销用版本游标，实例格式升到 v2 | 已接受 |
+| [0014](0014-recycle-bins.md) | 行与实例的回收站，替代删除前确认 | 已接受 |

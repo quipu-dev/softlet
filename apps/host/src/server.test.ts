@@ -151,27 +151,46 @@ describe("host server", () => {
     expect(withArchived.body.total).toBe(1);
   });
 
-  it("restores a page snapshot through the API", async () => {
+  it("moves the page cursor between versions", async () => {
     const id = await newInstance("历史");
     seedPage(id, "第一版");
     seedPage(id, "第二版");
 
-    const history = await call<{ history: { at: string; reason: string; title: string }[] }>(
-      `/api/instances/${id}/history`
+    const detail = await call<{
+      versions: { cursor: number; entries: { seq: number; title: string }[] };
+    }>(`/api/instances/${id}`);
+
+    expect(detail.body.versions.cursor).toBe(detail.body.versions.entries.length - 1);
+    const first = detail.body.versions.entries.find((entry) => entry.title === "第一版");
+    expect(first).toBeDefined();
+
+    const checkedOut = await call<{ page: { title: string }; versions: { cursor: number } }>(
+      `/api/instances/${id}/history/checkout`,
+      { method: "POST", body: JSON.stringify({ seq: first?.seq }) }
     );
-    expect(history.body.history.length).toBeGreaterThanOrEqual(2);
 
-    const target = history.body.history.find((entry) => entry.title === "第一版");
-    expect(target).toBeDefined();
+    expect(checkedOut.body.page.title).toBe("第一版");
+    expect(checkedOut.body.versions.cursor).toBe(first?.seq);
 
-    const restored = await call<{ page: { title: string } }>(
-      `/api/instances/${id}/history/restore`,
-      { method: "POST", body: JSON.stringify({ at: target?.at }) }
+    // A new growth after a checkout discards the redo tail.
+    seedPage(id, "第三版");
+    const after = await call<{ versions: { entries: { title: string }[] } }>(
+      `/api/instances/${id}`
     );
-    expect(restored.body.page.title).toBe("第一版");
+    expect(after.body.versions.entries.map((entry) => entry.title).at(-1)).toBe("第三版");
+  });
 
-    const after = await call<{ history: { reason: string }[] }>(`/api/instances/${id}/history`);
-    expect(after.body.history[0]?.reason).toMatch(/^restore /);
+  it("moves a deleted instance to trash and restores it", async () => {
+    const id = await newInstance("回收站");
+    await call(`/api/instances/${id}`, { method: "DELETE" });
+
+    const trash = await call<{ entries: { name: string; meta: { id: string } }[] }>("/api/trash/entries");
+    const entry = trash.body.entries.find((item) => item.meta.id === id);
+    expect(entry).toBeDefined();
+
+    await call(`/api/trash/${entry?.name}/restore`, { method: "POST" });
+    const list = await call<{ instances: { id: string }[] }>("/api/instances");
+    expect(list.body.instances.map((item) => item.id)).toContain(id);
   });
 
   it("exports and re-imports an instance", async () => {
@@ -196,6 +215,22 @@ describe("host server", () => {
     );
     expect(detail.body.page.title).toBe("可导出");
     expect(detail.body.tables[0]?.rows).toBe(1);
+  });
+
+  it("restores a soft-deleted row", async () => {
+    const id = await newInstance("行回收站");
+    seedPage(id, "俯卧撑");
+    const inserted = await call<{ row: { id: number } }>(`/api/instances/${id}/data/pushups`, {
+      method: "POST",
+      body: JSON.stringify({ reps: 5 })
+    });
+
+    await call(`/api/instances/${id}/data/pushups/${inserted.body.row.id}`, { method: "DELETE" });
+    await call(`/api/instances/${id}/data/pushups/${inserted.body.row.id}/restore`, { method: "POST" });
+
+    const list = await call<{ total: number; archived: number }>(`/api/instances/${id}/data/pushups`);
+    expect(list.body.total).toBe(1);
+    expect(list.body.archived).toBe(0);
   });
 
   it("refuses a second concurrent run on the same instance", async () => {

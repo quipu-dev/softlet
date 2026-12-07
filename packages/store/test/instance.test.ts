@@ -28,7 +28,7 @@ describe("instance directory", () => {
     expect(openInstance(root, meta.id).page().blocks).toEqual([]);
   });
 
-  it("snapshots the old page before writing a new one", () => {
+  it("keeps every write as a version", () => {
     const root = home();
     const meta = createInstance(root, "pushups");
     const instance = openInstance(root, meta.id);
@@ -38,8 +38,8 @@ describe("instance directory", () => {
     instance.savePage(patched.page, "first growth");
 
     expect(instance.page().blocks).toHaveLength(1);
-    const history = instance.history();
-    expect(history).toHaveLength(1);
-    expect(history[0]?.reason).toBe("first growth");
+    const versions = instance.versions();
+    expect(versions.entries.map((entry) => entry.reason)).toEqual(["create", "first growth"]);
+    expect(versions.cursor).toBe(1);
   });
 });

@@ -22,7 +22,7 @@ export type MigrationResult = {
  * twice changes nothing the second time.
  *
  * A backup is taken before the first migration of an instance, because this is
- * the one operation that can touch every table at once.
+ * the one operation that can touch every table and rewrite history.
  */
 export function migrateInstance(instance: Instance, options: { backup?: boolean } = {}): MigrationResult {
   const from = instance.meta.formatVersion;
@@ -41,7 +41,7 @@ export function migrateInstance(instance: Instance, options: { backup?: boolean 
     changes.push("backup");
   }
 
-  for (const sub of ["state", "history", "sessions"]) {
+  for (const sub of ["state", "history", "sessions", "versions"]) {
     mkdirSync(join(instance.dir, sub), { recursive: true });
     changes.push(`ensure ${sub}/`);
   }
@@ -55,6 +55,11 @@ export function migrateInstance(instance: Instance, options: { backup?: boolean 
   instance.ensureTables();
   changes.push("ensure page tables");
 
+  // v1 -> v2: turn the legacy pre-write snapshots into a linear version list.
+  // `versions()` builds from history/ exactly once and is a no-op afterwards.
+  const versions = instance.versions();
+  changes.push(`versions (${versions.entries.length})`);
+
   const meta = {
     ...instance.meta,
     formatVersion: INSTANCE_FORMAT_VERSION,
@@ -62,9 +67,15 @@ export function migrateInstance(instance: Instance, options: { backup?: boolean 
   };
   Object.assign(instance.meta, meta);
   writeAtomic(join(instance.dir, "instance.json"), `${JSON.stringify(meta, null, 2)}\n`);
-  changes.push("formatVersion=1");
+  changes.push(`formatVersion=${INSTANCE_FORMAT_VERSION}`);
 
-  return { id: instance.id, from, to: INSTANCE_FORMAT_VERSION, changes, ...(backup === undefined ? {} : { backup }) };
+  return {
+    id: instance.id,
+    from,
+    to: INSTANCE_FORMAT_VERSION,
+    changes,
+    ...(backup === undefined ? {} : { backup })
+  };
 }
 
 export function migrateAll(home: string): MigrationResult[] {

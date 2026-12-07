@@ -140,11 +140,10 @@ export class InstanceRunner {
     });
   }
 
-  /** Rollback to a stored page snapshot; recorded as a new revision. */
-  restore(at: string) {
-    const page = this.instance.restore(at);
-    this.instance.touch();
-    this.#session.append("history/restore", { at, title: page.title });
+  /** Move the page cursor to an existing version and record the jump. */
+  checkout(seq: number) {
+    const page = this.instance.checkout(seq);
+    this.#session.append("history/checkout", { seq, title: page.title });
     return page;
   }
 

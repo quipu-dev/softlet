@@ -80,7 +80,7 @@ export function importInstance(
   try {
     const page = validatePage({ ...parsed.page, version: 1 });
     if (!page.ok) throw new Error(`invalid page: ${page.errors.join("; ")}`);
-    writeFileSync(join(instance.dir, "app.json"), `${JSON.stringify(page.page, null, 2)}\n`);
+    instance.savePage(page.page, "import");
 
     const db = openDatabase(join(instance.dir, "data.sqlite"));
     for (const table of parsed.tables) {

@@ -13,11 +13,13 @@ const TOOL_LABELS: Record<string, string> = {
 
 export function ChatPane({
   records,
+  hasBlocks,
   busy,
   error,
   onSend
 }: {
   records: SessionRecord[];
+  hasBlocks: boolean;
   busy: boolean;
   error: string | null;
   onSend: (text: string) => void;
@@ -54,7 +56,9 @@ export function ChatPane({
       <div className="chat-body">
         {records.length === 0 ? (
           <div className="msg note">
-            这是一个空白软件。说一句话开始，比如「我想每天做 100 个俯卧撑，帮我记组数和时间」。
+            {hasBlocks
+              ? "说一句话继续改这个软件，比如「再加一个最近 7 天的汇总」。"
+              : "这是一个空白软件。说一句话开始，比如「我想每天做 100 个俯卧撑，帮我记组数和时间」。"}
           </div>
         ) : null}
 

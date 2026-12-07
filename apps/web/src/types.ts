@@ -69,12 +69,24 @@ export type SessionRecord = {
   eventId?: string;
 };
 
-export type HistoryEntry = {
+export type VersionEntry = {
+  seq: number;
   at: string;
   reason: string;
   title: string;
   blocks: number;
   tables: Record<string, string[]>;
+};
+
+export type VersionState = {
+  nextSeq: number;
+  cursor: number;
+  entries: VersionEntry[];
+};
+
+export type TrashEntry = {
+  name: string;
+  meta: InstanceMeta;
 };
 
 export type TableInfo = {
@@ -110,7 +122,7 @@ export type InstanceDetail = {
   instance: InstanceMeta;
   page: Page;
   tables: TableInfo[];
-  history: HistoryEntry[];
+  versions: VersionState;
   session: { id: string; createdAt: number; records: SessionRecord[] };
 };
 

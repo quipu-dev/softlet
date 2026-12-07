@@ -22,7 +22,7 @@ describe("instance migration", () => {
 
     const migrated = migrateInstance(openInstance(root, meta.id));
     expect(migrated.from).toBe(0);
-    expect(migrated.to).toBe(1);
+    expect(migrated.to).toBe(2);
     expect(migrated.backup).toBeDefined();
     expect(existsSync(migrated.backup as string)).toBe(true);
 
@@ -35,6 +35,6 @@ describe("instance migration", () => {
       (instance.db().prepare("PRAGMA table_info(legacy)").all() as { name: string }[]).map((c) => c.name)
     ).toContain("archived_at");
 
-    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ formatVersion: 1 });
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ formatVersion: 2 });
   });
 });

@@ -170,6 +170,14 @@ export function dumpRows(db: DatabaseSync, table: string): Row[] {
   return db.prepare(`SELECT * FROM ${table} ORDER BY id`).all() as Row[];
 }
 
+export function countArchived(db: DatabaseSync, table: string): number {
+  assertIdentifier(table, "table name");
+  const row = db
+    .prepare(`SELECT COUNT(*) AS total FROM ${table} WHERE archived_at IS NOT NULL`)
+    .get() as { total: number };
+  return Number(row.total);
+}
+
 export function countRows(
   db: DatabaseSync,
   table: string,

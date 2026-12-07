@@ -96,15 +96,25 @@ function TableView({ block, instanceId, tables, refreshKey, onChanged }: BlockPr
   const [total, setTotal] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [archived, setArchived] = useState(0);
+  const [showArchived, setShowArchived] = useState(false);
   const [editing, setEditing] = useState<{ rowId: number; values: Record<string, string> } | null>(null);
 
   const load = useCallback(
     async (offset: number) => {
       setLoading(true);
       try {
-        const page = await api.rows(instanceId, block.table, { limit: block.pageSize, offset });
-        setRows((current) => (offset === 0 ? page.items : [...current, ...page.items]));
+        const page = await api.rows(instanceId, block.table, {
+          limit: block.pageSize,
+          offset,
+          includeArchived: showArchived
+        });
+        const visible = showArchived
+          ? page.items.filter((row) => typeof row.archived_at === "string")
+          : page.items;
+        setRows((current) => (offset === 0 ? visible : [...current, ...visible]));
         setTotal(page.total);
+        setArchived(page.archived);
         setError(null);
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
@@ -112,7 +122,7 @@ function TableView({ block, instanceId, tables, refreshKey, onChanged }: BlockPr
         setLoading(false);
       }
     },
-    [instanceId, block.table, block.pageSize]
+    [instanceId, block.table, block.pageSize, showArchived]
   );
 
   useEffect(() => {
@@ -146,7 +156,16 @@ function TableView({ block, instanceId, tables, refreshKey, onChanged }: BlockPr
     try {
       await api.deleteRow(instanceId, block.table, rowId);
       await load(0);
-      onChanged("已删除一条记录（可恢复）");
+      setArchived((value) => value + 1);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }
+
+  async function restore(rowId: number) {
+    try {
+      await api.restoreRow(instanceId, block.table, rowId);
+      await load(0);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
     }
@@ -156,12 +175,14 @@ function TableView({ block, instanceId, tables, refreshKey, onChanged }: BlockPr
     <section className="block">
       <div className="block-head">
         <h3>{block.title}</h3>
-        <span className="muted small">共 {total} 条</span>
+        <span className="muted small">
+          {showArchived ? `已删除 ${rows.length} 条` : `共 ${total} 条`}
+        </span>
       </div>
       {error !== null ? <p className="error-text">{error}</p> : null}
 
       {rows.length === 0 ? (
-        <p className="empty-note">还没有记录。</p>
+        <p className="empty-note">{showArchived ? "回收站是空的。" : "还没有记录。"}</p>
       ) : (
         <table className="data">
           <thead>
@@ -175,12 +196,20 @@ function TableView({ block, instanceId, tables, refreshKey, onChanged }: BlockPr
           <tbody>
             {rows.map((row) => {
               const isEditing = editing?.rowId === row.id;
+              const isArchived = typeof row.archived_at === "string";
               return (
                 <tr key={row.id}>
                   {block.columns.map((column) => (
                     <td key={column.name}>
                       {isEditing ? (
                         <input
+                          type={
+                            kindOf(column.name) === "number"
+                              ? "number"
+                              : kindOf(column.name) === "datetime"
+                                ? "datetime-local"
+                                : "text"
+                          }
                           value={editing.values[column.name] ?? ""}
                           onChange={(event) =>
                             setEditing({
@@ -196,7 +225,11 @@ function TableView({ block, instanceId, tables, refreshKey, onChanged }: BlockPr
                   ))}
                   <td>
                     <div className="row-actions">
-                      {isEditing ? (
+                      {isArchived ? (
+                        <button className="ghost" onClick={() => void restore(row.id)}>
+                          恢复
+                        </button>
+                      ) : isEditing ? (
                         <>
                           <button className="primary" onClick={() => void save()}>
                             保存
@@ -239,11 +272,22 @@ function TableView({ block, instanceId, tables, refreshKey, onChanged }: BlockPr
 
       <div className="table-foot">
         <span>
-          显示 {rows.length} / {total}
+          {showArchived ? `回收站 ${rows.length} 条` : `显示 ${rows.length} / ${total}`}
         </span>
-        {rows.length < total ? (
+        {!showArchived && rows.length < total ? (
           <button className="ghost" disabled={loading} onClick={() => void load(rows.length)}>
             {loading ? "加载中…" : "加载更多"}
+          </button>
+        ) : null}
+        {archived > 0 || showArchived ? (
+          <button
+            className="ghost"
+            onClick={() => {
+              setShowArchived((value) => !value);
+              setEditing(null);
+            }}
+          >
+            {showArchived ? "返回记录" : `回收站 (${archived})`}
           </button>
         ) : null}
       </div>
@@ -282,15 +326,18 @@ function ChartView({ block, instanceId, refreshKey }: BlockProps & { block: Char
         </span>
       </div>
       {error !== null ? <p className="error-text">{error}</p> : null}
-      <div className="bars">
-        {buckets.map((bucket) => (
-          <div className="bar" key={bucket.label} title={`${bucket.label}: ${formatNumber(bucket.value)}`}>
-            <div className="bar-fill" style={{ height: `${Math.round((bucket.value / max) * 100)}%` }} />
-            <span className="bar-label">{bucket.label.slice(5)}</span>
-          </div>
-        ))}
-      </div>
-      {buckets.every((bucket) => bucket.value === 0) ? <p className="muted small">这段时间还没有数据。</p> : null}
+      {buckets.every((bucket) => bucket.value === 0) ? (
+        <p className="empty-note">这段时间还没有数据。</p>
+      ) : (
+        <div className="bars">
+          {buckets.map((bucket) => (
+            <div className="bar" key={bucket.label} title={`${bucket.label}: ${formatNumber(bucket.value)}`}>
+              <div className="bar-fill" style={{ height: `${Math.round((bucket.value / max) * 100)}%` }} />
+              <span className="bar-label">{bucket.label.slice(5)}</span>
+            </div>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
@@ -324,7 +371,10 @@ function toInputValue(kind: string, value: unknown): string {
   if (value === null || value === undefined) return "";
   if (kind === "datetime" && typeof value === "string") {
     const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? value : date.toISOString().slice(0, 16);
+    if (Number.isNaN(date.getTime())) return value;
+    // datetime-local wants local wall time, not the UTC ISO string.
+    const pad = (input: number) => String(input).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
   }
   return String(value);
 }

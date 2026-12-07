@@ -37,8 +37,9 @@ answers — the page does not grow. `GET /health` says which planner is wired.
 - **Settings** (`#/settings`): instances (open, rename, export, delete,
   import), model status, storage paths and versions, theme, about.
 - Writes apply immediately (no approval gate, see `docs/adr/0012-remove-approval-gate.md`).
-  Page writes are snapshotted (undo / history), row deletes are soft, instance
-  deletes move to `.trash`.
+  Every page write is a version: undo/redo step through the cursor, the history
+  drawer lists all of them. Row deletes are soft and have their own recycle bin;
+  deleted instances wait in `.trash` and can be restored from settings.
 
 ## Verify
 
@@ -47,6 +48,7 @@ pnpm verify      # build + typecheck + 331 tests + HTTP smoke
 pnpm e2e:m1      # grow -> restart -> approve -> insert -> restart -> still there
 pnpm e2e:live    # same loop against the configured model (skips without a key)
 pnpm spike:d2    # the schema comparison that chose the page format
+pnpm walkthrough # browser QA over CDP (needs a running host and headless Chrome)
 ```
 
 ## Layout
@@ -61,6 +63,7 @@ packages/store/     instance folders, sqlite data, durable StateStore,
                     snapshots, migration, export/import bundles
 packages/session/   append-only execution records (one file per instance)
 docs/adr/           architecture decision records
+tools/walkthrough.ts  CDP browser walkthrough: screenshots + console errors
 spikes/d2-schema/   the AMIS-vs-slot experiment and its result
 tests/e2e/          kernel-level and growth-loop acceptance
 tests/live/         real-model acceptance
@@ -73,8 +76,8 @@ instances/
   instances/<id>/
     instance.json     id, name, formatVersion, timestamps
     app.json          the slot page (single source of truth)
+    versions/<n>/     every page version; state/versions.json holds the cursor
     data.sqlite       rows; deletes are soft (archived_at)
-    history/<stamp>/  app.json + snapshot.json before each write
     sessions/<sid>/   session.v1.jsonl (header + records)
     state/            durable kernel state, run logs, pending-approval meta
   .backups/           pre-migration copies

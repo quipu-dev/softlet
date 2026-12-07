@@ -23,6 +23,7 @@ let records: SessionRecord[] = [];
 
 let sent: unknown[] = [];
 let updates: unknown[] = [];
+let checkedOut: number[] = [];
 
 const page = {
   version: 1,
@@ -50,9 +51,14 @@ function detail() {
     instance,
     page,
     tables: [{ table: "pushups", columns: [{ name: "reps", kind: "number" }], rows: 1 }],
-    history: [
-      { at: "2026-12-07T00-00-00-000Z", reason: "apply_page_patch", title: "旧页面", blocks: 0, tables: {} }
-    ],
+    versions: {
+      nextSeq: 3,
+      cursor: 1,
+      entries: [
+        { seq: 0, at: "0-2026-12-07T00-00-00-000Z", reason: "create", title: "空页面", blocks: 0, tables: {} },
+        { seq: 1, at: "1-2026-12-07T00-00-00-000Z", reason: "apply_page_patch", title: "旧页面", blocks: 0, tables: {} }
+      ]
+    },
     session: { id: "s1", createdAt: 1, records }
   };
 }
@@ -90,7 +96,11 @@ beforeEach(() => {
       }
       if (url === "/api/instances/demo" && method === "GET") return respond(detail());
       if (url.startsWith("/api/instances/demo/data/pushups") && method === "GET") {
-        return respond({ items: [{ id: 1, reps: 100, created_at: "2026-12-07T08:00:00.000Z" }], total: 1 });
+        return respond({
+          items: [{ id: 1, reps: 100, created_at: "2026-12-07T08:00:00.000Z" }],
+          total: 1,
+          archived: 0
+        });
       }
       if (url === "/api/instances/demo/data/pushups/1" && method === "PUT") {
         updates.push(JSON.parse(String(init?.body)));
@@ -105,8 +115,9 @@ beforeEach(() => {
         ];
         return respond({ runId: "run-1", status: "completed", steps: 1, output: "好的，已经加上了。", events: [] });
       }
-      if (url === "/api/instances/demo/history/restore") {
-        return respond({ page, history: detail().history });
+      if (url === "/api/instances/demo/history/checkout") {
+        checkedOut.push((JSON.parse(String(init?.body)) as { seq: number }).seq);
+        return respond({ page, versions: detail().versions });
       }
 
       return respond({ error: `unhandled ${method} ${url}` }, 404);
@@ -159,17 +170,31 @@ describe("Softlet shell", () => {
     await screen.findByText("页面历史");
   });
 
+  it("steps back to the previous page version from the quick pane", async () => {
+    window.location.hash = "#/s/demo";
+    render(<App />);
+
+    await screen.findByText("最近记录");
+    fireEvent.click(screen.getByLabelText("对话"));
+    fireEvent.click(await screen.findByText("快捷"));
+
+    const panel = screen.getByRole("dialog", { name: "对话与快捷入口" });
+    fireEvent.click(within(panel).getByText("撤销"));
+    await waitFor(() => expect(checkedOut).toEqual([0]));
+  });
+
   it("edits a row from the table block", async () => {
     window.location.hash = "#/s/demo";
     render(<App />);
 
     await screen.findByText("最近记录");
     await screen.findByText("100");
-    fireEvent.click(screen.getByText("改"));
-    const input = screen.getAllByRole("textbox")[0] as HTMLInputElement;
-    fireEvent.change(input, { target: { value: "120" } });
     const tableSection = screen.getByText("最近记录").closest("section");
     if (tableSection === null) throw new Error("table block missing");
+
+    fireEvent.click(within(tableSection).getByText("改"));
+    const input = within(tableSection).getAllByRole("spinbutton")[0] as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "120" } });
     fireEvent.click(within(tableSection).getByText("保存"));
 
     await waitFor(() => expect(updates).toEqual([{ reps: 120 }]));
