@@ -25,3 +25,12 @@
 | [0017](0017-streaming-drafts.md) | 流式草稿落盘，断线不中断本轮 | 已接受 |
 | [0018](0018-execution-transcript.md) | 执行细节是可重建的会话转录 | 已接受 |
 | [0019](0019-model-profile.md) | 模型配置是可复制的 profile，密钥分离 | 已接受 |
+| [0020](0020-no-core-periphery.md) | 取消核心/外围，细胞只有源码与产物 | 已接受 |
+| [0021](0021-source-and-artifact.md) | packages 是源码实体，dist 是可重建产物 | 已接受 |
+| [0022](0022-no-permissions.md) | 取消权限、授予与受体，只留软约定 | 已接受 |
+| [0023](0023-no-lineage.md) | 取消谱系、血缘与继承记录 | 已接受 |
+| [0024](0024-no-transaction.md) | 取消事务、检查闸门与自动回滚 | 已接受 |
+| [0025](0025-external-repair.md) | 取消内置恢复通道，修复由外部完成 | 已接受 |
+| [0026](0026-one-command.md) | 一条命令启动，主代子代同构，依赖随 cell | 已接受 |
+| [0027](0027-messages-and-sessions.md) | 会话是消息日志，完整发送，可切换，不默认压缩 | 已接受 |
+| [0028](0028-main-repo-as-cell.md) | 主仓库是一个全能 cell | 已接受（方向） |

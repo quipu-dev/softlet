@@ -19,7 +19,7 @@ pnpm cell:detach ../my-cell    # copy elsewhere, mask the repo, prove it lives
 cd ../my-cell && pnpm start
 ```
 
-Layout, manifest fields and endpoints are frozen in [docs/cell-v1.md](docs/cell-v1.md).
+Layout, manifest fields and endpoints of the current implementation are frozen in [docs/cell-v1.md](docs/cell-v1.md); the target contract is [docs/cell-v2.md](docs/cell-v2.md).
 The cell has no build step: `app/` is plain source served directly, and the key
 stays outside the folder. Writes land in `app/` immediately; the conversation is
 kept as messages, and a cell can hold several sessions and switch between them.
