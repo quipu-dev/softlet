@@ -52,11 +52,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ text })
     }),
-  approve: (id: string, runId: string, decision: "approved" | "rejected") =>
-    request<RunSummary>(`/api/instances/${id}/approvals`, {
-      method: "POST",
-      body: JSON.stringify({ runId, decision })
-    }),
   session: (id: string) => request<{ session: { id: string; createdAt: number; records: SessionRecord[] } }>(`/api/instances/${id}/session`),
   history: (id: string) => request<{ history: HistoryEntry[] }>(`/api/instances/${id}/history`),
   restore: (id: string, at: string) =>

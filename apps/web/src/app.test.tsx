@@ -20,8 +20,7 @@ const instance = {
 };
 
 let records: SessionRecord[] = [];
-let withApproval = false;
-let seeded = false;
+
 let sent: unknown[] = [];
 let updates: unknown[] = [];
 
@@ -46,26 +45,7 @@ const page = {
   ]
 };
 
-function detail(approval = false) {
-  if (approval && !seeded) {
-    seeded = true;
-    records = [
-      { type: "turn/user", seq: 1, time: 1, data: { text: "加个表单", runId: "run-1" } },
-      {
-        type: "approval/requested",
-        seq: 2,
-        time: 2,
-        data: {
-          runId: "run-1",
-          approvalId: "approval-1",
-          toolName: "apply_page_patch",
-          risk: "write",
-          arguments: { blocks: [{ type: "form" }, { type: "table" }] }
-        }
-      }
-    ];
-  }
-
+function detail() {
   return {
     instance,
     page,
@@ -87,8 +67,6 @@ function respond(body: unknown, status = 200) {
 
 beforeEach(() => {
   records = [];
-  withApproval = false;
-  seeded = false;
   sent = [];
   updates = [];
   window.location.hash = "#/";
@@ -110,7 +88,7 @@ beforeEach(() => {
       if (url === "/api/settings") {
         return respond({ home: "/tmp/instances", planner: { kind: "script" }, versions: { app: "0.2.0" }, instances: ["demo"] });
       }
-      if (url === "/api/instances/demo" && method === "GET") return respond(detail(withApproval));
+      if (url === "/api/instances/demo" && method === "GET") return respond(detail());
       if (url.startsWith("/api/instances/demo/data/pushups") && method === "GET") {
         return respond({ items: [{ id: 1, reps: 100, created_at: "2026-12-07T08:00:00.000Z" }], total: 1 });
       }
@@ -126,10 +104,6 @@ beforeEach(() => {
           { type: "assistant/message", seq: records.length + 2, time: 4, data: { text: "好的，已经加上了。" } }
         ];
         return respond({ runId: "run-1", status: "completed", steps: 1, output: "好的，已经加上了。", events: [] });
-      }
-      if (url === "/api/instances/demo/approvals" && method === "POST") {
-        records = [...records, { type: "approval/resolved", seq: 9, time: 5, data: { approvalId: "approval-1", decision: "approved" } }];
-        return respond({ runId: "run-1", status: "completed", steps: 1, output: "好了", events: [] });
       }
       if (url === "/api/instances/demo/history/restore") {
         return respond({ page, history: detail().history });
@@ -183,18 +157,6 @@ describe("Softlet shell", () => {
 
     fireEvent.click(within(panel).getByText("历史"));
     await screen.findByText("页面历史");
-  });
-
-  it("asks for approval and resolves it", async () => {
-    withApproval = true;
-    window.location.hash = "#/s/demo";
-    render(<App />);
-
-    await screen.findByText("最近记录");
-    fireEvent.click(screen.getByLabelText("对话"));
-    await screen.findByText(/待确认：修改页面/);
-    fireEvent.click(screen.getByText("允许"));
-    await waitFor(() => expect(screen.queryByText(/待确认：修改页面/)).toBeNull());
   });
 
   it("edits a row from the table block", async () => {

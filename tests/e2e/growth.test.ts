@@ -8,12 +8,9 @@ import { FakePlanner, type Action } from "@softlet/kernel";
 import { createHostServer } from "../../apps/host/src/server.js";
 
 /**
- * M1 acceptance: one sentence grows a page, the write is approved, a record is
- * submitted, and both the page and the data survive a host restart.
- *
- * The approval is deliberately answered *after* the restart: that exercises the
- * durable StateStore, the persisted run metadata and the pending approval, not
- * just the SQLite file.
+ * M1/M2 acceptance on the current stack: one sentence grows a page in a single
+ * run (no approval gate), the page and rows survive restarts, and the turn is
+ * readable back from the session record.
  */
 const home = mkdtempSync(join(tmpdir(), "softlet-e2e-"));
 
@@ -58,11 +55,8 @@ const finalAnswer: Action = {
   createdAt: "2026-12-07T00:00:01.000Z"
 };
 
-const servers: Server[] = [];
-
-// One planner across restarts, like a real provider: the queue stands in for
-// "which step the conversation reached", not for process memory.
 const planner = new FakePlanner([structuredClone(formPage), structuredClone(finalAnswer)]);
+const servers: Server[] = [];
 
 async function start(): Promise<{ baseUrl: string; server: Server }> {
   const server = createHostServer({
@@ -87,8 +81,8 @@ afterAll(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-describe("M1 growth loop", () => {
-  it("grows, approves after a restart, stores a record and keeps it", async () => {
+describe("growth loop", () => {
+  it("grows in one run and keeps the page, rows and record across restarts", async () => {
     const first = await start();
 
     const created = (await (
@@ -98,45 +92,30 @@ describe("M1 growth loop", () => {
         body: JSON.stringify({ name: "俯卧撑" })
       })
     ).json()) as { instance: { id: string } };
+    const instanceId = created.instance.id;
 
     const run = (await (
-      await fetch(`${first.baseUrl}/api/instances/${created.instance.id}/messages`, {
+      await fetch(`${first.baseUrl}/api/instances/${instanceId}/messages`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ text: "我想每天做 100 个俯卧撑，帮我记组数和时间" })
       })
-    ).json()) as {
-      runId: string;
-      status: string;
-      approval?: { id: string; toolName: string };
-    };
+    ).json()) as { status: string; output?: string };
 
-    expect(run.status).toBe("waiting_for_approval");
-    expect(run.approval?.toolName).toBe("apply_page_patch");
+    expect(run.status).toBe("completed");
+    expect(run.output).toContain("打卡");
 
-    // Restart: a fresh process has no in-memory run state, only the instance folder.
     await close(first.server);
     const second = await start();
 
-    const approved = (await (
-      await fetch(`${second.baseUrl}/api/instances/${created.instance.id}/approvals`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ runId: run.runId, decision: "approved" })
-      })
-    ).json()) as { status: string; output?: string };
-
-    expect(approved.status).toBe("completed");
-    expect(approved.output).toContain("打卡");
-
     const page = (await (
-      await fetch(`${second.baseUrl}/api/instances/${created.instance.id}`)
+      await fetch(`${second.baseUrl}/api/instances/${instanceId}`)
     ).json()) as { page: { blocks: { type: string }[] }; tables: { table: string }[] };
 
     expect(page.page.blocks.map((block) => block.type)).toEqual(["form", "table"]);
     expect(page.tables.map((table) => table.table)).toEqual(["pushups"]);
 
-    const stored = await fetch(`${second.baseUrl}/api/instances/${created.instance.id}/data/pushups`, {
+    const stored = await fetch(`${second.baseUrl}/api/instances/${instanceId}/data/pushups`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ reps: 100, at: "2026-12-07T08:00:00.000Z", note: "第一组" })
@@ -145,24 +124,22 @@ describe("M1 growth loop", () => {
 
     await close(second.server);
     const third = await start();
-    const list = (await (
-      await fetch(`${third.baseUrl}/api/instances/${created.instance.id}/data/pushups`)
-    ).json()) as { items: { reps: number; note: string }[]; total: number };
 
+    const list = (await (
+      await fetch(`${third.baseUrl}/api/instances/${instanceId}/data/pushups`)
+    ).json()) as { items: { reps: number; note: string }[]; total: number };
     expect(list.total).toBe(1);
     expect(list.items[0]).toMatchObject({ reps: 100, note: "第一组" });
 
-    // The turn is a readable record stream, not just kernel state: it survives
-    // the restarts and does not duplicate events replayed across them.
     const session = (await (
-      await fetch(`${third.baseUrl}/api/instances/${created.instance.id}/session`)
+      await fetch(`${third.baseUrl}/api/instances/${instanceId}/session`)
     ).json()) as { session: { records: { type: string }[] } };
     const types = session.session.records.map((record) => record.type);
 
     expect(types).toContain("turn/user");
     expect(types).toContain("tool/call");
-    expect(types).toContain("approval/requested");
-    expect(types).toContain("approval/resolved");
+    expect(types).toContain("assistant/message");
+    expect(types).not.toContain("approval/requested");
     expect(types.filter((type) => type === "turn/end")).toHaveLength(1);
 
     await close(third.server);

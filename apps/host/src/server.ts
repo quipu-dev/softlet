@@ -248,16 +248,6 @@ export function createHostServer(options: ServerOptions): Server {
         return;
       }
 
-      if (action === "approvals" && req.method === "POST") {
-        const body = (await readJson(req)) as { runId?: unknown; decision?: unknown } | undefined;
-        if (typeof body?.runId !== "string") throw new HttpError(400, "runId_required");
-        if (body.decision !== "approved" && body.decision !== "rejected") {
-          throw new HttpError(400, "decision_must_be_approved_or_rejected");
-        }
-        send(res, 200, await runner.resolveApproval(body.runId, body.decision));
-        return;
-      }
-
       if (action === "session" && req.method === "GET") {
         send(res, 200, {
           session: {

@@ -70,15 +70,6 @@ export type RunSummary = {
   events: { type: string; payload?: unknown }[];
 };
 
-type RunMeta = {
-  runId: string;
-  approvalId: string;
-  agent: Agent;
-  task: Task;
-  host: HostContext;
-  at: string;
-};
-
 export type TableSummary = { table: string; columns: { name: string; kind: string }[]; rows: number };
 
 const LOCK_TTL_MS = 10 * 60 * 1000;
@@ -101,7 +92,6 @@ export class InstanceRunner {
         maxSteps: 8,
         maxFailures: 3,
         allowedTools: ALLOWED_TOOLS,
-        requireApprovalForTools: ["apply_page_patch", "update_row", "delete_row"],
         repeatedActionThreshold: 2
       }),
       stateStore: createScopedStateStore(new FileStateStore({ dir: instance.stateDir }), instance.id),
@@ -145,51 +135,6 @@ export class InstanceRunner {
 
       this.#recordTurn({ text, runId: result.state.runId, events, result });
       this.instance.touch();
-
-      if (result.status === "waiting_for_approval") {
-        this.#writeMeta({
-          runId: result.state.runId,
-          approvalId: result.approvalRequest.id,
-          agent: AGENT,
-          task,
-          host,
-          at: new Date().toISOString()
-        });
-      }
-
-      return summarise(result, events);
-    });
-  }
-
-  async resolveApproval(runId: string, decision: "approved" | "rejected"): Promise<RunSummary> {
-    return this.#withLock(async () => {
-      const meta = this.#readMeta(runId);
-      const before = this.#observer.events.length;
-
-      const resolved = await this.#engine.resolveApproval({
-        agent: meta.agent,
-        task: meta.task,
-        host: meta.host,
-        runId,
-        approvalId: meta.approvalId,
-        decision,
-        approver: meta.host.principal
-      });
-
-      const result =
-        resolved.status === "step_completed"
-          ? await this.#engine.resume({ agent: meta.agent, task: meta.task, host: meta.host, runId })
-          : resolved;
-      const events = this.#observer.events.slice(before);
-
-      this.#recordTurn({ runId, events, result });
-      this.instance.touch();
-
-      if (result.status === "waiting_for_approval") {
-        this.#writeMeta({ ...meta, approvalId: result.approvalRequest.id });
-      } else {
-        this.#deleteMeta(runId);
-      }
 
       return summarise(result, events);
     });
@@ -349,24 +294,6 @@ export class InstanceRunner {
     }
   }
 
-  #metaPath(runId: string): string {
-    return join(this.instance.stateDir, "meta", `${runId}.json`);
-  }
-
-  #writeMeta(meta: RunMeta): void {
-    mkdirSync(join(this.instance.stateDir, "meta"), { recursive: true });
-    writeFileSync(this.#metaPath(meta.runId), `${JSON.stringify(meta, null, 2)}\n`);
-  }
-
-  #readMeta(runId: string): RunMeta {
-    const path = this.#metaPath(runId);
-    if (!existsSync(path)) throw new Error(`no pending approval for run ${runId}`);
-    return JSON.parse(readFileSync(path, "utf8")) as RunMeta;
-  }
-
-  #deleteMeta(runId: string): void {
-    rmSync(this.#metaPath(runId), { force: true });
-  }
 }
 
 function isAlive(pid: number): boolean {

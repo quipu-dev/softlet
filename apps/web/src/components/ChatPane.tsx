@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import type { SessionRecord } from "../types.js";
-import { ApprovalCard, type PendingApproval } from "./ApprovalCard.js";
 
 const HIDDEN = new Set(["turn/start", "turn/usage", "session/title", "session"]);
 const TOOL_LABELS: Record<string, string> = {
@@ -15,17 +14,13 @@ const TOOL_LABELS: Record<string, string> = {
 export function ChatPane({
   records,
   busy,
-  pending,
   error,
-  onSend,
-  onDecide
+  onSend
 }: {
   records: SessionRecord[];
   busy: boolean;
-  pending: PendingApproval | null;
   error: string | null;
   onSend: (text: string) => void;
-  onDecide: (decision: "approved" | "rejected") => void;
 }) {
   const [draft, setDraft] = useState("");
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -95,27 +90,6 @@ export function ChatPane({
               >
                 {ok ? "✓" : "✗"} {TOOL_LABELS[String(record.data.toolName)] ?? String(record.data.toolName)}
                 {ok || result === undefined ? "" : `：${String(result.data.error ?? "失败")}`}
-              </div>
-            );
-          }
-
-          if (record.type === "approval/requested") {
-            const approvalId = String(record.data.approvalId);
-            if (resolved.has(approvalId)) return null;
-            const matches = pending?.approvalId === approvalId;
-            return matches && pending !== null ? (
-              <ApprovalCard key={`p-${record.seq}`} pending={pending} busy={busy} onDecide={onDecide} />
-            ) : (
-              <div className="msg note" key={`p-${record.seq}`}>
-                有一个待确认的操作，但当前会话没有持有它的凭据。
-              </div>
-            );
-          }
-
-          if (record.type === "approval/resolved") {
-            return (
-              <div className="msg note" key={`r-${record.seq}`}>
-                {record.data.decision === "approved" ? "已允许。" : "已拒绝。"}
               </div>
             );
           }

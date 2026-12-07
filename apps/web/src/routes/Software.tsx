@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api.js";
 import { BlockView } from "../blocks.js";
 import { ChatPane } from "../components/ChatPane.js";
-import type { PendingApproval } from "../components/ApprovalCard.js";
 import { HistoryDrawer } from "../components/HistoryDrawer.js";
 import { Overlay, type OverlayPage } from "../components/Overlay.js";
 import { QuickPane } from "../components/QuickPane.js";
@@ -31,7 +30,6 @@ export function Software({
   const [page, setPage] = useState<OverlayPage>("chat");
   const [open, setOpen] = useState(false);
   const [drawer, setDrawer] = useState(false);
-  const [pending, setPending] = useState<PendingApproval | null>(null);
   const [direction, setDirection] = useState<"undo" | "redo" | null>(null);
   const [dataVersion, setDataVersion] = useState(0);
   const bootstrapped = useRef<string | null>(null);
@@ -42,13 +40,11 @@ export function Software({
   const load = useCallback(async () => {
     const next = await api.detail(id);
     setDetail(next);
-    setPending(findPending(next.session.records));
     return next;
   }, [id]);
 
   useEffect(() => {
     setDetail(null);
-    setPending(null);
     setDirection(null);
     void load().catch((cause: unknown) =>
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -83,21 +79,6 @@ export function Software({
       if (run.status === "failed" || run.status === "stopped") {
         setChatError(run.error ?? "这一步没有完成");
       }
-    } catch (cause) {
-      setChatError(cause instanceof Error ? cause.message : String(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function decide(decision: "approved" | "rejected") {
-    if (pending === null) return;
-    setBusy(true);
-    setChatError(null);
-    try {
-      await api.approve(id, pending.runId, decision);
-      await load();
-      onChanged();
     } catch (cause) {
       setChatError(cause instanceof Error ? cause.message : String(cause));
     } finally {
@@ -230,10 +211,8 @@ export function Software({
               <ChatPane
                 records={detail.session.records}
                 busy={busy}
-                pending={pending}
                 error={chatError}
                 onSend={(text) => void send(text)}
-                onDecide={(decision) => void decide(decision)}
               />
             ) : (
               <QuickPane
@@ -278,31 +257,4 @@ export function Software({
       ) : null}
     </div>
   );
-}
-
-/** The newest approval request that has no resolution after it. */
-function findPending(records: SessionRecord[]): PendingApproval | null {
-  for (let index = records.length - 1; index >= 0; index -= 1) {
-    const record = records[index];
-    if (record?.type !== "approval/requested") continue;
-
-    const approvalId = String(record.data.approvalId);
-    const resolved = records
-      .slice(index + 1)
-      .some((later) => later.type === "approval/resolved" && String(later.data.approvalId) === approvalId);
-    if (resolved) return null;
-
-    return {
-      runId: String(record.data.runId),
-      approvalId,
-      ...(typeof record.data.toolName === "string" ? { toolName: record.data.toolName } : {}),
-      ...(record.data.risk === "write" || record.data.risk === "destructive" || record.data.risk === "read"
-        ? { risk: record.data.risk }
-        : {}),
-      arguments: record.data.arguments,
-      ...(typeof record.data.reason === "string" ? { reason: record.data.reason } : {})
-    };
-  }
-
-  return null;
 }
