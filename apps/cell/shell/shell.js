@@ -19,6 +19,8 @@ let busy = false;
 let open = false;
 let page = "chat";
 let currentTurn = null;
+let thinkingBox = null;
+let liveBubble = null;
 let reloadTimer = 0;
 let panelWidth = 384;
 
@@ -211,6 +213,8 @@ function newTurn() {
   turn.className = "turn";
   chat.append(turn);
   currentTurn = turn;
+  thinkingBox = null;
+  liveBubble = null;
   return turn;
 }
 
@@ -219,6 +223,7 @@ function turn() {
 }
 
 function addMessage(role, text) {
+  thinkingBox = null;
   const wrap = document.createElement("div");
   wrap.className = `msg ${role}`;
   const label = document.createElement("span");
@@ -233,13 +238,23 @@ function addMessage(role, text) {
 }
 
 function appendAssistant(text) {
-  const bubbles = turn().querySelectorAll(".msg.assistant .bubble");
-  const last = bubbles[bubbles.length - 1];
-  if (last) last.textContent += text;
-  else addMessage("assistant", text);
+  thinkingBox = null;
+  if (liveBubble === null) {
+    liveBubble = addMessage("assistant", "").parentElement;
+  }
+  liveBubble.querySelector(".bubble").textContent += text;
+}
+
+/** Text that precedes another tool call was narration, not the answer. */
+function closeNarration() {
+  if (liveBubble === null) return;
+  liveBubble.dataset.narration = "true";
+  liveBubble = null;
 }
 
 function addNotice(text, bad = false) {
+  thinkingBox = null;
+  liveBubble = null;
   const line = document.createElement("p");
   line.className = `notice${bad ? " bad" : ""}`;
   line.textContent = text;
@@ -248,20 +263,31 @@ function addNotice(text, bad = false) {
 }
 
 function addThinking(text) {
-  let box = turn().querySelector("details.thinking");
-  if (!box) {
-    box = document.createElement("details");
-    box.className = "thinking tool";
+  // One block per reasoning stretch: a tool call or a reply ends the stretch,
+  // so the next thinking starts a new row instead of growing the old one.
+  if (thinkingBox === null) {
+    thinkingBox = document.createElement("details");
+    thinkingBox.className = "thinking tool";
     const summary = document.createElement("summary");
-    summary.textContent = "思考";
+    const label = document.createElement("span");
+    label.className = "thinking-label";
+    label.textContent = "思考";
+    const preview = document.createElement("span");
+    preview.className = "thinking-preview";
+    summary.append(label, preview);
     const pre = document.createElement("pre");
-    box.append(summary, pre);
-    turn().append(box);
+    thinkingBox.append(summary, pre);
+    turn().append(thinkingBox);
   }
-  box.querySelector("pre").textContent += text;
+  const pre = thinkingBox.querySelector("pre");
+  pre.textContent += text;
+  const first = pre.textContent.split("\n").find((line) => line.trim() !== "") ?? "";
+  thinkingBox.querySelector(".thinking-preview").textContent = first.replaceAll("**", "").trim().slice(0, 56);
 }
 
 function addToolCall(name, args) {
+  thinkingBox = null;
+  closeNarration();
   const box = document.createElement("details");
   box.className = "tool running";
   box.dataset.name = name;
