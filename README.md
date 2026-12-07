@@ -13,7 +13,8 @@ be exported, imported and migrated.
 A cell is one folder, one software, runnable without this repo:
 
 ```sh
-pnpm cell:new ../my-cell --name my-cell
+pnpm cell:new ../my-cell --name my-cell   # from the template
+pnpm cell:trim <dir> --name first          # a full peer, copied from this cell
 pnpm cell:check ../my-cell     # contract + boot check
 pnpm cell:detach ../my-cell    # copy elsewhere, mask the repo, prove it lives
 cd ../my-cell && node start.js # temporary port, address in .softlet/run.json

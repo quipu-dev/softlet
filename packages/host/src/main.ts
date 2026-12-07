@@ -31,14 +31,17 @@ if (config.warning !== undefined) console.warn(`model: ${config.warning}`);
 
 const server = createHostServer({ home, planner: models.planner, plannerInfo: models.info, models });
 server.listen(port, "127.0.0.1", () => {
+  // Port 0 asks the OS for a free one, so the bound address is the real answer.
+  const address = server.address();
+  const actual = typeof address === "object" && address !== null ? address.port : port;
   // The launcher reports `starting`; the running software reports its address.
   const cellRoot = process.env.SOFTLET_CELL_ROOT;
   if (cellRoot !== undefined) {
     mkdirSync(join(cellRoot, ".softlet"), { recursive: true });
     writeFileSync(
       join(cellRoot, ".softlet", "run.json"),
-      `${JSON.stringify({ state: "listening", pid: process.pid, port, startedAt: new Date().toISOString() }, null, 2)}\n`
+      `${JSON.stringify({ state: "listening", pid: process.pid, port: actual, startedAt: new Date().toISOString() }, null, 2)}\n`
     );
   }
-  console.log(`softlet host on http://127.0.0.1:${port} (home: ${home}, planner: ${models.info.kind})`);
+  console.log(`softlet host on http://127.0.0.1:${actual} (home: ${home}, planner: ${models.info.kind})`);
 });

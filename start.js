@@ -151,6 +151,10 @@ function newestMtime(...paths) {
 function build() {
   console.log(`start: rebuilding ${relative(CELL, outRoot)}/`);
   const bin = join(CELL, "node_modules", ".bin");
+  // A build failure is the most likely reason a cell will not start; it belongs
+  // in the same log as the entry's output.
+  mkdirSync(SOFTLET, { recursive: true });
+  const log = openSync(LOG_FILE, "a");
   for (const pkg of packages) {
     const outDir = outDirOf(pkg);
     rmSync(outDir, { recursive: true, force: true });
@@ -158,16 +162,22 @@ function build() {
     // Each package owns its build; the launcher only sets where the artifact goes.
     const script = pkg.pkg.scripts?.build;
     if (typeof script === "string" && script !== "") {
-      execFileSync("sh", ["-c", script], {
-        cwd: pkg.dir,
-        env: { ...process.env, OUT_DIR: outDir, PATH: `${bin}:${process.env.PATH ?? ""}` },
-        stdio: "inherit"
-      });
+      try {
+        execFileSync("sh", ["-c", script], {
+          cwd: pkg.dir,
+          env: { ...process.env, OUT_DIR: outDir, PATH: `${bin}:${process.env.PATH ?? ""}` },
+          stdio: ["inherit", log, log]
+        });
+      } catch (error) {
+        closeSync(log);
+        fail(`build failed in ${basename(pkg.dir)}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+      }
     }
     writeArtifactManifest(pkg, outDir);
     const shell = join(pkg.dir, "shell");
     if (existsSync(shell)) cpSync(shell, join(outDir, "shell"), { recursive: true });
   }
+  closeSync(log);
 }
 
 /** The artifact keeps the package identity but points at the compiled files. */
@@ -246,7 +256,8 @@ function run(port) {
     env: {
       ...process.env,
       SOFTLET_CELL_ROOT: CELL,
-      ...(port === 0 ? {} : { PORT: String(port) })
+      // 0 asks the software for an ephemeral port; explicit ports are honoured.
+      PORT: String(port)
     },
     stdio: ["inherit", "pipe", "pipe"]
   });

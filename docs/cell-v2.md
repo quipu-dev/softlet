@@ -68,7 +68,7 @@ node start.js
 
 1. **统一手势**：根目录固定有 `node start.js`。`start.js` 内部可改，但文件名与参数语义不变；外部工具只依赖这一个手势。
 2. **端口**：`runtime.port` 可选。缺省绑定临时端口，把实际地址写入 `.softlet/run.json`；显式端口被占用时报错退出，不静默换端口。
-3. **崩溃可见**：入口的 stdout/stderr 追加到 `.softlet/run.log`；`run.json` 记录 `starting / listening / exited` 与 exitCode/signal；同一 cell 的第二个实例拒绝启动。
+3. **崩溃可见**：启动器与入口的 stdout/stderr（含构建失败）追加到 `.softlet/run.log`；`run.json` 记录 `starting / listening / exited` 与 exitCode/signal；同一 cell 的第二个实例拒绝启动。
 4. **依赖自包含**：`pnpm-workspace.yaml` 里 `nodeLinker: hoisted`，`node_modules` 是真实文件；目录复制后断网仍能启动，不需要重装。
 
 ## 可选接口
@@ -86,9 +86,15 @@ node start.js
 
 它们不是平台协议，只是这个软件的接口。
 
-## 复制
+## 复制与自举
 
-复制文件夹即可。可以裁剪、可以只取部分源码、可以带或清空 `data/`；不记录来源、不继承权限。
+复制文件夹即可。可以裁剪、可以只取部分源码、可以带或清空 `data/`；不记录来源、不继承权限、不接受升级。
+
+`pnpm cell:trim <dir>` 从主仓库裁出一个全能子代：带源码、文档与已装依赖，丢掉 VCS 元数据、
+`dist/`、`instances/` 与 `.softlet/`，换新名字和临时端口，然后跑一次 `node start.js` 证明它能起。
+子代与主代是同一个契约下的两个 cell。
+
+写坏子代之后只有一条修复路径：外部读它的源码改好，再重启。没有内置恢复通道，也没有回滚。
 
 ## 与主仓库的关系
 

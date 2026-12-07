@@ -24,7 +24,8 @@
     "cell:new": "tsx tools/cell-new.ts",
     "cell:check": "tsx tools/cell-check.ts",
     "cell:detach": "tsx tools/cell-detach.ts",
-    "loop:replay": "tsx tools/loop-replay.ts"
+    "loop:replay": "tsx tools/loop-replay.ts",
+    "cell:trim": "tsx tools/cell-trim.ts"
   },
   "devDependencies": {
     "@cfworker/json-schema": "^4.1.1",
