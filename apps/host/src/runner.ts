@@ -3,6 +3,7 @@ import { join } from "node:path";
 import {
   BasicPolicy,
   InMemoryObserver,
+  KERNEL_DEFAULT_MAX_ITERATIONS,
   NoopMemory,
   createAgentEngine,
   type Agent,
@@ -24,7 +25,9 @@ const AGENT: Agent = {
   goal: "Grow this instance's interface and data with the user, one step at a time.",
   instructions: "Prefer small page changes. Never delete user data without asking.",
   tools: ["read_page", "apply_page_patch", "ensure_columns", "query_rows", "update_row", "delete_row"],
-  maxSteps: 8
+  // Context budget only: the host does not cap steps, so this matches the
+  // kernel's last-resort iteration ceiling instead of a smaller per-run limit.
+  maxSteps: KERNEL_DEFAULT_MAX_ITERATIONS
 };
 
 const SCOPES = ["page.read", "page.write", "data.read", "data.write"];
@@ -97,7 +100,10 @@ export class InstanceRunner {
     this.#engine = createAgentEngine({
       planner,
       policy: new BasicPolicy({
-        maxSteps: 8,
+        // No step cap in policy: the user can stop a run, and an invisible
+        // eight-step limit made legitimate longer turns fail. The kernel still
+        // has its last-resort iteration guard (KERNEL_DEFAULT_MAX_ITERATIONS).
+        maxSteps: Number.POSITIVE_INFINITY,
         maxFailures: 3,
         allowedTools: ALLOWED_TOOLS,
         repeatedActionThreshold: 2

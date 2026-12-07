@@ -247,6 +247,62 @@ describe("host server", () => {
     expect(busy.status).toBe(409);
   });
 
+  it("keeps running past the old eight-step cap", async () => {
+    let calls = 0;
+    const manySteps: Planner = {
+      plan: async () => {
+        calls += 1;
+        if (calls <= 12) {
+          return {
+            id: `step-${calls}`,
+            type: "tool_call",
+            toolName: "read_page",
+            arguments: {},
+            createdAt: "2026-12-07T00:00:00.000Z"
+          };
+        }
+        return {
+          id: "final",
+          type: "final_answer",
+          content: "读完了。",
+          createdAt: "2026-12-07T00:00:01.000Z"
+        };
+      }
+    };
+
+    const stepHome = mkdtempSync(join(tmpdir(), "softlet-steps-"));
+    const stepServer = createHostServer({
+      home: stepHome,
+      planner: manySteps,
+      plannerInfo: { kind: "script" },
+      webRoot: join(stepHome, "no-ui")
+    });
+    await new Promise<void>((resolve) => stepServer.listen(0, "127.0.0.1", resolve));
+    const stepBase = `http://127.0.0.1:${(stepServer.address() as AddressInfo).port}`;
+
+    const created = await fetch(`${stepBase}/api/instances`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ name: "长回合" })
+    });
+    const { instance } = (await created.json()) as { instance: { id: string } };
+
+    const response = await fetch(`${stepBase}/api/instances/${instance.id}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: "多读几次" })
+    });
+    const body = (await response.json()) as { status: string; steps: number; error?: string };
+
+    expect(body.status).toBe("completed");
+    expect(body.error).toBeUndefined();
+    expect(calls).toBe(13);
+
+    await new Promise<void>((resolve, reject) =>
+      stepServer.close((error) => (error ? reject(error) : resolve()))
+    );
+  });
+
   it("streams text, thinking and tool lifecycle over SSE", async () => {
     let call = 0;
     const streaming: Planner = {

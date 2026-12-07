@@ -22,7 +22,8 @@ export function createInstanceTools(instance: Instance): ToolRegistry {
 
   registry.register({
     name: "read_page",
-    description: "读取当前页面的槽位 JSON。改页面前先读一次，避免覆盖用户刚改过的东西。",
+    description:
+      "读取当前页面的槽位 JSON。通常一个回合读一次即可；工具结果里已经包含页面时不要重复读。",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
     sideEffectLevel: "read",
     requiredScopes: ["page.read"],
