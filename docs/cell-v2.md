@@ -57,17 +57,27 @@ node start.js
 - `node_modules/@softlet/*` 是指向 `../../dist/*` 的相对链接，Node 因此加载产物而不是源码。
 - 源码比产物新即重建；构建失败时错误进入 `.softlet/run.log`，进程以非零码退出。
 
-## 工具作用域
+## 提示词与工具
 
-模型拿到四个工具：`read`、`write`、`edit`、`shell`。相对路径从 cell 根算起，不是从
-`app/`：`packages/`、`agent.json`、`start.js` 都能读写——没有只读内核。
+系统提示词按段拼装：
 
-绝对路径原样使用，所以一个 cell 可以直接读写另一个 cell 的源码（修复坏掉的细胞）。
-没有路径守卫：`shell` 本来就能 `cd ..`、联网、删文件夹，保留一个能被绕过的阻断只是
-假边界。真正的边界是 OS 权限。
+| 段 | 内容 |
+|---|---|
+| `preamble` | 你是谁：这个细胞的构建者，整个文件夹都是可改源码 |
+| `tools` | 每个工具一行，从工具定义生成 |
+| `rules` | 每工具的规则 + 通用规则，去重 |
+| `cell` | 名字、根目录、入口、记忆目录（来自 `agent.json`） |
+| `project` | `AGENTS.md` 包成 `<project_instructions path="AGENTS.md">` |
+| `docs` | 契约与决策记录的路径，以及“什么时候读” |
 
-`AGENTS.md` 会被读进 system prompt（拼在代码内建的协议之前），所以这份约定是
-可执行的提示词，而不是装饰文档。它本身也是普通文件，可以改。
+除 `preamble` 外每段都有同名标签，段与段之间空一行；提示词因此可以逐段替换与 diff。
+工具清单和它的说明来自同一处定义，不会和模型实际能调用的工具漂移。
+
+模型拿到四个工具：`read`、`write`、`edit`、`shell`，作用域是整个 cell 根目录——
+`packages/`、`agent.json`、`start.js` 都能读写。相对路径从 cell 根算起，绝对路径原样
+使用，所以一个 cell 可以直接读写另一个 cell 的源码（修复坏掉的细胞）。
+
+`shell` 在 cell 根目录执行，边界是 OS 权限：它可以 `cd ..`、联网、删文件夹。
 
 ## 运行契约
 

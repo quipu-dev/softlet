@@ -10,6 +10,31 @@ import { ToolRegistry, type JsonObject } from "@softlet/kernel";
 
 export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell"] as const;
 
+export type CellToolName = (typeof CELL_TOOL_NAMES)[number];
+
+/**
+ * What the prompt says about each tool. Kept next to the implementation so a new
+ * tool cannot appear in the prompt without existing, or exist without a snippet.
+ */
+export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: string[] }> = {
+  read: {
+    snippet: "读取文件或列目录；相对路径从 cell 根算起，绝对路径可指向任何位置。",
+    guidelines: ["看过的内容已经在上下文里；只有确实需要、且上下文里没有的文件才再 read。"]
+  },
+  write: {
+    snippet: "整文件写入；新建文件、大改用它。",
+    guidelines: ["新建文件或整体重写用 write；改局部用 edit。"]
+  },
+  edit: {
+    snippet: "局部替换，oldString 必须恰好出现一次；小改优先用它。",
+    guidelines: []
+  },
+  shell: {
+    snippet: "在 cell 根目录里跑命令，默认 30 秒超时，返回 stdout/stderr/exitCode。",
+    guidelines: ["命令在 cell 根目录执行；边界是 OS 权限，不是工具。"]
+  }
+};
+
 const MAX_READ = 48_000;
 const MAX_WRITE = 200_000;
 const MAX_SHELL_OUTPUT = 20_000;
