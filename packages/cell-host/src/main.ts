@@ -13,6 +13,7 @@ import { homedir } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSession, currentSession, deleteSession, listSessions, selectSession, type SessionRecord } from "@softlet/session";
+import { historyItems } from "./history.js";
 import { CellRunner, type CellProfile } from "./runner.js";
 import type { ApplyResult } from "./tools.js";
 
@@ -61,6 +62,7 @@ const run = promisify(execFile);
 /** Bumped after a successful rebuild; the page watches it and reloads. */
 let revision = 0;
 let busy = false;
+let active: AbortController | undefined;
 
 /**
  * Rebuild the artifacts through the launcher and report what happened. The
@@ -183,14 +185,16 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
     "x-accel-buffering": "no"
   });
   res.write("retry: 1500\n\n");
-  const abort = new AbortController();
-  res.on("close", () => abort.abort());
+  // The run belongs to the host: a client that goes away only stops receiving.
+  // Stopping is an explicit `POST /api/stop`.
+  const controller = new AbortController();
+  active = controller;
   const emit = (event: Record<string, unknown>): void => {
     if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(event)}\n\n`);
   };
 
   try {
-    await runner.run(text, { session, cellRoot: CELL_ROOT, emit, signal: abort.signal });
+    await runner.run(text, { session, cellRoot: CELL_ROOT, emit, signal: controller.signal });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     // The turn's failure has to be visible outside the browser too.
@@ -199,51 +203,8 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
     emit({ type: "error", error: message });
   } finally {
     busy = false;
+    active = undefined;
     if (!res.writableEnded) res.end();
-  }
-}
-
-type HistoryItem = Record<string, unknown>;
-
-function historyItem(record: SessionRecord): HistoryItem | undefined {
-  const time = record.time;
-  switch (record.type) {
-    case "turn/user":
-      return typeof record.data.text === "string" && record.data.text !== ""
-        ? { kind: "user", text: record.data.text, time }
-        : undefined;
-    case "turn/assistant":
-      return typeof record.data.text === "string" && record.data.text !== ""
-        ? { kind: "assistant", text: record.data.text, time }
-        : undefined;
-    case "tool/call":
-      return {
-        kind: "tool",
-        phase: "call",
-        name: typeof record.data.name === "string" ? record.data.name : "tool",
-        arguments: record.data.arguments ?? {},
-        time
-      };
-    case "tool/result":
-      return {
-        kind: "tool",
-        phase: "result",
-        name: typeof record.data.name === "string" ? record.data.name : "tool",
-        ok: record.data.ok === true,
-        preview: typeof record.data.preview === "string" ? record.data.preview : "",
-        time
-      };
-    case "message/notice":
-      return { kind: "notice", text: typeof record.data.text === "string" ? record.data.text : "", time };
-    case "usage":
-      return {
-        kind: "usage",
-        input: typeof record.data.input === "number" ? record.data.input : undefined,
-        output: typeof record.data.output === "number" ? record.data.output : undefined,
-        time
-      };
-    default:
-      return undefined;
   }
 }
 
@@ -259,7 +220,8 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       model: runner.ready ? profile.model : undefined,
       key: apiKey === undefined ? "missing" : "configured",
       tools,
-      revision
+      revision,
+      running: busy
     });
     return;
   }
@@ -283,7 +245,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (req.method === "GET" && url.pathname === "/api/history") {
     send(res, 200, {
       cell: manifest.name,
-      messages: session.records().map(historyItem).filter((item): item is HistoryItem => item !== undefined)
+      messages: historyItems(session.records())
     });
     return;
   }
@@ -333,6 +295,13 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
 
   if (req.method === "POST" && url.pathname === "/api/chat") {
     await chat(req, res);
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/stop") {
+    if (active === undefined) throw new HttpError(409, "no_turn_is_running");
+    active.abort();
+    send(res, 200, { ok: true });
     return;
   }
 

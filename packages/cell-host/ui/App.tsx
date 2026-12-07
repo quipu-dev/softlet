@@ -53,7 +53,8 @@ export function App() {
   const [tab, setTab] = usePersistentState<"chat" | "sessions">("cell.tab", "chat");
   const [error, setError] = useState<string | undefined>(undefined);
   const [offline, setOffline] = useState(false);
-  const abort = useRef<AbortController | null>(null);
+  const [running, setRunning] = useState(false);
+  const pendingReload = useRef(false);
 
   const refreshSessions = useCallback(async () => {
     const body = await getJson<{ current?: string; sessions?: SessionSummary[] }>("/api/sessions").catch(() => undefined);
@@ -81,7 +82,8 @@ export function App() {
   }, [refreshSessions, loadHistory]);
 
   // The cell rebuilds on demand: a new revision means the shell under this page
-  // was replaced, so pick it up. A cell that restarts comes back the same way.
+  // was replaced, so pick it up — but never in the middle of a turn. A cell
+  // that restarts comes back the same way.
   useEffect(() => {
     let cancelled = false;
     let known: number | undefined;
@@ -90,16 +92,12 @@ export function App() {
       try {
         const response = await fetch("/health", { cache: "no-store" });
         if (!response.ok) throw new Error(String(response.status));
-        const health = (await response.json()) as { revision?: number };
+        const health = (await response.json()) as { revision?: number; running?: boolean };
         if (cancelled) return;
-        if (missed) {
-          window.location.reload();
-          return;
-        }
-        if (known !== undefined && health.revision !== known) {
-          window.location.reload();
-          return;
-        }
+        setRunning(health.running === true);
+        setOffline(false);
+        if (missed || (known !== undefined && health.revision !== known)) pendingReload.current = true;
+        missed = false;
         known = health.revision;
       } catch {
         if (!cancelled) {
@@ -115,6 +113,17 @@ export function App() {
       clearInterval(timer);
     };
   }, []);
+
+  useEffect(() => {
+    if (pendingReload.current && !streaming && !running) window.location.reload();
+  }, [streaming, running]);
+
+  // A turn outlives the page: after a reload, follow the run until it ends.
+  useEffect(() => {
+    if (!running || streaming) return;
+    const timer = setInterval(() => void loadHistory(), 700);
+    return () => clearInterval(timer);
+  }, [running, streaming, loadHistory]);
 
   const handle = (event: ChatEvent): void => {
     setItems((previous) => {
@@ -160,21 +169,20 @@ export function App() {
     setStreaming(true);
     setItems((previous) => [...previous, { kind: "user", text, time: Date.now() }]);
     const controller = new AbortController();
-    abort.current = controller;
     try {
       await streamChat(text, handle, controller.signal);
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure));
     } finally {
-      abort.current = null;
       setStreaming(false);
       await refreshSessions();
+      await loadHistory();
     }
   };
 
+  // Stopping is a server-side decision: closing the socket only stops the view.
   const stop = (): void => {
-    abort.current?.abort();
-    abort.current = null;
+    void postJson("/api/stop").catch(() => undefined);
   };
 
   const newSession = async (): Promise<void> => {

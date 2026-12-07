@@ -59,6 +59,10 @@ try {
   // The current session cannot be deleted; the other one can.
   await post(`${base}/api/sessions/delete`, { id: second.current });
 
+  // Stopping is explicit and only meaningful while a turn runs.
+  const stop = await fetch(`${base}/api/stop`, { method: "POST" });
+  if (stop.status !== 409) throw new Error(`stop while idle should be 409, got ${stop.status}`);
+
   // The agent decides when a rebuild becomes visible; the page watches this.
   const before = (await (await fetch(`${base}/health`)).json()) as { revision?: number };
   const applied = (await post(`${base}/api/apply`, {})) as { ok?: boolean; revision?: number; log?: string };

@@ -98,8 +98,13 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；
 - `GET /api/config`：外壳渲染设置页需要的清单与模型信息；
 - `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；页面靠 `/health.revision` 判断要不要刷新；
+- `POST /api/stop`：停止当前回合；没有任何回合在跑时返回 409；
 - `POST /api/restart`：正常退出，由外部重新拉起（不是恢复通道）；
 - 任意业务 API。
+
+**回合归宿主，不归连接**：页面关掉、刷新、换标签都不会中断正在跑的回合；宿主把流式正文按
+≤400ms 追加成 `assistant/partial` 草稿，页面重开后靠 `/health.running` 轮询续看。停止是显式的
+`POST /api/stop`，记作「已停止」而不是失败。
 
 会话是记忆，不是软件状态：切换会话不改变源码，两个会话的 `message/*` 互不可见。
 崩溃留下半行 JSON 时，读取跳过那一行并在 `run.log` 里说一句；下一次追加会另起一行，

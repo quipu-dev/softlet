@@ -67,6 +67,22 @@ export class CellRunner {
     if (apiKey === undefined) throw new Error("no_api_key");
 
     const { session, cellRoot, emit, signal } = options;
+    const runId = `run-${Date.now()}`;
+    let draftId = 0;
+    let draftText = "";
+    let draftThinking = "";
+    let lastFlush = 0;
+
+    /** Write what has streamed so far, at most every 400ms. */
+    const flushDraft = (force = false): void => {
+      if (!force && Date.now() - lastFlush < 400) return;
+      if (draftText === "" && draftThinking === "") return;
+      lastFlush = Date.now();
+      session.append("assistant/partial", { runId, draftId: `${runId}:${draftId}`, text: draftText, thinking: draftThinking });
+      draftText = "";
+      draftThinking = "";
+    };
+
     const history = projectConversation(session.records(), {
       model: this.#profile.model,
       onDropReasoning: (count) => session.append("reasoning/dropped", { count, model: this.#profile.model })
@@ -80,8 +96,13 @@ export class CellRunner {
           text: record.text,
           ...(record.reasoning === undefined ? {} : { reasoning: record.reasoning }),
           ...(record.toolCalls === undefined ? {} : { toolCalls: record.toolCalls }),
-          model: this.#profile.model
+          model: this.#profile.model,
+          // The message owns the text this draft was accumulating.
+          draftId: `${runId}:${draftId}`
         });
+        draftText = "";
+        draftThinking = "";
+        draftId += 1;
       } else {
         session.append("message/tool", {
           toolCallId: record.toolCallId,
@@ -143,6 +164,9 @@ export class CellRunner {
           case "reasoning_chunk": {
             const content = typeof payload.content === "string" ? payload.content : "";
             if (content === "") break;
+            if (payload.chunkType === "thinking") draftThinking += content;
+            else draftText += content;
+            flushDraft();
             emit({ type: payload.chunkType === "thinking" ? "thinking" : "text", text: content });
             break;
           }
@@ -154,6 +178,7 @@ export class CellRunner {
             const args = asRecord(action.arguments);
             if (actionId !== undefined) calls.set(actionId, name);
             toolSteps += 1;
+            flushDraft(true);
             emit({ type: "tool", phase: "call", name, arguments: args });
             session.append("tool/call", { name, arguments: args });
             break;
@@ -164,6 +189,7 @@ export class CellRunner {
             const name = actionId === undefined ? "tool" : calls.get(actionId) ?? "tool";
             const ok = observation.success === true;
             const preview = previewOf(observation);
+            flushDraft(true);
             emit({ type: "tool", phase: "result", name, ok, preview });
             session.append("tool/result", { name, ok, preview });
             break;
@@ -207,12 +233,19 @@ export class CellRunner {
         : result.status === "stopped"
           ? result.reason
           : `status=${result.status}`;
-    const answer = output ?? (error === undefined ? "" : `（这一轮失败：${error}）`);
-    session.append("turn/assistant", { text: answer });
+    flushDraft(true);
+    // A stop is not a failure: it leaves a notice, not a red answer bubble.
+    // The engine reports an aborted run as `failed` with reason `aborted`, so
+    // the signal is the reliable way to tell a stop from a real failure.
+    const stopped = signal?.aborted === true || result.status === "stopped";
+    const answer = output ?? (stopped || error === undefined ? "" : `（这一轮失败：${error}）`);
+    if (answer !== "") session.append("turn/assistant", { text: answer });
     if (result.status !== "completed") {
       // Failures and aborts are visible in `.softlet/run.log`, not only in the browser.
-      console.warn(`[cell] turn stopped: ${error ?? result.status}`);
-      session.append("message/notice", { text: `这一轮未完成：${error ?? result.status}` });
+      console.warn(`[cell] turn ${stopped ? "stopped" : "failed"}: ${error ?? result.status}`);
+      session.append("message/notice", {
+        text: stopped ? `这一轮已停止：${error ?? "stopped"}` : `这一轮未完成：${error ?? result.status}`
+      });
     }
     emit({ type: "done", status: result.status, text: answer });
     return {

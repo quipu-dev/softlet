@@ -46,6 +46,7 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 - 改完 `packages/` 用 `apply` 生效（对话里让 agent 调，或 `POST /api/apply`）；它重建产物并把构建日志返回，页面收到新 revision 后自己刷新。
 - 改了服务端路由或入口还要重启：`POST /api/restart`，或设置页「退出并重建」。
 - 没有文件监听：什么时候生效由 agent 决定，不是文件一动就重载。
+- 回合归宿主：页面关掉不会中止正在跑的回合，重开后靠轮询续看；停止是 `POST /api/stop`。
 - 改 `dist/` 会在下次启动时被源码重建覆盖。
 - 密钥只在文件夹外：环境变量 `DEEPSEEK_API_KEY`，或 `<home>/.config/softlet/credentials.env`。
 - 子代是 peer：`cell:new` 复制出独立的一份，身份由它自己的 `agent.json` 决定，初始提交是它的基线。修复在外部完成——读源码改好，或 `git checkout -- <file>` 回到基线。

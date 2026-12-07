@@ -202,7 +202,7 @@ function buildTurn(draft: { user?: UserItem; body: Item[] }, index: number, runn
   const calls = draft.body.filter((item): item is Extract<Item, { kind: "tool"; phase: "call" }> =>
     item.kind === "tool" && item.phase === "call"
   );
-  const stopped = rows.some((row) => row.kind === "notice" && /未完成|中止/.test(row.text));
+  const stopped = rows.some((row) => row.kind === "notice" && /未完成|中止|已停止/.test(row.text));
 
   return {
     index,

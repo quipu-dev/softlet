@@ -1,34 +1,25 @@
 # ADR-0017：流式草稿落盘，断线不中断本轮
 
-- 状态：已废弃（页面/实例模型已删，ADR-0029）
+- 状态：已接受
 - 日期：2026-12-07
-- 相关：ADR-0007（会话 JSONL）、ADR-0010（单实例锁）、ADR-0015（流式 SSE）
+- 相关：ADR-0007（会话 JSONL）、ADR-0010（单实例锁）、ADR-0015（流式 SSE）、ADR-0027（消息与会话）
 
 ## 背景
 
-流式回复只把最终消息写进 session。刷新页面时进行中的回合既没有正文，也没有可恢复的
-状态：客户端断开还会 abort 掉模型调用，半截回复直接消失。
+流式回复只把最终消息写进 session。刷新页面时进行中的回合既没有正文，也没有可恢复的状态：客户端断开还会 abort 掉模型调用，半截回复直接消失。
 
 ## 决定
 
-1. **草稿按增量追加**：内核每来一段 `reasoning_chunk`，宿主最多每 400ms 往 session 追加
-   一条 `assistant/partial`，内容为自上次以来的增量 `{runId, step, text, thinking}`；读取时按
-   `runId` 与 `step` 顺序拼接。`turn/user` 与 `turn/start` 在回合开始时先写，`assistant/message` 与
-   `turn/end` 在结束时写。
-2. **运行归宿主，不归 socket**：客户端断开只停止 SSE 写入，不再 abort；本轮继续跑完并
-   落盘。停止按钮改走显式 `POST /instances/:id/messages/stop`。
-3. **用户停止记为 stopped**：abort 导致的 planner 失败写成 `turn/end {status:"stopped"}`，
-   不写红色失败消息。
-4. **刷新后轮询续看**：实例详情返回 `running`；为真时前端每 700ms 拉一次详情，把最新草稿
-   接成正在生成的流，直到本轮结束。草稿是只读快照，不参与内核状态。
-5. **有终态就忽略草稿**：同一 `runId` 已有 `assistant/message` 或 `turn/end` 时，界面不把
-   草稿当正文；没有终态的草稿（停止、崩溃）仍作为一条正文显示。
+1. **草稿按增量追加**：内核每来一段 `reasoning_chunk`，宿主最多每 400ms 往 session 追加一条 `assistant/partial`，内容为自上次以来的增量 `{runId, draftId, text, thinking}`；读取时按 `draftId` 顺序拼接。`turn/user` 在回合开始时先写，`message/assistant` 与 `turn/assistant` 在结束时写。
+2. **运行归宿主，不归 socket**：客户端断开只停止 SSE 写入，不再 abort；本轮继续跑完并落盘。停止按钮改走显式 `POST /api/stop`。
+3. **用户停止记为 stopped**：abort 导致的结束写成一条 `message/notice`「这一轮已停止」，不写红色失败正文。
+4. **刷新后轮询续看**：`GET /health` 返回 `running`；为真时前端每 700ms 拉一次 `/api/history`，把最新草稿接成正在生成的流，直到本轮结束。草稿是只读快照，不参与内核状态。
+5. **有终态就忽略草稿**：同一 `draftId` 已有 `message/assistant` 时，界面不把草稿当正文；没有终态的草稿（停止、崩溃）仍作为一条正文显示。
 
 ## 后果
 
-- 正面：刷新、关面板、换标签页都不再丢已生成的文字；停止仍然是真停止。
-- 负面：session 每个流式回合多出若干增量记录，读取时要拼接；同一实例仍只允许一个活动
-  回合，刷新后是轮询而不是重连同一条 SSE。
+- 正面：刷新、关面板、换标签页都不再丢已生成的文字；停止仍然是真停止；多个页面可以同时跟同一个回合。
+- 负面：session 每个流式回合多出若干增量记录，读取时要拼接；同一 cell 仍只允许一个活动回合。
 
 ## 备选
 
