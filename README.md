@@ -51,6 +51,19 @@ pnpm spike:d2    # the schema comparison that chose the page format
 pnpm walkthrough # browser QA over CDP (needs a running host and headless Chrome)
 ```
 
+## Browser QA
+
+```sh
+pnpm start
+google-chrome --headless=new --remote-debugging-port=9222 \
+  --user-data-dir=.tmp/chrome-profile --window-size=1440,900 about:blank &
+pnpm walkthrough                      # screenshots + console errors
+WALKTHROUGH_LIVE=1 pnpm walkthrough   # also lets the real model grow a page
+```
+
+Screenshots land in `.tmp/walkthrough/`. The walkthrough drives the real DOM over
+CDP, so it catches layout and runtime errors that jsdom cannot.
+
 ## Layout
 
 ```
