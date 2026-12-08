@@ -17,15 +17,8 @@ import { fileURLToPath } from "node:url";
 import { createSession, currentSession, deleteSession, listSessions, openSession, selectSession, type SessionFile } from "@softlet/session";
 import { parseModelProfile } from "@softlet/planner";
 import { historyItems } from "./history.js";
-import {
-  listModels,
-  parsePort,
-  readManifest,
-  resolveProfile,
-  writeManifestModel,
-  writeManifestPort,
-  type CellManifest
-} from "./models.js";
+import { listModels, parsePort, readManifest, type CellManifest } from "./models.js";
+import { configPath, readConfig, resolveProfile, writeConfigModel, writeConfigPort, type CellConfig } from "./config.js";
 import { CellRunner, type CellProfile } from "./runner.js";
 import { isOpen, isResumable, lastTurn, type TurnState } from "./turn.js";
 import { CELL_TOOL_NAMES, type ApplyResult } from "./tools.js";
@@ -38,6 +31,13 @@ import { frozenPrompt, hashPrompt, reloadPrompt } from "./prompt-snapshot.js";
 const CELL_ROOT = process.env.SOFTLET_CELL_ROOT ?? process.cwd();
 const manifestPath = join(CELL_ROOT, "agent.json");
 let manifest: CellManifest = readManifest(manifestPath);
+// Port and model are this machine's, not the software's: they live beside the
+// manifest in a gitignored file, so saving settings never dirties the tree.
+const localConfigPath = configPath(CELL_ROOT);
+let localConfig: CellConfig = readConfig(localConfigPath);
+if (manifest.runtime?.port !== undefined || manifest.model !== undefined) {
+  console.warn("[cell] agent.json 的 runtime.port / model 已不再读取；请迁移到 config.json");
+}
 // Artifact layout: `<cell>/dist/cell-host/shell`. A source checkout has no
 // shell until it is built; `pnpm dev:shell` serves it from Vite instead.
 const builtShell = join(CELL_ROOT, "dist", "cell-host", "shell");
@@ -46,7 +46,7 @@ const shellRoot =
 const dataDir = process.env.SOFTLET_HOME ?? join(CELL_ROOT, manifest.data ?? "data");
 /** Pictures the model has seen live here, immutably; `data/` is the cell's memory. */
 const attachments = createAttachmentStore(dataDir);
-const port = Number(process.env.PORT ?? manifest.runtime?.port ?? 0);
+const port = Number(process.env.PORT ?? localConfig.port ?? 0);
 let session = currentSession(dataDir, manifest.name);
 
 /** The port actually bound; 0 until `listen` reports it. */
@@ -61,7 +61,7 @@ async function portIsFree(port: number): Promise<boolean> {
   });
 }
 
-let profile: CellProfile = resolveProfile(manifest);
+let profile: CellProfile = resolveProfile(localConfig);
 
 const apiKey = readApiKey();
 const run = promisify(execFile);
@@ -377,7 +377,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       version: manifest.version ?? "0.1.0",
       profile,
       key: apiKey === undefined ? "missing" : "configured",
-      port: manifest.runtime?.port,
+      port: localConfig.port,
       actualPort,
       // Declared, not discovered: the provider never reports capacity.
       contextWindow: profile.contextWindow,
@@ -396,11 +396,11 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       throw new HttpError(409, `端口 ${parsed.port} 已被占用`);
     }
     try {
-      writeManifestPort(manifestPath, parsed.port);
+      writeConfigPort(localConfigPath, parsed.port);
     } catch (error) {
-      throw new HttpError(500, `无法写入 agent.json：${error instanceof Error ? error.message : String(error)}`);
+      throw new HttpError(500, `无法写入 config.json：${error instanceof Error ? error.message : String(error)}`);
     }
-    manifest = readManifest(manifestPath);
+    localConfig = readConfig(localConfigPath);
     send(res, 200, { port: parsed.port });
     return;
   }
@@ -410,11 +410,11 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const parsed = parseModelProfile(body?.profile);
     if (!parsed.ok) throw new HttpError(400, parsed.errors.join("；"));
     try {
-      writeManifestModel(manifestPath, parsed.profile);
+      writeConfigModel(localConfigPath, parsed.profile);
     } catch (error) {
-      throw new HttpError(500, `无法写入 agent.json：${error instanceof Error ? error.message : String(error)}`);
+      throw new HttpError(500, `无法写入 config.json：${error instanceof Error ? error.message : String(error)}`);
     }
-    manifest = readManifest(manifestPath);
+    localConfig = readConfig(localConfigPath);
     profile = parsed.profile;
     rebuildRunner();
     send(res, 200, { profile });
@@ -612,13 +612,13 @@ server.listen(port, "127.0.0.1", () => {
   // First start: the manifest has no port yet, so keep the one the OS gave us.
   // From here on this cell comes back on the same port unless the settings page
   // says otherwise. The launcher may instead pass an explicit PORT.
-  if (typeof manifest.runtime?.port !== "number") {
+  if (typeof localConfig.port !== "number") {
     try {
-      writeManifestPort(manifestPath, actual);
-      manifest = readManifest(manifestPath);
-      console.log(`[cell] pinned runtime.port ${actual} in agent.json`);
+      writeConfigPort(localConfigPath, actual);
+      localConfig = readConfig(localConfigPath);
+      console.log(`[cell] pinned port ${actual} in config.json`);
     } catch (error) {
-      console.warn(`[cell] could not pin runtime.port: ${error instanceof Error ? error.message : String(error)}`);
+      console.warn(`[cell] could not pin the port: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
   // The launcher reports `starting`; the running cell reports its real address.

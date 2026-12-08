@@ -38,6 +38,7 @@ coverage/
 tmp/
 .tmp/
 data/
+/config.json
 
 # local secrets
 .env
@@ -154,9 +155,13 @@ function reidentify(): void {
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
     name?: string;
     runtime?: { entry?: string; port?: number };
+    model?: unknown;
   };
   manifest.name = options.name;
+  // Identity only: the port and model are local config, and a copy does not
+  // inherit someone else's machine settings.
   if (manifest.runtime !== undefined) delete manifest.runtime.port;
+  delete manifest.model;
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
 
   const packagePath = join(options.target, "package.json");
@@ -196,6 +201,7 @@ function verifyStructure(): void {
     manifestVersion?: number;
     name?: string;
     runtime?: { entry?: string; port?: number };
+    model?: unknown;
   };
   if (manifest.manifestVersion !== 2) throw new Error("agent.json: manifestVersion is not 2");
   if (manifest.name !== options.name) throw new Error(`agent.json: name is ${String(manifest.name)}`);
@@ -203,6 +209,7 @@ function verifyStructure(): void {
     throw new Error("agent.json: runtime.entry is missing");
   }
   if (manifest.runtime?.port !== undefined) throw new Error("agent.json: runtime.port was not reset");
+  if (manifest.model !== undefined) throw new Error("agent.json: model was not reset");
 
   const pkg = JSON.parse(readFileSync(join(options.target, "package.json"), "utf8")) as { name?: string };
   if (pkg.name !== `cell-${options.name}`) throw new Error(`package.json: name is ${String(pkg.name)}`);

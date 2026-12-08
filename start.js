@@ -35,6 +35,7 @@ import { fileURLToPath } from "node:url";
 
 const CELL = dirname(fileURLToPath(import.meta.url));
 const MANIFEST = join(CELL, "agent.json");
+const CONFIG_FILE = join(CELL, "config.json");
 const SOFTLET = join(CELL, ".softlet");
 const RUN_FILE = join(SOFTLET, "run.json");
 const LOG_FILE = join(SOFTLET, "run.log");
@@ -52,6 +53,16 @@ function rotateLog() {
 function fail(message) {
   console.error(`start: ${message}`);
   process.exit(1);
+}
+
+/** Local config is optional: a missing or corrupt file means "use defaults". */
+function readConfig() {
+  try {
+    const value = JSON.parse(readFileSync(CONFIG_FILE, "utf8"));
+    return value !== null && typeof value === "object" && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
 }
 
 function readJson(path) {
@@ -305,10 +316,12 @@ function linkPackages(root = outRoot) {
 }
 
 async function choosePort() {
-  const configured = manifest.runtime.port;
+  // Re-read every generation: the entry pins the port on first boot, and a
+  // restart has to come back on the same one.
+  const configured = readConfig().port;
   if (configured === undefined || configured === null) return 0;
   const port = Number(configured);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) fail(`agent.json: runtime.port ${String(configured)} is not a port`);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) fail(`config.json: port ${String(configured)} is not a port`);
   // A restart hands the port back a moment after the old generation exits.
   for (let attempt = 1; ; attempt += 1) {
     try {

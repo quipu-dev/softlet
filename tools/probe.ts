@@ -279,10 +279,11 @@ const PNG = Buffer.from(
 /** Patch the copied cell: fake provider, no reasoning, the picture to read. */
 function prepareCell(cell: string, fakePort: number): void {
   writeFileSync(join(cell, "probe-dot.png"), PNG);
-  const manifestPath = join(cell, "agent.json");
-  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
-  manifest.model = { provider: "deepseek", baseURL: `http://127.0.0.1:${fakePort}`, model: "probe", reasoning: "off" };
-  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+  // The model profile is local config, not part of the cell's identity.
+  const config = {
+    model: { provider: "deepseek", baseURL: `http://127.0.0.1:${fakePort}`, model: "probe", reasoning: "off" }
+  };
+  writeFileSync(join(cell, "config.json"), `${JSON.stringify(config, null, 2)}\n`);
 }
 
 function stopGroup(child: ChildProcess | undefined): void {
@@ -363,7 +364,13 @@ try {
     contextWindow?: number;
   };
   check(config.actualPort === port, `config: listening on ${port}`);
-  check(config.port === port, "config: the port is pinned in agent.json");
+  check(config.port === port, "config: the port is pinned in config.json");
+  const manifestFile = JSON.parse(readFileSync(join(cell, "agent.json"), "utf8")) as {
+    runtime?: { port?: number };
+    model?: unknown;
+  };
+  check(manifestFile.runtime?.port === undefined, "config: agent.json keeps no port");
+  check(manifestFile.model === undefined, "config: agent.json keeps no model");
 
   // 1. A text turn.
   const turn = await chat(port, "ping");

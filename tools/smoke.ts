@@ -81,7 +81,7 @@ try {
   if (after.status !== 200) throw new Error(`shell gone after apply: ${after.status}`);
 
   // The profile is validated before it is written; an invalid body must not
-  // touch agent.json.
+  // touch config.json.
   const invalid = await fetch(`${base}/api/model`, {
     method: "PUT",
     headers: { "content-type": "application/json" },

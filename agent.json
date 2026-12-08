@@ -3,7 +3,6 @@
   "name": "softlet",
   "version": "0.1.0",
   "runtime": {
-    "entry": "dist/cell-host/main.js",
-    "port": 4319
+    "entry": "dist/cell-host/main.js"
   }
 }

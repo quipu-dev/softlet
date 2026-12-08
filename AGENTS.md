@@ -12,6 +12,7 @@
 - `dist/`：产物根，一个包一个目录；`dist/cell-host/shell/` 是外壳。
 - `data/`：记忆。会话 JSONL 与 `attachments/`（图片附件），明文，可以清空；进 `.gitignore`。
 - `agent.json`：清单（`manifestVersion: 2`），入口 `dist/cell-host/main.js`。
+- `config.json`：本地配置（端口、模型 profile），gitignored；`agent.json` 只放身份与入口契约。
 - `start.js`：依赖检查 → 重建过期产物 → 执行入口。
 - `.softlet/`：`run.json`（pid、端口、状态）与 `run.log`（启动器与入口的 stdout/stderr）。可删。
 - `docs/`：`cell-v2.md` 是契约，`adr/` 是决策记录。
@@ -51,6 +52,7 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 
 - 界面分两层。用户说「页面」默认指 `App.tsx` 的 `.stage` 正文，不是浮层里的第四个 tab；只有用户说「浮层 / 面板 / tab」时才去 `ui/shell/`。
 - `App.tsx` 的 `.stage` 要能随时被整个换掉：里面不放 harness 的自述（名字、版本、使用说明、欢迎屏），那些属于设置页；空着的正文才是可改的正文。
+- 端口与模型在 `config.json`（gitignored），`agent.json` 只放身份与入口契约；保存设置不会脏工作树。
 - 写进去就是当前状态：改 `packages/` 直接生效，写错了再改。
 - 改完 `packages/` 用 `apply` 生效（对话里让 agent 调，或 `POST /api/apply`）；它重建产物并把构建日志返回。页面不自动刷新，只在界面里提示「界面已更新」，由使用者点刷新。
 - 回合是持久的：`turn/start` / `turn/end` 写在会话记录里。`POST /api/restart` 之后，被上一代进程打断的回合会被补一条 `turn/interrupt` 并**自动续跑**（同一回合最多 2 次）；`POST /api/stop` 是**暂停**，不自动续跑，页面给「继续」，也可以 `POST /api/sessions/resume`。

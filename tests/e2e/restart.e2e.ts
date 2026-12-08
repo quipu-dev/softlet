@@ -99,12 +99,13 @@ function makeCell(entry: string, port: number): string {
         manifestVersion: 2,
         name: "restart-e2e",
         version: "0.1.0",
-        runtime: { entry: "dist/fake/main.mjs", port }
+        runtime: { entry: "dist/fake/main.mjs" }
       },
       null,
       2
     )}\n`
   );
+  writeFileSync(join(cell, "config.json"), `${JSON.stringify({ port }, null, 2)}\n`);
   writeFileSync(
     join(pkg, "package.json"),
     `${JSON.stringify(

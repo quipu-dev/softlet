@@ -10,7 +10,8 @@
   dist/            # 唯一产物根；一个目录一个包，可随时删除重建
   data/            # 记忆：会话与附件，明文
   node_modules/    # 依赖；平铺的真实文件，@softlet/* 是 cell 内相对链接
-  agent.json       # 身份与启动契约
+  agent.json       # 身份与启动契约（tracked）
+  config.json      # 本地配置：端口与模型（gitignored）
   start.js         # 启动器：依赖 → 重建 → 执行入口
   .softlet/        # 运行痕迹：run.json（pid/端口/状态）、run.log
   docs/            # 契约与决策记录
@@ -29,11 +30,25 @@
 | `name` | 是 | 细胞名 |
 | `version` | 否 | 软件版本 |
 | `runtime.entry` | 是 | 产物里的入口，相对 cell 根，例如 `dist/cell-host/main.js` |
-| `runtime.port` | 否 | 启动端口；缺省时让系统分配，入口绑定后把实际端口写回 manifest |
 | `source` / `out` / `data` | 否 | 路径覆盖，默认 `packages` / `dist` / `data` |
-| `model.*` | 否 | 模型 profile（`provider/baseURL/model/reasoning/temperature/maxOutputTokens/inputModalities`）；不含密钥 |
 
-没有 `check`、`core.hash`、`lineage`。
+没有 `runtime.port`、`model`、`check`、`core.hash`、`lineage`：端口与模型是本地配置，见下一节。
+
+## 本地配置
+
+端口与模型 profile 是这台机器上的选择，不是软件的一部分，存在根目录的 `config.json`（gitignored）：
+
+| 字段 | 含义 |
+|---|---|
+| `port` | 启动端口；缺省时让系统分配，入口绑定后把实际端口写回 |
+| `model.*` | 模型 profile（`provider/baseURL/model/reasoning/temperature/maxOutputTokens/inputModalities`）；不含密钥 |
+
+解析顺序是「代码默认值 ← `config.json`」；文件缺失或损坏时用默认值并打一行日志。写回只有三条
+路径（首启临时端口的 pin、`PUT /api/port`、`PUT /api/model`），都是原子写，`agent.json` 运行期
+只读。删掉 `config.json` 等于回到默认：模型用默认 profile，端口重新分配。
+
+旧 cell 的 `agent.json` 里可能还留着 `runtime.port` / `model`（ADR-0032 / 0038 的旧形状）：
+它们不再被读取，启动时打一行警告。迁移就是把这两个字段搬进 `config.json` 并从 `agent.json` 删掉。
 
 ## 一条命令
 
@@ -112,7 +127,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 ## 运行契约
 
 1. **统一手势**：根目录固定有 `node start.js`。`start.js` 内部可改，但文件名与参数语义不变；外部工具只依赖这一个手势。`--build-only` 是附加参数，不带参数时行为不变。
-2. **端口**：`runtime.port` 是一等字段。缺省时绑临时端口，入口绑定成功后把实际端口写回 `agent.json`，此后每次启动沿用同一个端口；用户可以在设置页改，改完重启生效。显式端口被占用时报错退出，不静默换端口（重启时旧进程释放端口有一瞬间，启动器会重试约 2 秒）。
+2. **端口**：`config.json` 的 `port` 是一等字段。缺省时绑临时端口，入口绑定成功后把实际端口写回 `config.json`，此后每次启动沿用同一个端口；用户可以在设置页改，改完重启生效。显式端口被占用时报错退出，不静默换端口（重启时旧进程释放端口有一瞬间，启动器会重试约 2 秒）。
 3. **崩溃可见**：启动器与入口的 stdout/stderr（含构建失败）追加到 `.softlet/run.log`，超过 1 MiB 轮转成 `run.log.1`；`run.json` 记录 `starting / listening / exited` 与 exitCode/signal；同一 cell 的第二个实例拒绝启动。进程消失（`kill -9`、崩溃）后，残留的 `run.json` 会被下一次启动接管；文件本身被写坏也不影响启动。
 4. **依赖自包含**：`pnpm-workspace.yaml` 里 `nodeLinker: hoisted`，`node_modules` 是真实文件（`@softlet/*` 是 cell 内链接）；目录复制后断网仍能启动，不需要重装。
 
@@ -123,9 +138,9 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `GET /health`：还活着吗，以及名字、模型、密钥状态、`revision`、`running` 与 `bootId`（每次进程启动不同，页面据此判定“换了一代”）；
 - `POST /api/chat` + SSE：对话；
 - `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；
-- `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、密钥状态、`port`（manifest 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）与 `system`（本会话冻结的提示词 hash/时间，以及磁盘是否已改动）；
-- `PUT /api/model`：校验并写回 `agent.json` 的 `model`；下一轮对话生效。设置页的「图片输入」写的是 `inputModalities`，缺省视为 `["text", "image"]`；
-- `PUT /api/port`：校验 1…65535 并探测占用（正在用的那个除外），原子写回 `agent.json` 的 `runtime.port`，重启后生效；越界 400，被占用 409；
+- `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、密钥状态、`port`（manifest 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）与 `system`（本会话冻结的提示词 hash/时间，以及磁盘是否已改动），其中 `port` 是 `config.json` 里 pin 的值；
+- `PUT /api/model`：校验并写回 `config.json` 的 `model`；下一轮对话生效。设置页的「图片输入」写的是 `inputModalities`，缺省视为 `["text", "image"]`；
+- `PUT /api/port`：校验 1…65535 并探测占用（正在用的那个除外），原子写回 `config.json` 的 `port`，重启后生效；越界 400，被占用 409；
 - `POST /api/model/test`：用当前 profile 请求 `/models`，只测连接，不写配置；
 - `POST /api/system/reload`：重新渲染系统提示词并替换本会话的快照，返回 `{changed, hash}`；下一轮生效；
 - `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；页面靠 `/health.revision` 判断要不要提示刷新。回合进行中返回 409——agent 在本轮里用 `apply` 工具，不走这条 HTTP 路由；
@@ -163,8 +178,8 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 复制文件夹即可。可以裁剪、可以只取部分源码、可以带或清空 `data/`；不记录来源、不继承权限、不接受升级。
 
 `pnpm cell:new <dir>` 复制的集合是 **git 会管理的顶层项**（已跟踪 + 未跟踪但未被忽略），
-再并上 `node_modules`：被忽略的路径按定义是这台机器的临时状态，子代配置自己的；需要时用
-`--include a,b` 显式带回。子代继承源的 `.gitignore` 并补齐 cell 需要的条目，换新名字和临时
+再并上 `node_modules`：被忽略的路径按定义是这台机器的临时状态，子代配置自己的（`config.json`
+里的端口与模型同样不复制）；需要时用 `--include a,b` 显式带回。子代继承源的 `.gitignore` 并补齐 cell 需要的条目，换新名字和临时
 端口，做一次毫秒级结构检查（入口、源码包、依赖链接、身份、无嵌套仓库），再 `git init` 出
 一个新仓库并做初始提交。被忽略而跳过的顶层项会打印出来。
 

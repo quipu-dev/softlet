@@ -53,3 +53,4 @@
 | [0045](0045-copy-is-the-git-view.md) | 复制集合是 git 的视图，不是工作树 | 已接受 |
 | [0046](0046-durable-turn.md) | 回合是持久实体，可中断与续跑 | 已接受 |
 | [0047](0047-changing-the-session-core.md) | 改核心会话流程的规矩 | 已接受 |
+| [0048](0048-local-config.md) | 端口与模型是本地配置，agent.json 只放身份 | 已接受 |

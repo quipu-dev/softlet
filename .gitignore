@@ -8,6 +8,9 @@ tmp/
 .tmp/
 data/
 
+# local config (port, model) — not part of the software
+/config.json
+
 # local secrets
 .env
 .env.*
