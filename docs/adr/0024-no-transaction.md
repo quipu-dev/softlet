@@ -16,6 +16,8 @@ C3 把每轮写入放进候选世代，检查语法/启动/记忆/core 哈希后
 4. 删除 `POST /api/rollback`、`/api/transactions`、`cell rollback`、外壳“世代”页与 `transaction` SSE。
 5. core 指纹不再作为闸门；如果保留，只作识别，不参与决策。
 
+> 注记（ADR-0029）：本条中的 `app/` 已不存在；源码根是 `packages/`，产物根是 `dist/`。其余决定仍成立。
+
 ## 后果
 
 - 正面：循环与宿主大幅变薄；失败立刻可见；不再有“假通过”。

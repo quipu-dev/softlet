@@ -26,7 +26,6 @@ import {
   statSync,
   symlinkSync,
   unlinkSync,
-  watch,
   writeFileSync,
   writeSync
 } from "node:fs";

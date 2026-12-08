@@ -56,7 +56,6 @@ export type ChatEvent =
   | { type: "tool"; phase: "call"; name: string; arguments: unknown }
   | { type: "tool"; phase: "result"; name: string; ok: boolean; preview: string }
   | { type: "usage"; input?: number; output?: number }
-  | { type: "app/changed" }
   | { type: "done"; status: string; text: string }
   | { type: "error"; error: string };
 

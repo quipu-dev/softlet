@@ -11,7 +11,7 @@ describe("session records", () => {
     const dir = instance();
     const session = createSession(dir, "demo", { now: 1000 });
     session.append("turn/user", { text: "hi" }, { time: 1001 });
-    session.append("tool/call", { toolName: "read_page" }, { time: 1002 });
+    session.append("tool/call", { toolName: "read" }, { time: 1002 });
 
     const reopened = openSession(dir, session.id);
     expect(reopened.header).toMatchObject({ type: "session", version: 1, instanceId: "demo" });
@@ -22,8 +22,8 @@ describe("session records", () => {
   it("never appends the same kernel event twice", () => {
     const dir = instance();
     const session = createSession(dir, "demo");
-    session.append("tool/call", { toolName: "read_page" }, { eventId: "evt-1" });
-    session.append("tool/call", { toolName: "read_page" }, { eventId: "evt-1" });
+    session.append("tool/call", { toolName: "read" }, { eventId: "evt-1" });
+    session.append("tool/call", { toolName: "read" }, { eventId: "evt-1" });
 
     // A resumed run re-reads the same log; dedupe has to survive a reopen.
     const reopened = openSession(dir, session.id);

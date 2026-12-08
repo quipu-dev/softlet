@@ -6,7 +6,7 @@
  * Verifies the v2 contract without touching the repo: the folder carries its own
  * sources and dependencies, `node start.js` builds and serves it, and the
  * manifest, run trace and HTTP surface agree. `--live` adds the conversation
- * contract: two sessions stay apart, a real turn changes the app, an aborted
+ * contract: two sessions stay apart, a real turn writes into the cell, an aborted
  * turn leaves a notice, and history survives a restart.
  */
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
@@ -278,7 +278,7 @@ function walkSources(root: string): string[] {
     if (stat.size > 512 * 1024) return;
     files.push(path);
   };
-  for (const entry of ["agent.json", "package.json", "pnpm-workspace.yaml", "AGENTS.md", "start.js", "app", "packages"]) {
+  for (const entry of ["agent.json", "package.json", "pnpm-workspace.yaml", "AGENTS.md", "start.js", "packages"]) {
     const path = join(root, entry);
     if (existsSync(path)) walk(path);
   }

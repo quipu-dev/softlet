@@ -36,7 +36,7 @@ describe("thinking summary", () => {
 describe("tool summary", () => {
   it("names what the call was about", () => {
     expect(toolSummary("read", { path: "packages/cell-host/src/main.ts" })).toBe("packages/cell-host/src/main.ts");
-    expect(toolSummary("write", { path: "app/index.html", content: "x" })).toBe("app/index.html");
+    expect(toolSummary("write", { path: "packages/index.html", content: "x" })).toBe("packages/index.html");
     expect(toolSummary("edit", { path: "AGENTS.md" })).toBe("AGENTS.md");
     expect(toolSummary("shell", { command: "ls -la\npwd" })).toBe("ls -la");
   });
