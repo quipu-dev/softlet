@@ -48,11 +48,11 @@ export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: s
     ]
   },
   apply: {
-    snippet: "重建产物并让页面刷新；返回构建日志。",
+    snippet: "重建产物；返回构建日志。改完 packages/ 后调用；构建失败时旧产物继续服务。",
     guidelines: [
-      "改完一批源码再调用 apply，它会把构建错误原样返回；失败时页面保持旧版本。",
-      "apply 只重建产物；改了服务端路由或入口要再重启（POST /api/restart，启动器会自己把它带回来）。",
-      "回合进行中，人点页面上的 apply 会被拒绝（409）；你就在这一轮里，用 apply 工具，不要走 HTTP。"
+      "改完一批源码再调用 apply，它会把构建错误原样返回；失败时旧产物继续服务。",
+      "apply 只重建产物；改了宿主入口或路由要再重启，重启方式由界面提供。",
+      "apply 串行执行：另一个构建在进行时，它会等前一个结束。"
     ]
   }
 };
@@ -82,6 +82,17 @@ const JOB_TAIL_BYTES = 8 * 1024;
 /** How often a running command's output is pushed to the page. */
 const PROGRESS_INTERVAL_MS = 400;
 const MAX_SHELL_TIMEOUT_SECONDS = 86_400;
+
+/** The limits the tools enforce. `/api/contract` publishes these as facts. */
+export const CELL_LIMITS = {
+  readLines: MAX_READ_LINES,
+  readBytes: MAX_READ_BYTES,
+  writeBytes: MAX_WRITE,
+  shellLines: MAX_SHELL_LINES,
+  shellBytes: MAX_SHELL_BYTES,
+  shellTimeoutSeconds: MAX_SHELL_TIMEOUT_SECONDS,
+  jobs: MAX_JOBS
+} as const;
 
 export type CellToolsOptions = {
   cellRoot: string;

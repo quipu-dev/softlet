@@ -59,7 +59,7 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 - 改核心会话流程（`runner.ts`、`conversation.ts`、chat 路由）之前先读 ADR-0047：顺序固定、只增不改、不重启验证（`probe` / `loop:replay` / `test:e2e` / 副 cell），改前提交并备份 `data/`。
 - 改了服务端路由或入口还要重启：`POST /api/restart`，或设置 tab 的「重启并重建」——启动器重建产物并自己起下一代；页面连回来后提示刷新，由使用者点。
 - 没有文件监听：什么时候生效由 agent 决定，不是文件一动就重载。
-- 回合归宿主：页面关掉不会中止正在跑的回合，重开后靠轮询续看；停止是 `POST /api/stop`。
+- 回合归宿主：页面关掉不会中止正在跑的回合，重开后靠轮询续看；停止是 `POST /api/stop`。每个 session 最多一个回合，不同 session 可以同时跑；重启/崩溃后所有未完成回合都自动续跑，用户停掉的除外。
 - 改 `dist/` 会在下次启动时被源码重建覆盖。
 - 密钥只在文件夹外：环境变量 `DEEPSEEK_API_KEY`，或 `<home>/.config/softlet/credentials.env`。
 - 子代是 peer：`cell:new` 复制出独立的一份，身份由它自己的 `agent.json` 决定，初始提交是它的基线。修复在外部完成——读源码改好，或 `git checkout -- <file>` 回到基线。

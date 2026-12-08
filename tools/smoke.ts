@@ -44,6 +44,18 @@ try {
   if (typeof config.profile?.baseURL !== "string") throw new Error("config has no model base URL");
   if (config.key !== "missing" && config.key !== "configured") throw new Error("config has an invalid key state");
 
+  const contract = (await (await fetch(`${base}/api/contract`)).json()) as {
+    protocol?: number;
+    endpoints?: Array<{ method?: string; path?: string }>;
+    concurrency?: { turns?: string; autoResume?: string };
+  };
+  if (contract.protocol !== 1) throw new Error(`contract protocol is ${String(contract.protocol)}`);
+  if (contract.concurrency?.turns !== "per-session") throw new Error("contract does not describe per-session turns");
+  if (contract.concurrency?.autoResume !== "all") throw new Error("contract does not describe all-session auto-resume");
+  if (!contract.endpoints?.some((endpoint) => endpoint.method === "POST" && endpoint.path === "/api/chat")) {
+    throw new Error("contract has no chat endpoint");
+  }
+
   const ui = await fetch(`${base}/`);
   if (ui.status !== 200 || !(ui.headers.get("content-type") ?? "").includes("text/html")) {
     throw new Error(`shell not served: ${ui.status}`);

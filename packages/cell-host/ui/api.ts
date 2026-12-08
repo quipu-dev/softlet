@@ -9,7 +9,11 @@ export type Health = {
   key: "configured" | "missing";
   tools: string[];
   revision?: number;
+  /** The current session has an active turn. */
   running?: boolean;
+  /** Every session with an active turn; a client can show all of them. */
+  runningSessions?: string[];
+  turns?: Array<{ sessionId: string; turnId: string; startedAt: string }>;
   /** Identifies the serving process; a change means a new generation. */
   bootId?: string;
 };
@@ -55,7 +59,7 @@ export type Config = {
   system?: { hash?: string; frozenAt?: number; stale?: boolean };
 };
 
-export type SessionSummary = { id: string; title?: string; createdAt: number; records: number };
+export type SessionSummary = { id: string; title?: string; createdAt: number; records: number; running?: boolean };
 
 /** A picture stored in the cell, addressed by content. */
 export type ToolImage =

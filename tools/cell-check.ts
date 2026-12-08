@@ -74,9 +74,16 @@ try {
     check(health.core === undefined, "health still reports a core hash");
   }
 
+  // The shell is optional: an API-only cell is a cell too. Report what was
+  // served instead of turning the absence of HTML into a contract violation.
   const shell = await fetch(`${base}/`).catch(() => undefined);
-  check(shell?.status === 200, "the shell is served");
-  check((shell?.headers.get("content-type") ?? "").includes("text/html"), "the shell is html");
+  const shellStatus = shell?.status;
+  const shellType = shell?.headers.get("content-type") ?? "";
+  if (shellStatus === 200 && shellType.includes("text/html")) {
+    check(true, "the shell is html");
+  } else if (health?.ok !== true && shellStatus !== 200) {
+    problems.push("neither /health nor / is served");
+  }
 
   const history = (await json(`${base}/api/history`)) as { messages?: unknown[] } | undefined;
   if (history !== undefined) check(Array.isArray(history.messages), "history payload missing messages");

@@ -75,6 +75,8 @@ export class CellRunner {
       images?: ImageRef[];
       /** Continue a turn that was interrupted instead of starting a new one. */
       resume?: { turnId: string; attempt: number };
+      /** The host's turn id, so health can report it before the run settles. */
+      turnId?: string;
     }
   ): Promise<CellRunResult> {
     const apiKey = this.#apiKey;
@@ -85,7 +87,7 @@ export class CellRunner {
     const profile = this.#profile;
     const { session, cellRoot, emit, signal } = options;
     const runId = `run-${Date.now()}`;
-    const turnId = options.resume?.turnId ?? `turn-${Date.now()}`;
+    const turnId = options.resume?.turnId ?? options.turnId ?? `turn-${Date.now()}`;
     let draftId = 0;
     let draftText = "";
     let draftThinking = "";

@@ -65,6 +65,10 @@ function fakeModel(): Server {
         streamToolCall(response, script.tool);
         return;
       }
+      if (script.delayMs !== undefined) {
+        setTimeout(() => streamText(response, script.text ?? "probe ok"), script.delayMs);
+        return;
+      }
       streamText(response, script.text ?? "probe ok");
     });
   });
@@ -73,7 +77,8 @@ function fakeModel(): Server {
 const PROMPTS = {
   ticks: "run ticks",
   image: "look at the picture",
-  job: "job probe"
+  job: "job probe",
+  slow: "slow turn"
 } as const;
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -96,7 +101,7 @@ function lastUserParts(body: string): Array<Record<string, unknown>> {
  * Turn-local state: the current prompt is the last user message, and only tool
  * messages after it belong to this turn. History holds earlier ones.
  */
-function scriptFor(body: string): { tool?: ToolCall; text?: string } {
+function scriptFor(body: string): { tool?: ToolCall; text?: string; delayMs?: number } {
   type Message = { role?: string; content?: unknown };
   const messages = ((): Message[] => {
     try {
@@ -125,6 +130,9 @@ function scriptFor(body: string): { tool?: ToolCall; text?: string } {
   if (prompt.includes(PROMPTS.image)) {
     if (tools === 0) return { tool: { name: "read", arguments: { path: "probe-dot.png" } } };
     return { text: "image ok" };
+  }
+  if (prompt.includes(PROMPTS.slow)) {
+    return { text: "slow ok", delayMs: 5000 };
   }
   if (prompt.includes(PROMPTS.job)) {
     if (tools === 0) {
@@ -225,12 +233,24 @@ function readRun(file: string): Run | undefined {
   }
 }
 
-async function waitForPort(cell: string, child: ChildProcess, output: () => string, ms: number): Promise<number> {
+async function waitForPort(
+  cell: string,
+  child: ChildProcess,
+  output: () => string,
+  ms: number,
+  expectedPid?: number
+): Promise<number> {
   const deadline = Date.now() + ms;
   while (Date.now() < deadline) {
     if (child.exitCode !== null) throw new Error(`instance exited with ${child.exitCode}\n${output()}`);
     const run = readRun(join(cell, ".softlet", "run.json"));
-    if (run?.state === "listening" && typeof run.port === "number") return run.port;
+    if (
+      run?.state === "listening" &&
+      typeof run.port === "number" &&
+      (expectedPid === undefined || run.pid === expectedPid)
+    ) {
+      return run.port;
+    }
     await delay(50);
   }
   throw new Error(`instance never listened\n${output()}`);
@@ -238,14 +258,22 @@ async function waitForPort(cell: string, child: ChildProcess, output: () => stri
 
 type ChatTurn = { events: Array<Record<string, unknown>>; raw: string };
 
-async function chat(port: number, text: string, images?: string[]): Promise<ChatTurn> {
+async function chat(
+  port: number,
+  text: string,
+  options: { images?: string[]; session?: string } = {}
+): Promise<ChatTurn> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90_000);
   try {
     const response = await fetch(`http://127.0.0.1:${port}/api/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text, ...(images === undefined ? {} : { images }) }),
+      body: JSON.stringify({
+        text,
+        ...(options.images === undefined ? {} : { images: options.images }),
+        ...(options.session === undefined ? {} : { session: options.session })
+      }),
       signal: controller.signal
     });
     const raw = await response.text();
@@ -264,6 +292,29 @@ async function chat(port: number, text: string, images?: string[]): Promise<Chat
   } finally {
     clearTimeout(timer);
   }
+}
+
+async function newSession(port: number, title: string): Promise<string> {
+  const response = await fetch(`http://127.0.0.1:${port}/api/sessions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ title })
+  });
+  const body = (await response.json()) as { current?: string };
+  if (body.current === undefined || body.current === "") throw new Error("session was not created");
+  return body.current;
+}
+
+async function historyOf(port: number, session: string): Promise<{
+  messages?: Array<{ kind?: string; text?: string }>;
+  hasMore?: boolean;
+}> {
+  const response = await fetch(`http://127.0.0.1:${port}/api/history?session=${encodeURIComponent(session)}`);
+  if (!response.ok) throw new Error(`history ${response.status}`);
+  return (await response.json()) as {
+    messages?: Array<{ kind?: string; text?: string }>;
+    hasMore?: boolean;
+  };
 }
 
 async function post(port: number, path: string): Promise<number> {
@@ -384,6 +435,40 @@ try {
   check(usage?.cacheRead === 0, "chat: cache bucket is reported (0 here)");
   check(turn.events.find((event) => event.type === "done")?.status === "completed", "chat: turn completed");
 
+  // 1b. Sessions run independently: two slow turns overlap, the same session
+  // refuses a second one, and each history stays its own.
+  const sessionA = await newSession(port, "probe-a");
+  const sessionB = await newSession(port, "probe-b");
+  const slowA = chat(port, `${PROMPTS.slow} A`, { session: sessionA });
+  const slowB = chat(port, `${PROMPTS.slow} B`, { session: sessionB });
+  await delay(300);
+  const running = (await (await fetch(`http://127.0.0.1:${port}/health`)).json()) as {
+    runningSessions?: unknown;
+    turns?: unknown;
+  };
+  check(
+    Array.isArray(running.runningSessions) && running.runningSessions.length === 2,
+    `sessions: two turns run at once (${JSON.stringify(running.runningSessions)})`
+  );
+  check(Array.isArray(running.turns) && running.turns.length === 2, "sessions: health names both turns");
+  const busy = await fetch(`http://127.0.0.1:${port}/api/chat`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: "second", session: sessionA })
+  });
+  check(busy.status === 409, `sessions: the same session is refused while busy (${busy.status})`);
+  const [turnA, turnB] = await Promise.all([slowA, slowB]);
+  check(turnA.events.find((event) => event.type === "done")?.status === "completed", "sessions: first turn completed");
+  check(turnB.events.find((event) => event.type === "done")?.status === "completed", "sessions: second turn completed");
+  const historyA = await historyOf(port, sessionA);
+  const historyB = await historyOf(port, sessionB);
+  const textA = (historyA.messages ?? []).map((message) => message.text ?? "").join("\n");
+  const textB = (historyB.messages ?? []).map((message) => message.text ?? "").join("\n");
+  check(textA.includes(`${PROMPTS.slow} A`), "sessions: A keeps its own prompt");
+  check(textB.includes(`${PROMPTS.slow} B`), "sessions: B keeps its own prompt");
+  check(!textA.includes(`${PROMPTS.slow} B`), "sessions: A does not see B");
+  check(historyA.hasMore === false, "sessions: history reports no hidden tail");
+
   // 2. A shell turn: the kernel runs a real command and streams its output.
   const ticks = await chat(port, PROMPTS.ticks);
   const toolEvents = ticks.events.filter((event) => event.type === "tool");
@@ -433,7 +518,7 @@ try {
   const uploaded = (await upload.json()) as { image?: { id?: string } };
   check(typeof uploaded.image?.id === "string", "upload: the reply is a durable reference");
   if (typeof uploaded.image?.id === "string") {
-    const turnWithPicture = await chat(port, "贴了一张图", [uploaded.image.id]);
+    const turnWithPicture = await chat(port, "贴了一张图", { images: [uploaded.image.id] });
     const text = turnWithPicture.events.filter((event) => event.type === "text").map((event) => String(event.text)).join("");
     check(text === "probe ok", "upload: the turn ran with the picture attached");
     // The turn's own message, not an earlier one: the prompt has to carry the
@@ -506,6 +591,58 @@ try {
     | undefined;
   check(recorded?.total === 14, "history: the usage sample was persisted");
   check(recorded?.model === "probe", "history: the sample names the model");
+
+  // 5. Every open turn is restored after a crash, not just the current one.
+  // Two slow turns are in flight when the process dies; the next generation
+  // has to resume both. This is the all-session rule, not a "last active" pick.
+  if (!ui) {
+    const resumeA = await newSession(port, "resume-a");
+    const resumeB = await newSession(port, "resume-b");
+    const pendingA = chat(port, `${PROMPTS.slow} resume A`, { session: resumeA }).catch(() => undefined);
+    const pendingB = chat(port, `${PROMPTS.slow} resume B`, { session: resumeB }).catch(() => undefined);
+    await delay(300);
+    const running = (await (await fetch(`http://127.0.0.1:${port}/health`)).json()) as {
+      runningSessions?: unknown;
+    };
+    check(
+      Array.isArray(running.runningSessions) && running.runningSessions.length === 2,
+      "resume: both sessions are running before the crash"
+    );
+
+    const old = child;
+    if (old !== undefined) {
+      stopGroup(old);
+      const deadline = Date.now() + 3000;
+      while (old.exitCode === null && Date.now() < deadline) await delay(50);
+    }
+
+    const entry = join(ROOT, "dist", "cell-host", "main.js");
+    child = spawn(process.execPath, [entry], {
+      cwd: cell,
+      env: {
+        ...process.env,
+        SOFTLET_CELL_ROOT: cell,
+        SOFTLET_HOME: join(cell, "data"),
+        DEEPSEEK_API_KEY: "probe-key",
+        PORT: "0"
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true
+    });
+    child.stdout?.on("data", (chunk) => (output += String(chunk)));
+    child.stderr?.on("data", (chunk) => (output += String(chunk)));
+    const restartedPort = await waitForPort(cell, child, () => output, 20_000, child.pid);
+    await delay(6500);
+    const resumedA = await historyOf(restartedPort, resumeA);
+    const resumedB = await historyOf(restartedPort, resumeB);
+    const noticed = (items: { messages?: Array<{ kind?: string; text?: string }> }): boolean =>
+      (items.messages ?? []).some(
+        (message) => message.kind === "notice" && (message.text ?? "").includes("上一轮在写到一半时被打断")
+      );
+    check(noticed(resumedA), "resume: session A continued after the crash");
+    check(noticed(resumedB), "resume: session B continued after the crash");
+    await Promise.allSettled([pendingA, pendingB]);
+  }
 
   if (ui) {
     const cdpUrl = process.env.CDP_URL ?? "http://127.0.0.1:9222";

@@ -135,17 +135,18 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 
 软件可以选择提供，也可以不提供：
 
-- `GET /health`：还活着吗，以及名字、模型、密钥状态、`revision`、`running` 与 `bootId`（每次进程启动不同，页面据此判定“换了一代”）；
-- `POST /api/chat` + SSE：对话；
-- `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；
+- `GET /health`：还活着吗，以及名字、模型、密钥状态、`revision`、`running`（当前 session）、`runningSessions`、`turns` 与 `bootId`（每次进程启动不同，页面据此判定“换了一代”）；
+- `GET /api/contract`：这个 cell 的接口事实（协议版本、端点、事件、游标、限制、错误码）；它属于这个软件，不是平台协议；
+- `POST /api/chat` + SSE：对话；body 可带 `session`，缺省落到当前 session；同一 session 已有回合时 409 `session_busy`，不同 session 可以同时运行；
+- `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；history 带 `hasMore`/`nextCursor`，默认返回完整日志，不静默截断；
 - `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、密钥状态、`port`（manifest 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）与 `system`（本会话冻结的提示词 hash/时间，以及磁盘是否已改动），其中 `port` 是 `config.json` 里 pin 的值；
 - `PUT /api/model`：校验并写回 `config.json` 的 `model`；下一轮对话生效。设置页的「图片输入」写的是 `inputModalities`，缺省视为 `["text", "image"]`；
 - `PUT /api/port`：校验 1…65535 并探测占用（正在用的那个除外），原子写回 `config.json` 的 `port`，重启后生效；越界 400，被占用 409；
 - `POST /api/model/test`：用当前 profile 请求 `/models`，只测连接，不写配置；
 - `POST /api/system/reload`：重新渲染系统提示词并替换本会话的快照，返回 `{changed, hash}`；下一轮生效；
-- `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；页面靠 `/health.revision` 判断要不要提示刷新。回合进行中返回 409——agent 在本轮里用 `apply` 工具，不走这条 HTTP 路由；
-- `POST /api/stop`：停止当前回合；没有任何回合在跑时返回 409；
-- `POST /api/sessions/resume`：继续被停止的回合；没有可续跑的回合、或另一个回合正在跑时返回 409；
+- `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；构建串行排队，运行中的回合继续使用旧产物，新产物由下一次启动加载；页面靠 `/health.revision` 判断要不要提示刷新；
+- `POST /api/stop`：停止指定（缺省当前）session 的回合；该 session 没有回合在跑时返回 409；
+- `POST /api/sessions/resume`：继续指定（缺省当前）session 被停止的回合；没有可续跑的回合、或该 session 已有回合在跑时返回 409；不同 session 可以同时续跑；
 - `POST /api/restart`：以 `75` 退出，启动器据此重建并起下一代；被别的进程直接启动时，就只是一次退出。页面把请求记成“重启中”，等 `/health.bootId` 变化后提示刷新；
 - `GET /api/attachment/<id>`：按内容 id 返回附件字节，可长期缓存（同一 id 的字节永不改变）；
 - `POST /api/attach`：接收图片字节，规范化并存为附件，返回引用；聊天时用 `{text, images: [id]}` 引用它；
@@ -153,14 +154,17 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - 任意业务 API。
 
 **回合归宿主，不归连接**：页面关掉、刷新、换标签都不会中断正在跑的回合；宿主把流式正文按
-≤400ms 追加成 `assistant/partial` 草稿，页面重开后靠 `/health.running` 轮询续看。
+≤400ms 追加成 `assistant/partial` 草稿，页面重开后靠 `/health.runningSessions` 轮询续看。
+一个宿主进程里，每个 session 最多一个活动回合；不同 session 各自独立，不共享全局 `busy`。
 
 **回合有生命周期**：`turn/start` 开启，`message/*`、`tool/*`、`assistant/partial` 归它，`turn/end`
 关闭；被中断另有 `turn/interrupt`（`user` / `restart` / `crash`），续跑写 `turn/resume`。记录只增
 不改，旧代码读新日志仍能工作。`POST /api/stop` 是**暂停**：`turn/end` 记 `interrupted`，页面给
-「继续」，宿主不自动续跑。进程被杀或崩溃留下的未闭合回合，下次启动补一条 `turn/interrupt` 并自动
-续跑（同一回合最多 2 次）；续跑时未写完的正文是最后一条 assistant 消息，后面跟一条 `role: "user"`
-的运行时通知，原 prompt 不重发。未配对的工具调用补一条「结果未知」的工具结果，恢复因此是**至多
+「继续」，用户停掉的回合宿主不自动续跑。进程被杀或崩溃留下的未闭合回合，下次启动补一条
+`turn/interrupt` 并自动续跑；`restart` / `crash` 的所有 open 回合都会恢复，不设全局并发上限、
+不排队（同一回合最多 2 次，这是崩溃重试上限，不是并发策略）。`POST /api/restart` 在退出 75 前
+写 `.softlet/restart`，下次启动据此区分 `restart` 与 `crash`。续跑时未写完的正文是最后一条
+assistant 消息，后面跟一条 `role: "user"` 的运行时通知，原 prompt 不重发。未配对的工具调用补一条「结果未知」的工具结果，恢复因此是**至多
 一次**（ADR-0024 无事务），不承诺恰好一次。
 
 **回复的渲染**：assistant 气泡按 GFM 渲染 markdown（raw HTML 保持文本，链接新开页），带完成时间

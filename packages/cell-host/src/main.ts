@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { promisify } from "node:util";
-import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,7 +20,8 @@ import { historyItems } from "./history.js";
 import { listModels, parsePort, readManifest, type CellManifest } from "./models.js";
 import { configPath, readConfig, resolveProfile, writeConfigModel, writeConfigPort, type CellConfig } from "./config.js";
 import { CellRunner, type CellProfile } from "./runner.js";
-import { isOpen, isResumable, lastTurn, type TurnState } from "./turn.js";
+import { isOpen, isResumable, lastTurn, MAX_AUTO_RESUME, type TurnState } from "./turn.js";
+import { buildContract } from "./contract.js";
 import { CELL_TOOL_NAMES, type ApplyResult } from "./tools.js";
 import { createAttachmentStore } from "./attachments.js";
 import { buildSystemPrompt } from "./prompt.js";
@@ -47,7 +48,30 @@ const dataDir = process.env.SOFTLET_HOME ?? join(CELL_ROOT, manifest.data ?? "da
 /** Pictures the model has seen live here, immutably; `data/` is the cell's memory. */
 const attachments = createAttachmentStore(dataDir);
 const port = Number(process.env.PORT ?? localConfig.port ?? 0);
-let session = currentSession(dataDir, manifest.name);
+
+/**
+ * One in-memory `SessionFile` per session. Opening a second instance of the
+ * same file would give two record caches two different views of the log; the
+ * registry is the single writer.
+ */
+const sessions = new Map<string, SessionFile>();
+function register(file: SessionFile): SessionFile {
+  sessions.set(file.id, file);
+  return file;
+}
+let session = register(currentSession(dataDir, manifest.name));
+
+/** The session a request names, or the current one when it names none. */
+function sessionOf(id: unknown): SessionFile {
+  if (typeof id !== "string" || id === "") return session;
+  const known = sessions.get(id);
+  if (known !== undefined) return known;
+  try {
+    return register(openSession(dataDir, id));
+  } catch {
+    throw new HttpError(404, "session_not_found");
+  }
+}
 
 /** The port actually bound; 0 until `listen` reports it. */
 let actualPort = 0;
@@ -78,8 +102,14 @@ const bootId = randomUUID();
  * anything else, this is simply how the process ends.
  */
 const RESTART_EXIT = 75;
-let busy = false;
-let active: AbortController | undefined;
+
+/**
+ * One active turn per session. Different sessions run at the same time; the
+ * same session never does. This is a correctness boundary, not a concurrency
+ * limit: every open turn is restored after a restart.
+ */
+type ActiveTurn = { controller: AbortController; turnId: string; startedAt: number };
+const turns = new Map<string, ActiveTurn>();
 
 /**
  * Rebuild the artifacts through the launcher and report what happened. The
@@ -99,7 +129,7 @@ const MIME: Record<string, string> = {
   ".json": "application/json; charset=utf-8"
 };
 
-async function applyBuild(): Promise<ApplyResult> {
+async function runBuild(): Promise<ApplyResult> {
   try {
     const { stdout, stderr } = await run(process.execPath, [join(CELL_ROOT, "start.js"), "--build-only"], {
       cwd: CELL_ROOT,
@@ -115,24 +145,37 @@ async function applyBuild(): Promise<ApplyResult> {
   }
 }
 
+/**
+ * Builds are a global write path: two `start.js --build-only` runs would
+ * replace `dist/` under each other. Calls queue behind the previous one, so
+ * every turn's `apply` tool gets a complete build and a truthful log.
+ */
+let buildQueue: Promise<unknown> = Promise.resolve();
+function applyBuild(): Promise<ApplyResult> {
+  const next = buildQueue.then(runBuild);
+  buildQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
 let runner = new CellRunner({ name: manifest.name, apiKey, profile, onApply: applyBuild, attachments });
 
 function rebuildRunner(): void {
   runner = new CellRunner({ name: manifest.name, apiKey, profile, onApply: applyBuild, attachments });
 }
 
-/** How many times one turn may be continued automatically before it stops. */
-const MAX_AUTO_RESUME = 2;
-
 /**
  * Continue an interrupted turn, without a reader attached. Events are still
  * recorded in the session, so a page that polls `/api/history` sees the run.
+ *
+ * Every open turn gets its own task; one failure must not stop the others.
  */
 async function resumeTurn(file: SessionFile, turn: TurnState): Promise<void> {
-  if (busy || !runner.ready) return;
-  busy = true;
+  if (turns.has(file.id) || !runner.ready) return;
   const controller = new AbortController();
-  active = controller;
+  turns.set(file.id, { controller, turnId: turn.turnId, startedAt: Date.now() });
   try {
     await runner.run(turn.text, {
       session: file,
@@ -141,34 +184,84 @@ async function resumeTurn(file: SessionFile, turn: TurnState): Promise<void> {
       signal: controller.signal,
       resume: { turnId: turn.turnId, attempt: turn.attempts + 1 }
     });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.warn(`[cell] resume of ${turn.turnId} in ${file.id} failed: ${message}`);
+    file.append("message/notice", { text: `续跑中止：${message}` }, { eventId: `${turn.turnId}:resume-error` });
+    // `run` normally closes the turn; an error before it did leaves it open,
+    // which would make the next boot resume it again. Close it here.
+    const after = lastTurn(file.records());
+    if (after !== undefined && isOpen(after)) {
+      file.append(
+        "turn/end",
+        { turnId: after.turnId, status: "failed", reason: "error" },
+        { eventId: `${after.turnId}:end` }
+      );
+    }
   } finally {
-    busy = false;
-    active = undefined;
+    turns.delete(file.id);
   }
 }
 
 /**
  * A turn the process did not finish is an interrupt, not a silence: close it
- * with a reason so the log says what happened, then continue it if it was cut
- * off by the host rather than stopped by the reader.
+ * with a reason so the log says what happened, then continue every open turn
+ * that was cut off by the host rather than stopped by the reader.
+ *
+ * The restart marker is written by `POST /api/restart` before the process
+ * exits; without it the next boot cannot tell a requested restart from a crash.
+ * All tasks start together — no queue, no global cap. The set of open turns is
+ * the state the user had; the host restores it, it does not choose among it.
  */
 async function reclaimInterruptedTurns(): Promise<void> {
+  const restartMarker = join(CELL_ROOT, ".softlet", "restart");
+  let reason: "restart" | "crash" = "crash";
+  if (existsSync(restartMarker)) {
+    reason = "restart";
+    rmSync(restartMarker, { force: true });
+  }
+
   for (const summary of listSessions(dataDir)) {
-    const file = summary.id === session.id ? session : openSession(dataDir, summary.id);
+    let file: SessionFile;
+    try {
+      file = sessions.get(summary.id) ?? register(openSession(dataDir, summary.id));
+    } catch (error) {
+      console.warn(`[cell] cannot open session ${summary.id}: ${error instanceof Error ? error.message : String(error)}`);
+      continue;
+    }
+
     let turn = lastTurn(file.records());
     if (turn === undefined) continue;
     if (isOpen(turn)) {
-      file.append("turn/interrupt", { turnId: turn.turnId, reason: "crash" });
-      file.append("turn/end", { turnId: turn.turnId, status: "interrupted", reason: "crash" });
+      file.append("turn/interrupt", { turnId: turn.turnId, reason }, { eventId: `${turn.turnId}:interrupt` });
+      file.append(
+        "turn/end",
+        { turnId: turn.turnId, status: "interrupted", reason },
+        { eventId: `${turn.turnId}:end` }
+      );
       turn = lastTurn(file.records()) ?? turn;
     }
     if (!isResumable(turn)) continue;
     // A stop is the reader's brake: it is resumable by hand, never on boot.
-    if (summary.id !== session.id || turn.end?.reason === "user") continue;
-    if (turn.attempts >= MAX_AUTO_RESUME || busy || !runner.ready) continue;
-    console.log(`[cell] continuing interrupted turn ${turn.turnId} (attempt ${turn.attempts + 1})`);
-    await resumeTurn(file, turn);
-    break;
+    if (turn.end?.reason === "user") continue;
+    if (turn.attempts >= MAX_AUTO_RESUME) {
+      file.append(
+        "message/notice",
+        { text: `自动续跑已停止：这个回合已经续跑 ${turn.attempts} 次。` },
+        { eventId: `${turn.turnId}:resume-limit` }
+      );
+      continue;
+    }
+    if (!runner.ready) {
+      file.append(
+        "message/notice",
+        { text: "自动续跑跳过：没有配置 API key。" },
+        { eventId: `${turn.turnId}:resume-no-key` }
+      );
+      continue;
+    }
+    console.log(`[cell] continuing interrupted turn ${turn.turnId} in ${summary.id} (attempt ${turn.attempts + 1})`);
+    void resumeTurn(file, turn);
   }
 }
 
@@ -306,9 +399,11 @@ function systemInfo(): { hash?: string; frozenAt?: number; stale: boolean } {
 
 async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (!runner.ready) throw new HttpError(503, "no_api_key");
-  if (busy) throw new HttpError(409, "another_turn_is_running");
 
   const body = await readJson(req);
+  const target = sessionOf(body?.session);
+  if (turns.has(target.id)) throw new HttpError(409, "session_busy");
+
   const text = typeof body?.text === "string" ? body.text.trim() : "";
   const ids = Array.isArray(body?.images) ? body.images.filter((id): id is string => typeof id === "string") : [];
   if (text === "" && ids.length === 0) throw new HttpError(400, "text_required");
@@ -320,7 +415,9 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
     })
   );
 
-  busy = true;
+  const turnId = `turn-${Date.now()}-${randomUUID().slice(0, 8)}`;
+  const controller = new AbortController();
+  turns.set(target.id, { controller, turnId, startedAt: Date.now() });
   res.writeHead(200, {
     "content-type": "text/event-stream; charset=utf-8",
     "cache-control": "no-cache",
@@ -329,24 +426,29 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
   });
   res.write("retry: 1500\n\n");
   // The run belongs to the host: a client that goes away only stops receiving.
-  // Stopping is an explicit `POST /api/stop`.
-  const controller = new AbortController();
-  active = controller;
+  // Stopping is an explicit `POST /api/stop` for that session.
   const emit = (event: Record<string, unknown>): void => {
     if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(event)}\n\n`);
   };
 
   try {
-    await runner.run(text, { session, cellRoot: CELL_ROOT, emit, signal: controller.signal, images });
+    await runner.run(text, {
+      session: target,
+      cellRoot: CELL_ROOT,
+      emit,
+      signal: controller.signal,
+      images,
+      turnId
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     // The turn's failure has to be visible outside the browser too.
     console.warn(`[cell] turn aborted: ${message}`);
-    session.append("message/notice", { text: `这一轮中止：${message}` });
+    target.append("message/notice", { text: `这一轮中止：${message}` });
     emit({ type: "error", error: message });
   } finally {
-    busy = false;
-    active = undefined;
+    const held = turns.get(target.id);
+    if (held?.controller === controller) turns.delete(target.id);
     if (!res.writableEnded) res.end();
   }
 }
@@ -366,8 +468,30 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       tools: [...CELL_TOOL_NAMES],
       revision,
       bootId,
-      running: busy
+      // The current session's truth, for the single-transcript page; the full
+      // set is a fact too, so a multi-session client does not have to guess.
+      running: turns.has(session.id),
+      runningSessions: [...turns.keys()],
+      turns: [...turns.entries()].map(([sessionId, turn]) => ({
+        sessionId,
+        turnId: turn.turnId,
+        startedAt: new Date(turn.startedAt).toISOString()
+      }))
     });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/contract") {
+    send(
+      res,
+      200,
+      buildContract({
+        name: manifest.name,
+        version: manifest.version ?? "0.1.0",
+        ...(runner.ready ? { model: profile.model } : {}),
+        tools: [...CELL_TOOL_NAMES]
+      })
+    );
     return;
   }
 
@@ -491,35 +615,44 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   }
 
   if (req.method === "GET" && url.pathname === "/api/history") {
+    const target = sessionOf(url.searchParams.get("session"));
     send(res, 200, {
       cell: manifest.name,
-      messages: historyItems(session.records())
+      session: target.id,
+      messages: historyItems(target.records()),
+      // Explicit facts instead of a silent subset: the full log is returned,
+      // so there is no hidden truncation to discover later.
+      hasMore: false,
+      nextCursor: null
     });
     return;
   }
 
   if (req.method === "GET" && url.pathname === "/api/sessions") {
-    send(res, 200, { current: session.id, sessions: listSessions(dataDir) });
+    send(res, 200, {
+      current: session.id,
+      sessions: listSessions(dataDir).map((summary) => ({ ...summary, running: turns.has(summary.id) }))
+    });
     return;
   }
 
   if (req.method === "POST" && url.pathname === "/api/sessions") {
-    if (busy) throw new HttpError(409, "another_turn_is_running");
     const body = await readJson(req);
     const title = typeof body?.title === "string" ? body.title.trim() : "";
-    session = createSession(dataDir, manifest.name);
+    session = register(createSession(dataDir, manifest.name));
     if (title !== "") session.append("session/title", { title });
     send(res, 201, { current: session.id });
     return;
   }
 
   if (req.method === "POST" && url.pathname === "/api/sessions/delete") {
-    if (busy) throw new HttpError(409, "another_turn_is_running");
     const body = await readJson(req);
     const id = typeof body?.id === "string" ? body.id : "";
     if (id === "") throw new HttpError(400, "id_required");
+    if (turns.has(id)) throw new HttpError(409, "session_busy");
     try {
       deleteSession(dataDir, id);
+      sessions.delete(id);
       send(res, 200, { ok: true });
     } catch (error) {
       throw new HttpError(400, error instanceof Error ? error.message : String(error));
@@ -528,25 +661,24 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   }
 
   if (req.method === "POST" && url.pathname === "/api/sessions/resume") {
-    if (busy) throw new HttpError(409, "another_turn_is_running");
-    const turn = lastTurn(session.records());
+    const body = await readJson(req);
+    const target = sessionOf(body?.session);
+    if (turns.has(target.id)) throw new HttpError(409, "session_busy");
+    const turn = lastTurn(target.records());
     if (turn === undefined || !isResumable(turn)) throw new HttpError(409, "nothing_to_resume");
     // The run outlives this request, exactly like a chat turn: the reply only
     // says the continuation started.
-    void resumeTurn(session, turn).catch((error: unknown) => {
-      console.warn(`[cell] resume failed: ${error instanceof Error ? error.message : String(error)}`);
-    });
-    send(res, 200, { ok: true, turnId: turn.turnId });
+    void resumeTurn(target, turn);
+    send(res, 200, { ok: true, session: target.id, turnId: turn.turnId });
     return;
   }
 
   if (req.method === "POST" && url.pathname === "/api/sessions/select") {
-    if (busy) throw new HttpError(409, "another_turn_is_running");
     const body = await readJson(req);
     const id = typeof body?.id === "string" ? body.id : "";
     if (id === "") throw new HttpError(400, "id_required");
     try {
-      session = selectSession(dataDir, id);
+      session = register(selectSession(dataDir, id));
       send(res, 200, { current: session.id });
     } catch (error) {
       throw new HttpError(404, error instanceof Error ? error.message : String(error));
@@ -560,14 +692,18 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   }
 
   if (req.method === "POST" && url.pathname === "/api/stop") {
+    const body = await readJson(req);
+    const target = sessionOf(body?.session);
+    const active = turns.get(target.id);
     if (active === undefined) throw new HttpError(409, "no_turn_is_running");
-    active.abort();
-    send(res, 200, { ok: true });
+    active.controller.abort();
+    send(res, 200, { ok: true, session: target.id, turnId: active.turnId });
     return;
   }
 
   if (req.method === "POST" && url.pathname === "/api/apply") {
-    if (busy) throw new HttpError(409, "another_turn_is_running");
+    // Builds are serialized inside applyBuild; a running turn keeps using the
+    // old artifact, exactly like the page does.
     const result = await applyBuild();
     send(res, result.ok ? 200 : 500, result);
     return;
@@ -583,7 +719,15 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (req.method === "POST" && url.pathname === "/api/restart") {
     // Leaving with RESTART_EXIT is a request the launcher honours: it rebuilds
     // and starts the cell again, so the page comes back on its own. Started any
-    // other way, exit 75 is just an exit.
+    // other way, exit 75 is just an exit. The marker is how the next boot tells
+    // a requested restart from a crash; do not abort the turns here, or their
+    // `turn/end` would say "user" and auto-resume would skip them.
+    try {
+      mkdirSync(join(CELL_ROOT, ".softlet"), { recursive: true });
+      writeFileSync(join(CELL_ROOT, ".softlet", "restart"), `${new Date().toISOString()}\n`);
+    } catch (error) {
+      console.warn(`[cell] could not write restart marker: ${error instanceof Error ? error.message : String(error)}`);
+    }
     send(res, 200, { ok: true, note: "restarting; the launcher rebuilds and comes back" });
     setTimeout(() => process.exit(RESTART_EXIT), 50);
     return;

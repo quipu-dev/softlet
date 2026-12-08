@@ -1,0 +1,110 @@
+/**
+ * What this cell's HTTP surface is, as facts.
+ *
+ * The contract is the cell's own interface, not a platform protocol: it names
+ * the endpoints, the event shapes, the limits and the error codes a client can
+ * rely on. It deliberately contains no capability booleans, no view hints and
+ * no "render this" instructions — presentation is the client's judgement.
+ *
+ * A contract that lies is worse than no contract. Keep this in step with
+ * `main.ts`; `contract.test.ts` asserts the facts that are easy to drift.
+ */
+import { CELL_LIMITS } from "./tools.js";
+import { MAX_AUTO_RESUME } from "./turn.js";
+
+export const CONTRACT_VERSION = 1;
+
+export type ContractInput = {
+  name: string;
+  version: string;
+  model?: string;
+  tools: readonly string[];
+};
+
+export type Endpoint = {
+  method: "GET" | "POST" | "PUT";
+  path: string;
+  request?: string;
+  response: string;
+};
+
+export type EventDescription = {
+  type: string;
+  fields: readonly string[];
+};
+
+const ENDPOINTS: readonly Endpoint[] = [
+  { method: "GET", path: "/health", response: "ok, cell, version, planner, model, key, tools, revision, bootId, running, runningSessions, turns" },
+  { method: "GET", path: "/api/contract", response: "protocol, cell, tools, concurrency, endpoints, events, history, limits, errors" },
+  { method: "GET", path: "/api/config", response: "name, version, profile, key, port, actualPort, contextWindow, revision, system" },
+  { method: "PUT", path: "/api/port", request: "port", response: "port" },
+  { method: "PUT", path: "/api/model", request: "profile", response: "profile" },
+  { method: "POST", path: "/api/model/test", request: "profile?", response: "ok, models, latencyMs, error" },
+  { method: "GET", path: "/api/attachment/:id", response: "image bytes" },
+  { method: "POST", path: "/api/attach", request: "image bytes", response: "image" },
+  { method: "GET", path: "/api/raw", request: "path", response: "file bytes" },
+  { method: "GET", path: "/api/history", request: "session?", response: "cell, session, messages, hasMore, nextCursor" },
+  { method: "GET", path: "/api/sessions", response: "current, sessions" },
+  { method: "POST", path: "/api/sessions", request: "title?", response: "current" },
+  { method: "POST", path: "/api/sessions/delete", request: "id", response: "ok" },
+  { method: "POST", path: "/api/sessions/resume", request: "session?", response: "ok, session, turnId" },
+  { method: "POST", path: "/api/sessions/select", request: "id", response: "current" },
+  { method: "POST", path: "/api/chat", request: "session?, text, images?", response: "text/event-stream of events" },
+  { method: "POST", path: "/api/stop", request: "session?", response: "ok, session, turnId" },
+  { method: "POST", path: "/api/apply", response: "ok, revision, log" },
+  { method: "POST", path: "/api/system/reload", response: "changed, hash, frozenAt?" },
+  { method: "POST", path: "/api/restart", response: "ok, note" }
+];
+
+const EVENTS: readonly EventDescription[] = [
+  { type: "text", fields: ["text"] },
+  { type: "thinking", fields: ["text"] },
+  { type: "tool", fields: ["phase", "name", "arguments | text | ok, preview, image?, sourcePath?"] },
+  { type: "usage", fields: ["input?", "output?", "total?", "cacheRead?", "cacheWrite?", "uncached?", "reasoning?", "estimated?"] },
+  { type: "done", fields: ["status", "text"] },
+  { type: "error", fields: ["error"] }
+];
+
+export type Contract = {
+  protocol: number;
+  cell: { name: string; version: string; model?: string };
+  tools: readonly string[];
+  concurrency: {
+    turns: "per-session";
+    sameSession: "409";
+    autoResume: "all";
+    maxAttemptsPerTurn: number;
+  };
+  endpoints: readonly Endpoint[];
+  events: readonly EventDescription[];
+  history: { cursor: "seq"; hasMore: "boolean"; nextCursor: "string | null" };
+  limits: typeof CELL_LIMITS & { requestBodyBytes: number; imageBytes: number };
+  errors: readonly number[];
+};
+
+export function buildContract(input: ContractInput): Contract {
+  return {
+    protocol: CONTRACT_VERSION,
+    cell: {
+      name: input.name,
+      version: input.version,
+      ...(input.model === undefined ? {} : { model: input.model })
+    },
+    tools: [...input.tools],
+    concurrency: {
+      turns: "per-session",
+      sameSession: "409",
+      autoResume: "all",
+      maxAttemptsPerTurn: MAX_AUTO_RESUME
+    },
+    endpoints: ENDPOINTS,
+    events: EVENTS,
+    history: { cursor: "seq", hasMore: "boolean", nextCursor: "string | null" },
+    limits: {
+      ...CELL_LIMITS,
+      requestBodyBytes: 1_000_000,
+      imageBytes: 64 * 1024 * 1024
+    },
+    errors: [400, 403, 404, 405, 409, 413, 500, 503]
+  };
+}

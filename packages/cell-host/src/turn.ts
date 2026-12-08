@@ -8,6 +8,14 @@
  */
 import type { SessionRecord } from "@softlet/session";
 
+/**
+ * How many times one turn may be continued automatically before it stops.
+ * This is a per-turn crash-loop bound, not a concurrency policy: every open
+ * turn is restored; a turn that already crashed the process twice is closed
+ * with a notice and left for the reader to resume by hand.
+ */
+export const MAX_AUTO_RESUME = 2;
+
 export type TurnEnd = { status: string; reason?: string };
 
 export type TurnState = {

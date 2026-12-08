@@ -54,3 +54,5 @@
 | [0046](0046-durable-turn.md) | 回合是持久实体，可中断与续跑 | 已接受 |
 | [0047](0047-changing-the-session-core.md) | 改核心会话流程的规矩 | 已接受 |
 | [0048](0048-local-config.md) | 端口与模型是本地配置，agent.json 只放身份 | 已接受 |
+| [0049](0049-per-session-turns.md) | 回合按 session 并发，重启恢复全部打开回合 | 已接受 |
+| [0050](0050-api-contract.md) | 接口契约是事实，不是平台协议 | 已接受 |

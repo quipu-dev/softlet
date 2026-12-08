@@ -267,19 +267,24 @@ export function App() {
     void postJson("/api/sessions/resume").catch(() => undefined);
   };
 
+  // The page has one visible transcript. Switching it while a stream is open
+  // would mix two sessions' events; the API supports it, the view does not yet.
   const newSession = async (): Promise<void> => {
+    if (streaming) return;
     await postJson("/api/sessions");
     await refreshSessions();
     await loadHistory();
   };
 
   const selectSession = async (id: string): Promise<void> => {
+    if (streaming) return;
     await postJson("/api/sessions/select", { id });
     await refreshSessions();
     await loadHistory();
   };
 
   const deleteSession = async (id: string): Promise<void> => {
+    if (streaming) return;
     await postJson("/api/sessions/delete", { id });
     await refreshSessions();
     await loadHistory();
