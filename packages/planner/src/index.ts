@@ -11,29 +11,3 @@ export {
 export { DEFAULT_MODEL_PROFILE, parseModelProfile } from "./profile.js";
 export type { ModelProfile, ModelProvider, ProfileParseResult, ReasoningMode } from "./profile.js";
 export { currentRunSignal, runSignal, withRunSignal } from "./signal.js";
-
-import type { Action, AgentContext, Planner } from "@softlet/kernel";
-
-export type ScriptPlannerOptions = {
-  /** Build the reply text. Defaults to echoing the task input. */
-  reply?: (context: AgentContext) => string;
-  now?: () => string;
-  nextId?: () => string;
-};
-
-/**
- * Scripted planner for tests and for hosts without credentials. No model call,
- * no tools, one `final_answer` per step.
- */
-export function createScriptPlanner(options: ScriptPlannerOptions = {}): Planner {
-  const now = options.now ?? (() => new Date().toISOString());
-  let counter = 0;
-  const nextId = options.nextId ?? (() => `action-${++counter}`);
-
-  return {
-    plan(context: AgentContext): Action {
-      const content = options.reply?.(context) ?? `received: ${context.task.input}`;
-      return { id: nextId(), type: "final_answer", content, createdAt: now() };
-    }
-  };
-}
