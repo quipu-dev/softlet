@@ -3,6 +3,7 @@ import {
   getJson,
   postJson,
   saveModel as saveModelRequest,
+  savePort as savePortRequest,
   streamChat,
   testModel as testModelRequest,
   type ChatEvent,
@@ -216,6 +217,12 @@ export function App() {
 
   const testModel = (profile: ModelProfile): Promise<ModelTestResult> => testModelRequest(profile);
 
+  const savePort = async (port: number): Promise<number> => {
+    const body = await savePortRequest(port);
+    setConfig((current) => (current === undefined ? current : { ...current, port: body.port }));
+    return body.port;
+  };
+
   const restart = async (): Promise<void> => {
     await postJson("/api/restart").catch(() => undefined);
     setError("cell 正在退出。重新运行 node start.js 让它带着新代码回来。");
@@ -252,6 +259,7 @@ export function App() {
           onDelete: deleteSession
         }}
         onSaveModel={saveModel}
+        onSavePort={savePort}
         onTestModel={testModel}
         onRestart={restart}
       />

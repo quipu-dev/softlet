@@ -20,6 +20,7 @@ export function SettingsPane({
   theme,
   onTheme,
   onSave,
+  onSavePort,
   onTest,
   onRestart
 }: {
@@ -27,6 +28,7 @@ export function SettingsPane({
   theme: Theme;
   onTheme: (theme: Theme) => void;
   onSave: (profile: ModelProfile) => Promise<ModelProfile>;
+  onSavePort: (port: number) => Promise<number>;
   onTest: (profile: ModelProfile) => Promise<ModelTestResult>;
   onRestart: () => Promise<void>;
 }) {
@@ -34,6 +36,8 @@ export function SettingsPane({
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [savingPort, setSavingPort] = useState(false);
+  const [portDraft, setPortDraft] = useState("");
   const [notice, setNotice] = useState<Notice | undefined>(undefined);
   const [models, setModels] = useState<string[]>([]);
 
@@ -43,6 +47,11 @@ export function SettingsPane({
     // `dirty` is intentionally not a dependency: a config refresh must not
     // overwrite an unsaved edit, but saving should move the draft forward.
   }, [config]);
+
+  useEffect(() => {
+    const current = config?.port ?? config?.actualPort;
+    if (current !== undefined) setPortDraft(String(current));
+  }, [config?.port, config?.actualPort]);
 
   const update = (patch: Partial<ModelProfile>): void => {
     setDraft((current) => (current === undefined ? current : { ...current, ...patch }));
@@ -99,6 +108,23 @@ export function SettingsPane({
       setNotice({ text: messageOf(error), tone: "warn" });
     }
   };
+
+  const savePort = async (): Promise<void> => {
+    if (savingPort) return;
+    setSavingPort(true);
+    setNotice({ text: "保存端口中…", tone: "muted" });
+    try {
+      const port = await onSavePort(Number(portDraft));
+      setPortDraft(String(port));
+      setNotice({ text: `已保存端口 ${port}，重启后生效`, tone: "ok" });
+    } catch (error) {
+      setNotice({ text: messageOf(error), tone: "warn" });
+    } finally {
+      setSavingPort(false);
+    }
+  };
+
+  const portChanged = Number(portDraft) !== config?.port;
 
   const profile = draft;
   return (
@@ -222,6 +248,34 @@ export function SettingsPane({
               浅色
             </button>
           </div>
+        </section>
+
+        <section className="cell-section">
+          <h2>运行</h2>
+          <label className="cell-field">
+            <span>启动端口</span>
+            <input
+              aria-label="启动端口"
+              type="number"
+              min={1}
+              max={65535}
+              step={1}
+              placeholder="自动"
+              value={portDraft}
+              onChange={(event) => setPortDraft(event.target.value)}
+            />
+          </label>
+          <p className="cell-note">
+            {config?.actualPort === undefined ? "" : `当前运行在 ${config.actualPort}；`}保存后重启生效。
+          </p>
+          <button
+            type="button"
+            className="cell-button"
+            onClick={() => void savePort()}
+            disabled={savingPort || !portChanged || Number(portDraft) < 1}
+          >
+            保存端口
+          </button>
         </section>
 
         <section className="cell-section">

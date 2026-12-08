@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_MODEL_PROFILE } from "@softlet/planner";
-import { listModels, resolveProfile, writeManifestModel } from "./models.js";
+import { listModels, parsePort, resolveProfile, writeManifestModel, writeManifestPort } from "./models.js";
 
 const scratch = join(process.cwd(), "tmp");
 const directories: string[] = [];
@@ -77,8 +77,33 @@ describe("model profile in agent.json", () => {
     });
   });
 
-  it("lists provider models once, in order", async () => {
-    const fetchMock = vi.fn(async () => {
+  it("pins the port without dropping the entry or the model", () => {
+    const file = temporaryManifest();
+    writeFileSync(
+      file,
+      `${JSON.stringify(
+        {
+          manifestVersion: 2,
+          name: "cell",
+          runtime: { entry: "dist/cell-host/main.js" },
+          model: { model: "deepseek-chat" }
+        },
+        null,
+        2
+      )}\n`
+    );
+
+    writeManifestPort(file, 4319);
+
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      manifestVersion: 2,
+      name: "cell",
+      runtime: { entry: "dist/cell-host/main.js", port: 4319 },
+      model: { model: "deepseek-chat" }
+    });
+  });
+
+  it("lists provider models once, in order", async () => {    const fetchMock = vi.fn(async () => {
       return new Response(
         JSON.stringify({ data: [{ id: "deepseek-chat" }, { id: "deepseek-chat" }, { id: "deepseek-reasoner" }] }),
         { status: 200, headers: { "content-type": "application/json" } }
@@ -94,5 +119,20 @@ describe("model profile in agent.json", () => {
       "https://api.example.com/models",
       expect.objectContaining({ headers: { authorization: "Bearer secret" } })
     );
+  });
+});
+
+describe("port input", () => {
+  it("accepts an integer in range, including a numeric string from a form", () => {
+    expect(parsePort(4319)).toEqual({ ok: true, port: 4319 });
+    expect(parsePort("4319")).toEqual({ ok: true, port: 4319 });
+    expect(parsePort(1)).toEqual({ ok: true, port: 1 });
+    expect(parsePort(65535)).toEqual({ ok: true, port: 65535 });
+  });
+
+  it("rejects out-of-range, fractional and empty values", () => {
+    for (const value of [0, 65536, -1, 4319.5, "", "  ", true, null, undefined]) {
+      expect(parsePort(value).ok).toBe(false);
+    }
   });
 });

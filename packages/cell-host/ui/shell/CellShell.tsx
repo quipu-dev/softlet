@@ -91,6 +91,7 @@ export type CellShellProps = {
     onDelete: (id: string) => Promise<void>;
   };
   onSaveModel: (profile: ModelProfile) => Promise<ModelProfile>;
+  onSavePort: (port: number) => Promise<number>;
   onTestModel: (profile: ModelProfile) => Promise<ModelTestResult>;
   onRestart: () => Promise<void>;
 };
@@ -101,7 +102,7 @@ export function CellShell(props: CellShellProps) {
   const [theme, setTheme] = useState<Theme>(readTheme);
   const [mounted, setMounted] = useState(false);
   const viewport = useViewport();
-  const dock = useDock(useCallback(() => setOpen(true), []));
+  const dock = useDock(useCallback(() => setOpen((current) => !current), []));
 
   useEffect(() => setMounted(true), []);
 
@@ -137,6 +138,9 @@ export function CellShell(props: CellShellProps) {
         style={panelStyle}
         chat={
           <Chat
+            // The draft lives under a per-session storage key, so a new session
+            // id (including the first one that arrives after mount) must remount.
+            key={props.chat.sessionId}
             sessionId={props.chat.sessionId}
             items={props.chat.items}
             streaming={props.chat.streaming}
@@ -162,6 +166,7 @@ export function CellShell(props: CellShellProps) {
             theme={theme}
             onTheme={setTheme}
             onSave={props.onSaveModel}
+            onSavePort={props.onSavePort}
             onTest={props.onTestModel}
             onRestart={props.onRestart}
           />

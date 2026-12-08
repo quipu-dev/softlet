@@ -36,6 +36,10 @@ export type Config = {
   version: string;
   profile: ModelProfile;
   key: "configured" | "missing";
+  /** The port pinned in `agent.json`, when one is. */
+  port?: number;
+  /** Port this process is listening on right now. */
+  actualPort?: number;
   revision?: number;
 };
 
@@ -105,6 +109,11 @@ export async function putJson<T>(url: string, body?: unknown): Promise<T> {
 
 export async function saveModel(profile: ModelProfile): Promise<{ profile: ModelProfile }> {
   return putJson<{ profile: ModelProfile }>("/api/model", { profile });
+}
+
+/** Pin the port `agent.json` starts on; it takes effect on the next restart. */
+export async function savePort(port: number): Promise<{ port: number }> {
+  return putJson<{ port: number }>("/api/port", { port });
 }
 
 export async function testModel(profile: ModelProfile): Promise<ModelTestResult> {

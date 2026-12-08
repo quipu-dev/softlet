@@ -7,7 +7,7 @@ export function FloatingBall({ open, dock }: { open: boolean; dock: Dock }) {
       className="cell-ball"
       data-open={open}
       data-dragging={dock.dragging}
-      aria-label={open ? "对话已打开" : "打开对话"}
+      aria-label={open ? "关闭对话" : "打开对话"}
       aria-expanded={open}
       aria-controls="cell-panel"
       onPointerDown={dock.onPointerDown}

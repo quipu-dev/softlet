@@ -7,6 +7,7 @@
  */
 import { execFile } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer as createNetServer } from "node:net";
 import { promisify } from "node:util";
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -15,7 +16,15 @@ import { fileURLToPath } from "node:url";
 import { createSession, currentSession, deleteSession, listSessions, selectSession } from "@softlet/session";
 import { parseModelProfile } from "@softlet/planner";
 import { historyItems } from "./history.js";
-import { listModels, readManifest, resolveProfile, writeManifestModel, type CellManifest } from "./models.js";
+import {
+  listModels,
+  parsePort,
+  readManifest,
+  resolveProfile,
+  writeManifestModel,
+  writeManifestPort,
+  type CellManifest
+} from "./models.js";
 import { CellRunner, type CellProfile } from "./runner.js";
 import { CELL_TOOL_NAMES, type ApplyResult } from "./tools.js";
 
@@ -32,6 +41,18 @@ const shellRoot =
 const dataDir = process.env.SOFTLET_HOME ?? join(CELL_ROOT, manifest.data ?? "data");
 const port = Number(process.env.PORT ?? manifest.runtime?.port ?? 0);
 let session = currentSession(dataDir, manifest.name);
+
+/** The port actually bound; 0 until `listen` reports it. */
+let actualPort = 0;
+
+/** Is anything else able to take this port right now? */
+async function portIsFree(port: number): Promise<boolean> {
+  return new Promise((done) => {
+    const probe = createNetServer();
+    probe.once("error", () => done(false));
+    probe.listen(port, "127.0.0.1", () => probe.close(() => done(true)));
+  });
+}
 
 let profile: CellProfile = resolveProfile(manifest);
 
@@ -240,8 +261,28 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       version: manifest.version ?? "0.1.0",
       profile,
       key: apiKey === undefined ? "missing" : "configured",
+      port: manifest.runtime?.port,
+      actualPort,
       revision
     });
+    return;
+  }
+
+  if (req.method === "PUT" && url.pathname === "/api/port") {
+    const body = await readJson(req);
+    const parsed = parsePort(body?.port);
+    if (!parsed.ok) throw new HttpError(400, parsed.errors.join("；"));
+    // The port we already hold is taken by us; anything else has to be free.
+    if (parsed.port !== actualPort && !(await portIsFree(parsed.port))) {
+      throw new HttpError(409, `端口 ${parsed.port} 已被占用`);
+    }
+    try {
+      writeManifestPort(manifestPath, parsed.port);
+    } catch (error) {
+      throw new HttpError(500, `无法写入 agent.json：${error instanceof Error ? error.message : String(error)}`);
+    }
+    manifest = readManifest(manifestPath);
+    send(res, 200, { port: parsed.port });
     return;
   }
 
@@ -380,6 +421,19 @@ const server: Server = createServer((req, res) => {
 server.listen(port, "127.0.0.1", () => {
   const address = server.address();
   const actual = typeof address === "object" && address !== null ? address.port : port;
+  actualPort = actual;
+  // First start: the manifest has no port yet, so keep the one the OS gave us.
+  // From here on this cell comes back on the same port unless the settings page
+  // says otherwise. The launcher may instead pass an explicit PORT.
+  if (typeof manifest.runtime?.port !== "number") {
+    try {
+      writeManifestPort(manifestPath, actual);
+      manifest = readManifest(manifestPath);
+      console.log(`[cell] pinned runtime.port ${actual} in agent.json`);
+    } catch (error) {
+      console.warn(`[cell] could not pin runtime.port: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
   // The launcher reports `starting`; the running cell reports its real address.
   // Fields it does not own (the restart counter) are carried over.
   const runFile = join(CELL_ROOT, ".softlet", "run.json");

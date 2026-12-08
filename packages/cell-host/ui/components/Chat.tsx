@@ -101,9 +101,9 @@ export function Chat(props: {
               submit();
             }
           }}
-          placeholder="说说要改什么"
+          placeholder={busy ? "正在运行，可以先写下一条草稿…" : "说说要改什么"}
+          aria-label={busy ? "下一轮草稿（回合进行中不能发送）" : "说说要改什么"}
           rows={3}
-          disabled={busy}
         />
         {busy ? (
           <button className="stop" onClick={props.onStop}>

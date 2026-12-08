@@ -29,7 +29,7 @@
 | `name` | 是 | 细胞名 |
 | `version` | 否 | 软件版本 |
 | `runtime.entry` | 是 | 产物里的入口，相对 cell 根，例如 `dist/cell-host/main.js` |
-| `runtime.port` | 否 | 端口；缺省绑定临时端口并写运行痕迹 |
+| `runtime.port` | 否 | 启动端口；缺省时让系统分配，入口绑定后把实际端口写回 manifest |
 | `source` / `out` / `data` | 否 | 路径覆盖，默认 `packages` / `dist` / `data` |
 | `model.*` | 否 | 模型 profile（`provider/baseURL/model/reasoning/temperature/maxOutputTokens`）；不含密钥 |
 
@@ -91,7 +91,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 ## 运行契约
 
 1. **统一手势**：根目录固定有 `node start.js`。`start.js` 内部可改，但文件名与参数语义不变；外部工具只依赖这一个手势。`--build-only` 是附加参数，不带参数时行为不变。
-2. **端口**：`runtime.port` 可选。缺省绑定临时端口，把实际地址写入 `.softlet/run.json`；显式端口被占用时报错退出，不静默换端口。
+2. **端口**：`runtime.port` 是一等字段。缺省时绑临时端口，入口绑定成功后把实际端口写回 `agent.json`，此后每次启动沿用同一个端口；用户可以在设置页改，改完重启生效。显式端口被占用时报错退出，不静默换端口（重启时旧进程释放端口有一瞬间，启动器会重试约 2 秒）。
 3. **崩溃可见**：启动器与入口的 stdout/stderr（含构建失败）追加到 `.softlet/run.log`，超过 1 MiB 轮转成 `run.log.1`；`run.json` 记录 `starting / listening / exited` 与 exitCode/signal；同一 cell 的第二个实例拒绝启动。进程消失（`kill -9`、崩溃）后，残留的 `run.json` 会被下一次启动接管；文件本身被写坏也不影响启动。
 4. **依赖自包含**：`pnpm-workspace.yaml` 里 `nodeLinker: hoisted`，`node_modules` 是真实文件（`@softlet/*` 是 cell 内链接）；目录复制后断网仍能启动，不需要重装。
 
@@ -102,10 +102,11 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `GET /health`：还活着吗，以及名字、模型、密钥状态；
 - `POST /api/chat` + SSE：对话；
 - `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；
-- `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile 与密钥状态；
+- `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、密钥状态、`port`（manifest 里 pin 的值）与 `actualPort`（当前在听的端口）；
 - `PUT /api/model`：校验并写回 `agent.json` 的 `model`；下一轮对话生效；
+- `PUT /api/port`：校验 1…65535 并探测占用（正在用的那个除外），原子写回 `agent.json` 的 `runtime.port`，重启后生效；越界 400，被占用 409；
 - `POST /api/model/test`：用当前 profile 请求 `/models`，只测连接，不写配置；
-- `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；页面靠 `/health.revision` 判断要不要刷新；
+- `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；页面靠 `/health.revision` 判断要不要刷新。回合进行中返回 409——agent 在本轮里用 `apply` 工具，不走这条 HTTP 路由；
 - `POST /api/stop`：停止当前回合；没有任何回合在跑时返回 409；
 - `POST /api/restart`：正常退出，由外部重新拉起（不是恢复通道）；
 - 任意业务 API。

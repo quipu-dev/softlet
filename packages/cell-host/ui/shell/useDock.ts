@@ -47,7 +47,7 @@ export type Dock = {
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
 };
 
-export function useDock(onOpen: () => void): Dock {
+export function useDock(onToggle: () => void): Dock {
   const [state, setState] = useState<DockState>(load);
   const [dragging, setDragging] = useState(false);
   const start = useRef({ x: 0, y: 0, dx: 0, dy: 0 });
@@ -119,7 +119,7 @@ export function useDock(onOpen: () => void): Dock {
         // ignore
       }
       if (!moved.current) {
-        onOpen();
+        onToggle();
         return;
       }
       setState((current) => {
@@ -128,7 +128,7 @@ export function useDock(onOpen: () => void): Dock {
         return next;
       });
     },
-    [dragging, onOpen, save]
+    [dragging, onToggle, save]
   );
 
   const onPointerCancel = useCallback((): void => {
@@ -139,9 +139,9 @@ export function useDock(onOpen: () => void): Dock {
     (event: React.MouseEvent<HTMLButtonElement>): void => {
       // Browsers synthesize a click with detail 0 for keyboard and assistive
       // technology activation. Pointer clicks were already handled on pointerup.
-      if (event.detail === 0) onOpen();
+      if (event.detail === 0) onToggle();
     },
-    [onOpen]
+    [onToggle]
   );
 
   return {

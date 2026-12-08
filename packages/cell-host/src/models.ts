@@ -47,13 +47,31 @@ export function resolveProfile(manifest: CellManifest): ModelProfile {
  * are read from disk first so an external edit is not silently reverted.
  */
 export function writeManifestModel(file: string, profile: ModelProfile): void {
+  patchManifest(file, (manifest) => ({ ...manifest, model: profile }));
+}
+
+/** Pin the port the manifest should start on; the next start honours it. */
+export function writeManifestPort(file: string, port: number): void {
+  patchManifest(file, (manifest) => ({ ...manifest, runtime: { ...manifest.runtime, port } }));
+}
+
+/** A port from JSON input: an integer in 1…65535, or the reasons it is not. */
+export function parsePort(value: unknown): { ok: true; port: number } | { ok: false; errors: string[] } {
+  const port = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  if (typeof port !== "number" || !Number.isInteger(port)) return { ok: false, errors: ["端口必须是整数"] };
+  if (port < 1 || port > 65535) return { ok: false, errors: ["端口必须在 1…65535 之间"] };
+  return { ok: true, port };
+}
+
+/** Read → patch → write beside the original → rename. The single write path. */
+function patchManifest(file: string, patch: (manifest: CellManifest) => CellManifest): void {
   const manifest = readManifest(file);
   const temporary = join(
     dirname(file),
     `.${basename(file)}.tmp-${process.pid}-${Date.now().toString(36)}`
   );
   try {
-    writeFileSync(temporary, `${JSON.stringify({ ...manifest, model: profile }, null, 2)}\n`);
+    writeFileSync(temporary, `${JSON.stringify(patch(manifest), null, 2)}\n`);
     renameSync(temporary, file);
   } catch (error) {
     try {
