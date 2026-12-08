@@ -217,6 +217,8 @@ function build() {
   // in the same log as the entry's output.
   mkdirSync(SOFTLET, { recursive: true });
   const log = openSync(LOG_FILE, "a");
+  // Resolve workspace packages against the staging root while building.
+  linkPackages(stage);
 
   for (const pkg of packages) {
     const stageDir = join(stage, basename(pkg.dir));
@@ -236,6 +238,7 @@ function build() {
         );
         closeSync(log);
         rmSync(stage, { recursive: true, force: true });
+        linkPackages();
         return false;
       }
     }
@@ -253,6 +256,7 @@ function build() {
     renameSync(join(stage, basename(pkg.dir)), outDir);
   }
   rmSync(stage, { recursive: true, force: true });
+  linkPackages();
   return true;
 }
 
@@ -269,18 +273,34 @@ function writeArtifactManifest(pkg, outDir) {
   writeFileSync(join(outDir, "package.json"), `${JSON.stringify(artifact, null, 2)}\n`);
 }
 
-function linkPackages() {
-  const scope = join(CELL, "node_modules", "@softlet");
-  mkdirSync(scope, { recursive: true });
+/**
+ * Point `node_modules/@softlet/*` at one artifact root.
+ *
+ * The build points them at the staging root first: a package that compiles
+ * against a newly added field must see the sibling that was just built, not
+ * yesterday's `dist/`. After the swap they point at `dist/` again.
+ */
+function linkPackages(root = outRoot) {
+  // pnpm gives every package its own node_modules/@softlet links, and those
+  // are what a package's own tsc resolves. Leaving them on `dist/` would make
+  // a build compile against yesterday's declarations.
+  const scopes = [join(CELL, "node_modules", "@softlet")];
   for (const pkg of packages) {
-    const link = join(scope, basename(pkg.dir));
-    // unlink, not rm: a link whose artifact was deleted is dangling.
-    try {
-      unlinkSync(link);
-    } catch {
-      // nothing to replace
+    const scope = join(pkg.dir, "node_modules", "@softlet");
+    if (existsSync(scope)) scopes.push(scope);
+  }
+  for (const scope of scopes) {
+    mkdirSync(scope, { recursive: true });
+    for (const pkg of packages) {
+      const link = join(scope, basename(pkg.dir));
+      // unlink, not rm: a link whose artifact was deleted is dangling.
+      try {
+        unlinkSync(link);
+      } catch {
+        // nothing to replace
+      }
+      symlinkSync(relative(dirname(link), join(root, basename(pkg.dir))), link, "dir");
     }
-    symlinkSync(relative(dirname(link), outDirOf(pkg)), link, "dir");
   }
 }
 
