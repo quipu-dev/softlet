@@ -7,12 +7,17 @@
  * The copy is checked for repo references, rebuilt from its own sources, then
  * booted, directly edited and (with --live) driven by a real model — all inside
  * an environment that has no repo path and no inherited secrets.
+ *
+ * The copy set is the same one `cell:new` uses (ADR-0045): tracked files plus
+ * untracked non-ignored files plus `node_modules`, with VCS internals and run
+ * traces dropped. A detached check should not carry local indexes either.
  */
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { topLevelCopySet, type CopySet } from "./copy-set.js";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -45,14 +50,40 @@ const temp = join(cell, ".detach-tmp");
 const bwrap = canBwrap();
 let server: ChildProcess | undefined;
 
+/** VCS internals, run traces and the scratch dirs this tool creates. */
+const DROPPED = [".git", ".softlet", ".detach-home", ".detach-tmp"];
+let copySet: CopySet;
+try {
+  copySet = topLevelCopySet(source, { dropped: DROPPED, keep: ["node_modules"] });
+} catch (error) {
+  console.error(`cell:detach: ${error instanceof Error ? error.message : String(error)}`);
+  process.exit(2);
+}
+if (copySet.source === "fallback") {
+  console.warn("cell:detach: source is not a git checkout; copying everything except the dropped entries");
+}
+
 try {
   cpSync(source, cell, {
     recursive: true,
     preserveTimestamps: true,
     verbatimSymlinks: true,
-    filter: (path) =>
-      !path.includes(`${sep}.softlet${sep}`) && !path.includes(`${sep}.detach-`) && !path.includes(`${sep}.git${sep}`)
+    filter: (path) => {
+      const rel = relative(source, path);
+      if (rel === "") return true;
+      const relative_ = rel.split(sep);
+      if (relative_.some((segment) => DROPPED.includes(segment) || segment.startsWith(".detach-"))) return false;
+      return copySet.allow === undefined ? true : copySet.allow.has(relative_[0] ?? "");
+    }
   });
+  if (copySet.skipped.length > 0) {
+    steps.push(`ok   copy skips ignored: ${copySet.skipped.join(", ")}`);
+  }
+  // pnpm records absolute project paths in these; the copy names the source
+  // machine, and `start.js` regenerates both on the next start.
+  for (const name of [".pnpm-workspace-state-v1.json", ".modules.yaml"]) {
+    rmSync(join(cell, "node_modules", name), { force: true });
+  }
   mkdirSync(home, { recursive: true });
   mkdirSync(temp, { recursive: true });
 
@@ -62,7 +93,14 @@ try {
   for (const file of walk(cell)) {
     const stat = lstatSync(file);
     if (stat.isSymbolicLink()) {
-      const resolved = realpathSync(file);
+      // Dependencies link to `dist/`, which the copy does not ship: a dangling
+      // link is expected here as long as it resolves inside the copy.
+      let resolved: string;
+      try {
+        resolved = realpathSync(file);
+      } catch {
+        resolved = resolve(dirname(file), readlinkSync(file));
+      }
       if (resolved !== cell && !resolved.startsWith(cell + sep)) escaped.push(`${relative(cell, file)} -> ${resolved}`);
       continue;
     }
