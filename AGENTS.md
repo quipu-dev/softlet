@@ -36,8 +36,9 @@ pnpm verify              # build + typecheck + 源码 typecheck + 测试 + e2e +
 ## 造一个 cell
 
 ```sh
-pnpm cell:new <dir> --name <name>        # 复制自己：源码、文档、tools、tests、依赖
+pnpm cell:new <dir> --name <name>        # 复制 git 视图（已跟踪 + 未跟踪未忽略）+ 依赖
 pnpm cell:new <dir> --name <name> --drop tools,tests
+pnpm cell:new <dir> --name <name> --include .env.example  # 被忽略但确实要带走
 pnpm cell:new <dir> --name <name> --no-git
 pnpm cell:new <dir> --name <name> --smoke # 创建后立即构建并启动一次
 pnpm cell:check <dir> [--live]           # 契约 + 启动 + 可选真模型

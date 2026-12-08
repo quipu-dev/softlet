@@ -50,3 +50,4 @@
 | [0042](0042-restart-is-a-new-boot.md) | 重启由 bootId 判定，反馈只有一个面 | 已接受 |
 | [0043](0043-images-enter-context.md) | 图片进上下文，不按年龄裁剪 | 已接受 |
 | [0044](0044-frozen-system-prompt.md) | 系统提示词按会话冻结 | 已接受 |
+| [0045](0045-copy-is-the-git-view.md) | 复制集合是 git 的视图，不是工作树 | 已接受 |

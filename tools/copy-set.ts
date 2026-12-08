@@ -1,0 +1,81 @@
+/**
+ * What travels when a cell is copied.
+ *
+ * A new cell is clean: the software is what git would ship. Ignored paths are,
+ * by definition, per-cell scratch — memory, build output, local configuration
+ * like `.env` — and a child configures its own. Copying them would leak one
+ * machine's state into another and, for a path that is itself a repository,
+ * put a gitlink in the child's first commit.
+ *
+ * Installed dependencies are the one deliberate exception: a cell carries its
+ * `node_modules` so it boots without an install (ADR-0026).
+ *
+ * The set is top-level and comes from one `git ls-files` pass, so an ignore
+ * rule anywhere in the stack (`.gitignore`, `.git/info/exclude`, the global
+ * excludes file) is honoured without re-implementing git's matcher.
+ */
+import { spawnSync } from "node:child_process";
+import { readdirSync } from "node:fs";
+
+export type CopySet = {
+  /** Top-level names to copy; absent when the source is not a git checkout. */
+  allow?: Set<string>;
+  /** Top-level names present but not copied, for a visible summary. */
+  skipped: string[];
+  source: "git" | "fallback";
+};
+
+export type CopySetOptions = {
+  /** Never copied, whatever git says (history, memory, artifacts). */
+  dropped: Iterable<string>;
+  /** Copied even though git ignores them (installed dependencies). */
+  keep: Iterable<string>;
+  /** Extra top-level names to copy, for ignored files a reader really wants. */
+  include?: Iterable<string>;
+};
+
+/** Decide the top-level copy set for one cell folder. */
+export function topLevelCopySet(root: string, options: CopySetOptions): CopySet {
+  const dropped = new Set(options.dropped);
+  const present = readdirSync(root);
+  const tracked = gitTopLevel(root);
+
+  // An empty checkout (no commits yet) is not an authority; keep the file
+  // filter that worked before instead of copying nothing.
+  if (tracked === undefined || tracked.size === 0) {
+    return { skipped: [], source: "fallback" };
+  }
+
+  const allow = new Set([...tracked, ...options.keep].filter((entry) => !dropped.has(entry)));
+  for (const entry of options.include ?? []) {
+    if (!present.includes(entry)) throw new Error(`--include: ${entry} is not in ${root}`);
+    allow.add(entry);
+  }
+
+  const skipped = present.filter((entry) => !dropped.has(entry) && !allow.has(entry)).sort();
+  return { allow, skipped, source: "git" };
+}
+
+/** Tracked files plus untracked, non-ignored files, projected to top level. */
+function gitTopLevel(root: string): Set<string> | undefined {
+  const inside = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
+    cwd: root,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"]
+  });
+  if (inside.status !== 0 || inside.stdout.trim() !== "true") return undefined;
+
+  const listed = spawnSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+    cwd: root,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024
+  });
+  if (listed.status !== 0) return undefined;
+
+  const top = new Set<string>();
+  for (const path of listed.stdout.split("\0")) {
+    if (path === "") continue;
+    top.add(path.split("/")[0] ?? path);
+  }
+  return top;
+}

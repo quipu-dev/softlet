@@ -1,12 +1,14 @@
 /**
  * Copy this cell into a new one.
  *
- *   pnpm cell:new <target> [--name name] [--drop a,b] [--no-git] [--smoke]
+ *   pnpm cell:new <target> [--name name] [--drop a,b] [--include a,b] [--no-git] [--smoke]
  *
- * The copy carries sources, docs, tools, tests and installed dependencies; it
- * drops version-control internals, artifacts and memory, takes a new name and an
- * ephemeral port, and starts a fresh repository so a broken copy can be read and
- * reverted from outside. No lineage is recorded: the copy is a peer.
+ * The copy carries what git would ship plus installed dependencies: tracked
+ * files, untracked files that are not ignored, and `node_modules`. Ignored
+ * paths are per-cell scratch (memory, artifacts, local configuration), so a
+ * new cell starts clean and configures its own. The copy takes a new name and
+ * an ephemeral port and starts a fresh repository so a broken copy can be read
+ * and reverted from outside. No lineage is recorded: the copy is a peer.
  *
  * Creating is not accepting: `cell:new` checks the copy's structure (entry,
  * source packages, dependency links, identity) and leaves the first build to
@@ -16,6 +18,7 @@ import { cpSync, existsSync, lstatSync, readFileSync, readdirSync, readlinkSync,
 import { spawn, spawnSync } from "node:child_process";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { topLevelCopySet, type CopySet } from "./copy-set.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -42,7 +45,15 @@ data/
 !.env.example
 `;
 
-type Options = { target: string; name: string; drop: string[]; git: boolean; smoke: boolean };
+type Options = {
+  target: string;
+  name: string;
+  drop: string[];
+  /** Ignored paths a reader really wants to carry anyway. */
+  include: string[];
+  git: boolean;
+  smoke: boolean;
+};
 
 function fail(message: string): never {
   console.error(`cell:new: ${message}`);
@@ -53,6 +64,7 @@ function parseArgs(argv: string[]): Options {
   const positional: string[] = [];
   let name: string | undefined;
   let drop: string[] = [];
+  let include: string[] = [];
   let git = true;
   let smoke = false;
 
@@ -66,6 +78,10 @@ function parseArgs(argv: string[]): Options {
       const value = argv[++index];
       if (value === undefined || value === "") fail("--drop needs a value");
       drop = value.split(",").map((entry) => entry.trim()).filter((entry) => entry !== "");
+    } else if (arg === "--include") {
+      const value = argv[++index];
+      if (value === undefined || value === "") fail("--include needs a value");
+      include = value.split(",").map((entry) => entry.trim()).filter((entry) => entry !== "");
     } else if (arg === "--no-git") {
       git = false;
     } else if (arg === "--smoke") {
@@ -78,18 +94,35 @@ function parseArgs(argv: string[]): Options {
   }
 
   const target = positional[0];
-  if (target === undefined) fail("usage: pnpm cell:new <dir> [--name name] [--drop a,b] [--no-git] [--smoke]");
+  if (target === undefined) {
+    fail("usage: pnpm cell:new <dir> [--name name] [--drop a,b] [--include a,b] [--no-git] [--smoke]");
+  }
   if (positional.length > 1) fail("one target directory at a time");
 
   const resolved = resolve(target);
   if (resolved === ROOT || resolved.startsWith(ROOT + sep)) fail("target must be outside this cell");
   if (existsSync(resolved) && readdirSync(resolved).length > 0) fail(`${resolved} is not empty`);
 
-  return { target: resolved, name: name ?? basename(resolved), drop, git, smoke };
+  return { target: resolved, name: name ?? basename(resolved), drop, include, git, smoke };
 }
 
 const options = parseArgs(process.argv.slice(2));
 const dropped = new Set([...DROPPED, ...options.drop]);
+
+/** The software is what git ships; dependencies ride along (ADR-0026). */
+let copySet: CopySet;
+try {
+  copySet = topLevelCopySet(ROOT, {
+    dropped,
+    keep: ["node_modules"],
+    ...(options.include.length === 0 ? {} : { include: options.include })
+  });
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error));
+}
+if (copySet.source === "fallback") {
+  console.warn("cell:new: not a git checkout; copying everything except the dropped entries");
+}
 
 function copy(): void {
   cpSync(ROOT, options.target, {
@@ -98,8 +131,9 @@ function copy(): void {
     filter: (path) => {
       const rel = relative(ROOT, path);
       if (rel === "") return true;
-      if (dropped.has(rel.split(sep)[0] ?? "")) return false;
-      return !rel.endsWith(".tsbuildinfo");
+      if (rel.endsWith(".tsbuildinfo")) return false;
+      const first = rel.split(sep)[0] ?? "";
+      return copySet.allow === undefined ? !dropped.has(first) : copySet.allow.has(first);
     }
   });
 }
@@ -130,7 +164,22 @@ function reidentify(): void {
   pkg.name = `cell-${options.name}`;
   writeFileSync(packagePath, `${JSON.stringify(pkg, null, 2)}\n`);
 
-  writeFileSync(join(options.target, ".gitignore"), IGNORE);
+  ensureIgnore();
+}
+
+/**
+ * The child inherits the source's ignore rules and gains the entries a cell
+ * needs. Overwriting would drop project-specific rules — and the source's
+ * rules are part of the software.
+ */
+function ensureIgnore(): void {
+  const file = join(options.target, ".gitignore");
+  const current = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const known = new Set(current.split("\n").map((line) => line.trim()));
+  const missing = IGNORE.split("\n").filter((line) => line !== "" && !known.has(line.trim()));
+  if (missing.length === 0 && current !== "") return;
+  const prefix = current === "" || current.endsWith("\n") ? current : `${current}\n`;
+  writeFileSync(file, `${prefix}${missing.join("\n")}\n`);
 }
 
 /**
@@ -186,6 +235,40 @@ function verifyStructure(): void {
 
   const kept = DROPPED.filter((entry) => existsSync(join(options.target, entry)));
   if (kept.length > 0) throw new Error(`copy kept ${kept.join(", ")}`);
+
+  // A copied folder that is itself a repository becomes a gitlink in the
+  // child's first commit: its contents are not in this history and a clone
+  // cannot fetch them. Refuse rather than publish that.
+  const nested = findNestedRepos(options.target);
+  if (nested.length > 0) throw new Error(`copy contains a nested repository: ${nested.join(", ")}`);
+}
+
+/** Directories below the copy root that contain their own `.git`. */
+function findNestedRepos(root: string): string[] {
+  const found: string[] = [];
+  const walk = (dir: string, depth: number): void => {
+    if (depth > 8) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory() || entry.name === "node_modules" || entry.name === "dist") continue;
+      const path = join(dir, entry.name);
+      if (entry.name === ".git") {
+        found.push(relative(root, path));
+        continue;
+      }
+      walk(path, depth + 1);
+    }
+  };
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === ".git" || entry.name === "node_modules" || entry.name === "dist") continue;
+    walk(join(root, entry.name), 0);
+  }
+  return found;
 }
 
 /**
@@ -266,6 +349,7 @@ try {
   console.log(`  name: ${options.name}  port: ephemeral (${options.smoke ? "see .softlet/run.json" : "written on first start"})`);
   console.log(`  git: ${git ? "repository with an initial commit" : "none"}`);
   console.log(`  dropped: ${[...dropped].join(", ")}`);
+  if (copySet.skipped.length > 0) console.log(`  skipped (ignored): ${copySet.skipped.join(", ")}`);
   console.log(options.smoke ? "  smoke: built and booted" : "  smoke: skipped (pass --smoke to build and boot now)");
   console.log("  no lineage: this copy is a peer");
 } catch (error) {
