@@ -51,3 +51,5 @@
 | [0043](0043-images-enter-context.md) | 图片进上下文，不按年龄裁剪 | 已接受 |
 | [0044](0044-frozen-system-prompt.md) | 系统提示词按会话冻结 | 已接受 |
 | [0045](0045-copy-is-the-git-view.md) | 复制集合是 git 的视图，不是工作树 | 已接受 |
+| [0046](0046-durable-turn.md) | 回合是持久实体，可中断与续跑 | 已接受 |
+| [0047](0047-changing-the-session-core.md) | 改核心会话流程的规矩 | 已接受 |

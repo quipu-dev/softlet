@@ -68,6 +68,22 @@ describe("turns", () => {
     expect(turn?.status).toBe("done");
   });
 
+  it("keeps the draft and resume flags on each answer block", () => {
+    const [turn] = groupTurns(
+      [
+        { kind: "user", text: "写一段", time: 1000 },
+        { kind: "assistant", text: "写到一半", time: 2000, draft: true },
+        { kind: "assistant", text: "，写完了。", time: 3000, draft: true, resumed: true }
+      ],
+      false
+    );
+    // Two bubbles on purpose: the interrupted half and its continuation.
+    expect(turn?.answer).toEqual([
+      { text: "写到一半", time: 2000, draft: true },
+      { text: "，写完了。", time: 3000, draft: true, resumed: true }
+    ]);
+  });
+
   it("folds live output into the call that is still open", () => {
     const [turn] = groupTurns(
       [

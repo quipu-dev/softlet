@@ -13,6 +13,8 @@ export function Chat(props: {
   active: boolean;
   onSend: (text: string, images?: ToolImage[]) => Promise<void>;
   onStop: () => void;
+  /** Continue the stopped turn the reader is looking at. */
+  onResume: () => void;
 }) {
   const [draft, setDraft] = usePersistentState(`cell.draft.${props.sessionId}`, "");
   const messages = useRef<HTMLDivElement | null>(null);
@@ -110,8 +112,13 @@ export function Chat(props: {
       <div className="messages-wrap">
         <div className="messages" ref={messages} onScroll={onScroll}>
           {turns.length === 0 ? <p className="empty">还没有对话。说一句你想让这个软件变成什么样。</p> : null}
-          {turns.map((turn) => (
-            <TurnView key={turn.index} turn={turn} />
+          {turns.map((turn, index) => (
+            <TurnView
+              key={turn.index}
+              turn={turn}
+              resumable={!busy && index === turns.length - 1 && turn.status === "stopped"}
+              onResume={props.onResume}
+            />
           ))}
           {props.streaming ? <div className="thinking-dot">···</div> : null}
         </div>

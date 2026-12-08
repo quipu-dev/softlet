@@ -173,6 +173,12 @@ export type ConversationPlannerOptions = {
   vision?: boolean;
   /** Host-provided bytes for one durable image reference. */
   resolveImage?: ImageResolver;
+  /**
+   * Continue an interrupted turn. The log already ends with the prompt and the
+   * half-written answer, so the planner must not add another user message; the
+   * host appends the runtime notice to the history itself.
+   */
+  resume?: boolean;
 };
 
 /** The image a tool result points at, when it points at one. */
@@ -221,7 +227,8 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
   let noImages = false;
   const pending = new Map<string, { toolCallId: string; name: string }>();
   const seenObservations = new Set<string>();
-  let userAdded = false;
+  // A resumed turn's history already ends with the prompt it continues.
+  let userAdded = options.resume === true;
 
   function appendToolResults(context: AgentContext): void {
     for (const observation of context.recentObservations) {
@@ -532,6 +539,7 @@ export type DeepSeekConversationPlannerOptions = {
   onRecord?: (record: ConversationRecord) => void;
   vision?: boolean;
   resolveImage?: ImageResolver;
+  resume?: boolean;
 };
 
 /** Convenience factory so the cell does not import the provider package. */
@@ -549,6 +557,7 @@ export function createDeepSeekConversationPlanner(options: DeepSeekConversationP
     ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
     ...(options.onRecord === undefined ? {} : { onRecord: options.onRecord }),
     ...(options.vision === undefined ? {} : { vision: options.vision }),
-    ...(options.resolveImage === undefined ? {} : { resolveImage: options.resolveImage })
+    ...(options.resolveImage === undefined ? {} : { resolveImage: options.resolveImage }),
+    ...(options.resume === undefined ? {} : { resume: options.resume })
   });
 }

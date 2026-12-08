@@ -77,7 +77,15 @@ export type UsageNumbers = {
 
 export type Item =
   | { kind: "user"; text: string; images?: ToolImage[]; time?: number }
-  | { kind: "assistant"; text: string; time?: number }
+  | {
+      kind: "assistant";
+      text: string;
+      time?: number;
+      /** Text that no finished message took over: a draft, possibly interrupted. */
+      draft?: boolean;
+      /** Written after `turn/resume`, i.e. continuing a draft above it. */
+      resumed?: boolean;
+    }
   | { kind: "thinking"; text: string; time?: number }
   | { kind: "tool"; phase: "call"; name: string; arguments: unknown; time?: number }
   | { kind: "tool"; phase: "output"; name: string; text: string; time?: number }

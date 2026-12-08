@@ -148,6 +148,15 @@ body {
 
 .msg-time { font-variant-numeric: tabular-nums; }
 
+/* A resumed answer is two bubbles; one small mark, not a banner, says where
+   the interruption happened. */
+.msg-tag {
+  color: var(--muted);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+
 .msg-copy {
   padding: 0;
   border: 0;
@@ -162,6 +171,22 @@ body {
 .msg-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
 .msg-copy[data-state="copied"] { color: var(--ok); }
 .msg-copy[data-state="failed"] { color: var(--warn); }
+
+/* A stopped turn keeps its half-written answer; this is the one way back. */
+.turn-resume {
+  align-self: flex-start;
+  padding: 3px 10px;
+  border: 1px dashed var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.turn-resume:hover { color: var(--fg); border-color: var(--muted); }
+.turn-resume:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .msg.notice { color: var(--warn); border: 1px dashed var(--warn); font-size: 13px; }
 
 .thinking-dot { color: var(--muted); letter-spacing: 2px; }

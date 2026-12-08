@@ -83,6 +83,8 @@ export type CellShellProps = {
     running: boolean;
     onSend: (text: string) => Promise<void>;
     onStop: () => void;
+    /** Continue the stopped turn instead of starting a new one. */
+    onResume: () => void;
   };
   sessions: {
     sessions: SessionSummary[];
@@ -164,6 +166,7 @@ export function CellShell(props: CellShellProps) {
             active={open && tab === "chat"}
             onSend={props.chat.onSend}
             onStop={props.chat.onStop}
+            onResume={props.chat.onResume}
           />
         }
         sessions={

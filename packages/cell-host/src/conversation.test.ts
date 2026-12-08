@@ -32,7 +32,7 @@ describe("projectConversation", () => {
     expect(messages[4]).toEqual({ role: "user", text: "（运行时通知）未生效：syntax" });
   });
 
-  it("drops tool calls whose result never landed", () => {
+  it("keeps a tool call whose result never landed, marked unknown", () => {
     const messages = projectConversation([
       record("message/user", { text: "改" }),
       record("message/assistant", {
@@ -48,7 +48,56 @@ describe("projectConversation", () => {
     const assistant = messages[1];
     expect(assistant?.role).toBe("assistant");
     if (assistant?.role !== "assistant") throw new Error("expected assistant");
-    expect(assistant.toolCalls?.map((call) => call.id)).toEqual(["call_1"]);
+    expect(assistant.toolCalls?.map((call) => call.id)).toEqual(["call_1", "call_2"]);
+    // The interrupted call stays visible: it may have taken effect already.
+    expect(messages[3]).toMatchObject({ role: "tool", toolCallId: "call_2", isError: true });
+    expect(String((messages[3] as { text?: string }).text)).toContain("没有结果");
+  });
+
+  it("sends a half-written answer as the model's last message", () => {
+    const messages = projectConversation([
+      record("turn/start", { turnId: "t1", text: "写一段" }),
+      record("message/user", { text: "写一段" }),
+      record("assistant/partial", { text: "第一句。" }),
+      record("assistant/partial", { text: "第二句" })
+    ]);
+    expect(messages).toEqual([
+      { role: "user", text: "写一段" },
+      { role: "assistant", text: "第一句。第二句" }
+    ]);
+  });
+
+  it("drops the draft of a turn that finished or was abandoned", () => {
+    const finished = projectConversation([
+      record("message/user", { text: "写" }),
+      record("assistant/partial", { text: "半截" }),
+      record("turn/end", { turnId: "t1", status: "done" })
+    ]);
+    expect(finished.map((message) => message.role)).toEqual(["user"]);
+
+    // A new turn means the reader moved on: the old draft is not carried over.
+    const abandoned = projectConversation([
+      record("message/user", { text: "写" }),
+      record("assistant/partial", { text: "半截" }),
+      record("turn/start", { turnId: "t2", text: "算了" }),
+      record("message/user", { text: "算了" })
+    ]);
+    expect(abandoned).toEqual([
+      { role: "user", text: "写" },
+      { role: "user", text: "算了" }
+    ]);
+  });
+
+  it("keeps the draft of a stopped turn until the next message", () => {
+    const messages = projectConversation([
+      record("message/user", { text: "写" }),
+      record("assistant/partial", { text: "半截" }),
+      record("turn/end", { turnId: "t1", status: "interrupted", reason: "user" })
+    ]);
+    expect(messages).toEqual([
+      { role: "user", text: "写" },
+      { role: "assistant", text: "半截" }
+    ]);
   });
 
   it("drops reasoning produced by another model", () => {

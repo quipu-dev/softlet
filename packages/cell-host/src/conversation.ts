@@ -30,8 +30,29 @@ export function projectConversation(
 
 function fromMessages(records: readonly SessionRecord[], model: string | undefined, onDrop: () => void): ConversationMessage[] {
   const messages: ConversationMessage[] = [];
+  /** Text streamed since the last finished message; the turn's unfinished tail. */
+  let draft = "";
   for (const record of records) {
     switch (record.type) {
+      case "assistant/partial": {
+        // A draft is what the model was writing when the turn was interrupted.
+        // It is not a message until a `message/assistant` owns it, so it stays
+        // here and is appended as the last assistant turn when the log ends.
+        draft += string(record.data.text);
+        break;
+      }
+      case "turn/start": {
+        // A new turn abandons whatever draft the previous one left behind:
+        // an unfinished answer only continues while it is still the last turn.
+        draft = "";
+        break;
+      }
+      case "turn/end": {
+        // A finished turn's draft is settled; an interrupted (stopped) one is
+        // kept, because the reader may ask to continue exactly that answer.
+        if (string(record.data.status) !== "interrupted") draft = "";
+        break;
+      }
       case "message/user": {
         const text = string(record.data.text);
         const images = imageRefs(record.data.images);
@@ -45,6 +66,8 @@ function fromMessages(records: readonly SessionRecord[], model: string | undefin
         break;
       }
       case "message/assistant": {
+        // A finished message owns the text this draft was accumulating.
+        draft = "";
         const text = string(record.data.text);
         const reasoning = string(record.data.reasoning);
         const toolCalls = parseToolCalls(record.data.toolCalls);
@@ -85,6 +108,9 @@ function fromMessages(records: readonly SessionRecord[], model: string | undefin
         break;
     }
   }
+  // A draft the log ends on is the interrupted turn's half-written answer. The
+  // model gets it as its own last message so it continues instead of restarting.
+  if (draft !== "") messages.push({ role: "assistant", text: draft });
   return messages;
 }
 
@@ -166,16 +192,30 @@ function sanitize(messages: readonly ConversationMessage[]): ConversationMessage
       cursor += 1;
     }
     const resultIds = new Set(results.map((result) => (result.role === "tool" ? result.toolCallId : "")));
-    const keptCalls = calls.filter((call) => resultIds.has(call.id));
+    // Every call stays: one without a result was interrupted mid-execution.
+    const keptCalls = calls;
     const keptIds = new Set(keptCalls.map((call) => call.id));
     const keptResults = results.filter((result) => result.role === "tool" && keptIds.has(result.toolCallId));
+    // The model has to know the call happened and that it may have taken
+    // effect, before deciding to retry. Restore is at-most-once.
+    const missing = keptCalls
+      .filter((call) => !resultIds.has(call.id))
+      .map(
+        (call): ConversationMessage => ({
+          role: "tool",
+          toolCallId: call.id,
+          name: call.name,
+          text: "（这次工具调用没有结果：回合在执行中被中断。它可能已经生效，也可能没有；重试前先确认。）",
+          isError: true
+        })
+      );
 
     if (keptCalls.length === 0 && (message.text === undefined || message.text === "") && (message.reasoning === undefined || message.reasoning === "")) {
       index = cursor - 1;
       continue;
     }
     out.push({ ...message, ...(keptCalls.length === 0 ? { toolCalls: undefined } : { toolCalls: keptCalls }) });
-    out.push(...keptResults);
+    out.push(...keptResults, ...missing);
     index = cursor - 1;
   }
   return out;

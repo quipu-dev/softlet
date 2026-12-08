@@ -43,8 +43,18 @@ export function historyItems(records: SessionRecord[]): HistoryItem[] {
 
   const items: HistoryItem[] = [];
   const drafts = new Map<string, { text: HistoryItem; thinking?: HistoryItem }>();
+  /** After a `turn/resume`, the drafts it produces are a continuation. */
+  let resumed = false;
 
   for (const record of records) {
+    if (record.type === "turn/start") {
+      resumed = false;
+      continue;
+    }
+    if (record.type === "turn/resume") {
+      resumed = true;
+      continue;
+    }
     if (record.type === "assistant/partial") {
       const key = typeof record.data.draftId === "string" ? record.data.draftId : "";
       if (key === "" || finished.has(key)) continue;
@@ -54,7 +64,7 @@ export function historyItems(records: SessionRecord[]): HistoryItem[] {
 
       if (held === undefined) {
         const next: { text: HistoryItem; thinking?: HistoryItem } = {
-          text: { kind: "assistant", text, time: record.time, draft: true }
+          text: { kind: "assistant", text, time: record.time, draft: true, ...(resumed ? { resumed: true } : {}) }
         };
         if (thinking !== "") {
           next.thinking = { kind: "thinking", text: thinking, time: record.time, draft: true };
@@ -81,6 +91,13 @@ export function historyItems(records: SessionRecord[]): HistoryItem[] {
       continue;
     }
 
+    // Reasoning rides on the finished message; the reader sees it before the
+    // answer, the same way it appeared while the turn was running. This holds
+    // even when the message itself has no history item of its own.
+    if (record.type === "message/assistant") {
+      const reasoning = typeof record.data.reasoning === "string" ? record.data.reasoning : "";
+      if (reasoning !== "") items.push({ kind: "thinking", text: reasoning, time: record.time });
+    }
     const item = historyItem(record);
     if (item !== undefined) items.push(item);
   }

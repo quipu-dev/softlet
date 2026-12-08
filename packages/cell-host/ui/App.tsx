@@ -32,7 +32,14 @@ function itemOf(record: Record<string, unknown>): Item | undefined {
       ...stamp
     };
   }
-  if (kind === "assistant") return { kind: "assistant", text: String(record.text ?? ""), ...stamp };
+  if (kind === "assistant")
+    return {
+      kind: "assistant",
+      text: String(record.text ?? ""),
+      ...(record.draft === true ? { draft: true } : {}),
+      ...(record.resumed === true ? { resumed: true } : {}),
+      ...stamp
+    };
   if (kind === "thinking") return { kind: "thinking", text: String(record.text ?? ""), ...stamp };
   if (kind === "notice") return { kind: "notice", text: String(record.text ?? ""), ...stamp };
   if (kind === "usage") {
@@ -254,6 +261,12 @@ export function App() {
     void postJson("/api/stop").catch(() => undefined);
   };
 
+  // The stopped turn keeps its half-written text; continuing replays it with a
+  // reminder, so the model picks up where it left off instead of restarting.
+  const resume = (): void => {
+    void postJson("/api/sessions/resume").catch(() => undefined);
+  };
+
   const newSession = async (): Promise<void> => {
     await postJson("/api/sessions");
     await refreshSessions();
@@ -315,7 +328,8 @@ export function App() {
           streaming,
           running,
           onSend: send,
-          onStop: stop
+          onStop: stop,
+          onResume: resume
         }}
         sessions={{
           sessions,

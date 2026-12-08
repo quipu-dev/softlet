@@ -14,7 +14,7 @@ import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeF
 import { homedir } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createSession, currentSession, deleteSession, listSessions, selectSession } from "@softlet/session";
+import { createSession, currentSession, deleteSession, listSessions, openSession, selectSession, type SessionFile } from "@softlet/session";
 import { parseModelProfile } from "@softlet/planner";
 import { historyItems } from "./history.js";
 import {
@@ -27,6 +27,7 @@ import {
   type CellManifest
 } from "./models.js";
 import { CellRunner, type CellProfile } from "./runner.js";
+import { isOpen, isResumable, lastTurn, type TurnState } from "./turn.js";
 import { CELL_TOOL_NAMES, type ApplyResult } from "./tools.js";
 import { createAttachmentStore } from "./attachments.js";
 import { buildSystemPrompt } from "./prompt.js";
@@ -118,6 +119,57 @@ let runner = new CellRunner({ name: manifest.name, apiKey, profile, onApply: app
 
 function rebuildRunner(): void {
   runner = new CellRunner({ name: manifest.name, apiKey, profile, onApply: applyBuild, attachments });
+}
+
+/** How many times one turn may be continued automatically before it stops. */
+const MAX_AUTO_RESUME = 2;
+
+/**
+ * Continue an interrupted turn, without a reader attached. Events are still
+ * recorded in the session, so a page that polls `/api/history` sees the run.
+ */
+async function resumeTurn(file: SessionFile, turn: TurnState): Promise<void> {
+  if (busy || !runner.ready) return;
+  busy = true;
+  const controller = new AbortController();
+  active = controller;
+  try {
+    await runner.run(turn.text, {
+      session: file,
+      cellRoot: CELL_ROOT,
+      emit: () => {},
+      signal: controller.signal,
+      resume: { turnId: turn.turnId, attempt: turn.attempts + 1 }
+    });
+  } finally {
+    busy = false;
+    active = undefined;
+  }
+}
+
+/**
+ * A turn the process did not finish is an interrupt, not a silence: close it
+ * with a reason so the log says what happened, then continue it if it was cut
+ * off by the host rather than stopped by the reader.
+ */
+async function reclaimInterruptedTurns(): Promise<void> {
+  for (const summary of listSessions(dataDir)) {
+    const file = summary.id === session.id ? session : openSession(dataDir, summary.id);
+    let turn = lastTurn(file.records());
+    if (turn === undefined) continue;
+    if (isOpen(turn)) {
+      file.append("turn/interrupt", { turnId: turn.turnId, reason: "crash" });
+      file.append("turn/end", { turnId: turn.turnId, status: "interrupted", reason: "crash" });
+      turn = lastTurn(file.records()) ?? turn;
+    }
+    if (!isResumable(turn)) continue;
+    // A stop is the reader's brake: it is resumable by hand, never on boot.
+    if (summary.id !== session.id || turn.end?.reason === "user") continue;
+    if (turn.attempts >= MAX_AUTO_RESUME || busy || !runner.ready) continue;
+    console.log(`[cell] continuing interrupted turn ${turn.turnId} (attempt ${turn.attempts + 1})`);
+    await resumeTurn(file, turn);
+    break;
+  }
 }
 
 /**
@@ -475,6 +527,19 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     return;
   }
 
+  if (req.method === "POST" && url.pathname === "/api/sessions/resume") {
+    if (busy) throw new HttpError(409, "another_turn_is_running");
+    const turn = lastTurn(session.records());
+    if (turn === undefined || !isResumable(turn)) throw new HttpError(409, "nothing_to_resume");
+    // The run outlives this request, exactly like a chat turn: the reply only
+    // says the continuation started.
+    void resumeTurn(session, turn).catch((error: unknown) => {
+      console.warn(`[cell] resume failed: ${error instanceof Error ? error.message : String(error)}`);
+    });
+    send(res, 200, { ok: true, turnId: turn.turnId });
+    return;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/sessions/select") {
     if (busy) throw new HttpError(409, "another_turn_is_running");
     const body = await readJson(req);
@@ -572,6 +637,13 @@ server.listen(port, "127.0.0.1", () => {
   );
   console.log(`cell ${manifest.name} on http://127.0.0.1:${actual}`);
   if (!runner.ready) console.warn("model: no API key; chat is disabled until DEEPSEEK_API_KEY is set");
+  // A turn the previous process did not finish is closed with a reason here,
+  // and continued when it was cut off rather than stopped.
+  setTimeout(() => {
+    void reclaimInterruptedTurns().catch((error: unknown) => {
+      console.warn(`[cell] resume scan failed: ${error instanceof Error ? error.message : String(error)}`);
+    });
+  }, 500).unref();
 });
 
 function shutdown(): void {

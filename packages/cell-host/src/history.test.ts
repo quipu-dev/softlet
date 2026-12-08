@@ -57,4 +57,30 @@ describe("history projection", () => {
     expect(items.map((item) => item.kind)).toEqual(["user", "assistant", "notice"]);
     expect(items[1]).toMatchObject({ text: "第一行\n第二" });
   });
+
+  it("keeps the reasoning of a finished message before the answer", () => {
+    const items = historyItems([
+      record("turn/user", { text: "想一下" }, 1),
+      record("message/assistant", { text: "答案", reasoning: "先算一下", draftId: "r:0" }, 2),
+      record("turn/assistant", { text: "答案" }, 3)
+    ]);
+    expect(items.map((item) => item.kind)).toEqual(["user", "thinking", "assistant"]);
+    expect(items[1]).toMatchObject({ text: "先算一下" });
+    expect(items[2]).toMatchObject({ text: "答案" });
+  });
+
+  it("marks the continuation a resume writes, and leaves the half as a draft", () => {
+    const items = historyItems([
+      record("turn/user", { text: "写一段" }, 1),
+      record("assistant/partial", { draftId: "run-a:0", text: "写到一半", thinking: "" }, 2),
+      record("turn/interrupt", { turnId: "t1", reason: "crash" }, 3),
+      record("turn/end", { turnId: "t1", status: "interrupted", reason: "crash" }, 4),
+      record("turn/resume", { turnId: "t1", attempt: 1 }, 5),
+      record("assistant/partial", { draftId: "run-b:0", text: "，接着写完。", thinking: "" }, 6)
+    ]);
+    // Two assistant items: the interrupted half, then what the resume wrote.
+    expect(items[1]).toMatchObject({ text: "写到一半", draft: true });
+    expect(items[1]?.resumed).toBeUndefined();
+    expect(items[2]).toMatchObject({ text: "，接着写完。", draft: true, resumed: true });
+  });
 });

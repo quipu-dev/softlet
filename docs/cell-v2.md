@@ -129,6 +129,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `POST /api/system/reload`：重新渲染系统提示词并替换本会话的快照，返回 `{changed, hash}`；下一轮生效；
 - `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；页面靠 `/health.revision` 判断要不要提示刷新。回合进行中返回 409——agent 在本轮里用 `apply` 工具，不走这条 HTTP 路由；
 - `POST /api/stop`：停止当前回合；没有任何回合在跑时返回 409；
+- `POST /api/sessions/resume`：继续被停止的回合；没有可续跑的回合、或另一个回合正在跑时返回 409；
 - `POST /api/restart`：以 `75` 退出，启动器据此重建并起下一代；被别的进程直接启动时，就只是一次退出。页面把请求记成“重启中”，等 `/health.bootId` 变化后提示刷新；
 - `GET /api/attachment/<id>`：按内容 id 返回附件字节，可长期缓存（同一 id 的字节永不改变）；
 - `POST /api/attach`：接收图片字节，规范化并存为附件，返回引用；聊天时用 `{text, images: [id]}` 引用它；
@@ -136,8 +137,18 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - 任意业务 API。
 
 **回合归宿主，不归连接**：页面关掉、刷新、换标签都不会中断正在跑的回合；宿主把流式正文按
-≤400ms 追加成 `assistant/partial` 草稿，页面重开后靠 `/health.running` 轮询续看。停止是显式的
-`POST /api/stop`，记作「已停止」而不是失败。
+≤400ms 追加成 `assistant/partial` 草稿，页面重开后靠 `/health.running` 轮询续看。
+
+**回合有生命周期**：`turn/start` 开启，`message/*`、`tool/*`、`assistant/partial` 归它，`turn/end`
+关闭；被中断另有 `turn/interrupt`（`user` / `restart` / `crash`），续跑写 `turn/resume`。记录只增
+不改，旧代码读新日志仍能工作。`POST /api/stop` 是**暂停**：`turn/end` 记 `interrupted`，页面给
+「继续」，宿主不自动续跑。进程被杀或崩溃留下的未闭合回合，下次启动补一条 `turn/interrupt` 并自动
+续跑（同一回合最多 2 次）；续跑时未写完的正文是最后一条 assistant 消息，后面跟一条 `role: "user"`
+的运行时通知，原 prompt 不重发。未配对的工具调用补一条「结果未知」的工具结果，恢复因此是**至多
+一次**（ADR-0024 无事务），不承诺恰好一次。
+
+**回复的渲染**：assistant 气泡按 GFM 渲染 markdown（raw HTML 保持文本，链接新开页），带完成时间
+与复制按钮；思考留在可折叠的过程行里，与工具调用按发生顺序穿插。
 
 会话是记忆，不是软件状态：切换会话不改变源码，两个会话的 `message/*` 互不可见。
 会话在首条用户消息落盘时自动取名（折叠空白后的前 20 个码点），列表显示标题而不是 id。

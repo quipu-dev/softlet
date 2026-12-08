@@ -7,7 +7,16 @@ import { Row } from "./Row.js";
 const GLYPH = { running: "◌", ok: "✓", failed: "✗" } as const;
 
 /** Running turns stay open; a completed turn folds back to its summary line. */
-export function TurnView({ turn }: { turn: Turn }) {
+export function TurnView({
+  turn,
+  resumable,
+  onResume
+}: {
+  turn: Turn;
+  /** The last turn was stopped and can still be continued. */
+  resumable?: boolean;
+  onResume?: () => void;
+}) {
   const [open, setOpen] = useState(turn.running);
   const wasRunning = useRef(turn.running);
 
@@ -15,6 +24,10 @@ export function TurnView({ turn }: { turn: Turn }) {
     if (wasRunning.current !== turn.running) setOpen(turn.running);
     wasRunning.current = turn.running;
   }, [turn.running]);
+
+  // Reasoning stays inside the process rows, interleaved with tool calls in the
+  // order they happened; `history` re-projects it so it is still there after
+  // the turn ends, when this block is folded rather than gone.
 
   return (
     <section className="turn" data-status={turn.status}>
@@ -61,7 +74,14 @@ export function TurnView({ turn }: { turn: Turn }) {
       )}
 
       {turn.answer.map((answer, index) => (
-        <div className="msg assistant" key={`answer-${index}`}>
+        <div
+          className="msg assistant"
+          key={`answer-${index}`}
+        >
+          {/* The two halves of a resumed answer stay separate; one small mark
+              says where the interruption happened. */}
+          {answer.draft === true && !turn.running ? <div className="msg-tag">⏸ 中断于此</div> : null}
+          {answer.resumed === true ? <div className="msg-tag">↳ 续写</div> : null}
           <div className="msg-text">
             <Markdown text={answer.text} />
           </div>
@@ -81,6 +101,12 @@ export function TurnView({ turn }: { turn: Turn }) {
           </div>
         </div>
       ))}
+
+      {resumable === true && onResume !== undefined ? (
+        <button type="button" className="turn-resume" onClick={onResume}>
+          继续写完
+        </button>
+      ) : null}
     </section>
   );
 }

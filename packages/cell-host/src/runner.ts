@@ -73,6 +73,8 @@ export class CellRunner {
       signal?: AbortSignal;
       /** Pictures the reader attached to this prompt, already admitted. */
       images?: ImageRef[];
+      /** Continue a turn that was interrupted instead of starting a new one. */
+      resume?: { turnId: string; attempt: number };
     }
   ): Promise<CellRunResult> {
     const apiKey = this.#apiKey;
@@ -83,6 +85,7 @@ export class CellRunner {
     const profile = this.#profile;
     const { session, cellRoot, emit, signal } = options;
     const runId = `run-${Date.now()}`;
+    const turnId = options.resume?.turnId ?? `turn-${Date.now()}`;
     let draftId = 0;
     let draftText = "";
     let draftThinking = "";
@@ -98,15 +101,31 @@ export class CellRunner {
       draftThinking = "";
     };
 
+    /** What the model is told when a turn continues after an interruption. */
+    const RESUME_NOTICE = "上一轮在写到一半时被打断，现在接着写完。不要重复已经写过的内容，也不要重述开头。";
+
     const history = projectConversation(session.records(), {
       model: profile.model,
       onDropReasoning: (count) => session.append("reasoning/dropped", { count, model: profile.model })
     });
     const images = options.images ?? [];
-    session.append("message/user", { text, ...(images.length === 0 ? {} : { images }) });
-    session.append("turn/user", { text, ...(images.length === 0 ? {} : { images }) });
-    // The first message names the session; later turns leave the title alone.
-    ensureSessionTitle(session, text);
+    if (options.resume === undefined) {
+      session.append("turn/start", { turnId, text, ...(images.length === 0 ? {} : { images }) });
+      session.append("message/user", { text, ...(images.length === 0 ? {} : { images }) });
+      session.append("turn/user", { text, ...(images.length === 0 ? {} : { images }) });
+      // The first message names the session; later turns leave the title alone.
+      ensureSessionTitle(session, text);
+    } else {
+      // Continuing an interrupted turn: its prompt is already in the log, so
+      // only the continuation and the reminder are written. The half-written
+      // text is already projected from `assistant/partial` as the last message.
+      session.append("turn/resume", { turnId, attempt: options.resume.attempt });
+      session.append("message/notice", { text: RESUME_NOTICE });
+      // The projection above ran before these records were written, so the
+      // notice is not in it. Put it on the history as the last user turn: the
+      // model continues the draft instead of restarting from the prompt.
+      history.push({ role: "user", text: `（运行时通知）${RESUME_NOTICE}` });
+    }
 
     const persist = (record: ConversationRecord): void => {
       if (record.kind === "assistant") {
@@ -146,6 +165,9 @@ export class CellRunner {
       ...(profile.temperature === undefined ? {} : { temperature: profile.temperature }),
       ...(profile.maxOutputTokens === undefined ? {} : { maxOutputTokens: profile.maxOutputTokens }),
       onRecord: persist,
+      // On a resume the history already ends with the prompt and the notice;
+      // adding the prompt again would ask the model to start over.
+      ...(options.resume === undefined ? {} : { resume: true }),
       // A profile that names a text-only route gets placeholders instead of a
       // request the provider would reject.
       vision: profile.inputModalities === undefined || profile.inputModalities.includes("image"),
@@ -331,6 +353,14 @@ export class CellRunner {
       });
     }
     emit({ type: "done", status: result.status, text: answer });
+    // Close the turn last, after every message and notice it owns. A stopped
+    // turn closes as interrupted: the reader can ask to continue it, but the
+    // host never continues it on its own.
+    session.append("turn/end", {
+      turnId,
+      status: stopped ? "interrupted" : result.status === "completed" ? "done" : "failed",
+      ...(stopped ? { reason: "user" } : {})
+    });
     return {
       status: result.status,
       ...(output === undefined ? {} : { output, text: output }),

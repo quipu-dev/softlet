@@ -27,7 +27,14 @@ export type ToolRow = {
 export type ProcessRow = ThinkingRow | NarrationRow | NoticeRow | ToolRow;
 
 /** One finished piece of an answer; `time` is when the text stopped changing. */
-export type AnswerBlock = { text: string; time?: number };
+export type AnswerBlock = {
+  text: string;
+  time?: number;
+  /** The interrupted half of an answer: no finished message took it over. */
+  draft?: boolean;
+  /** Written by the resume that continued the block above it. */
+  resumed?: boolean;
+};
 
 export type Turn = {
   index: number;
@@ -230,8 +237,13 @@ function buildTurn(draft: { user?: UserItem; body: Item[] }, index: number, runn
   const answer = draft.body
     .filter((item, position) => position > lastProcess && item.kind === "assistant")
     .map((item) => {
-      const assistant = item as { text: string; time?: number };
-      return { text: assistant.text, ...(assistant.time === undefined ? {} : { time: assistant.time }) };
+      const assistant = item as { text: string; time?: number; draft?: boolean; resumed?: boolean };
+      return {
+        text: assistant.text,
+        ...(assistant.time === undefined ? {} : { time: assistant.time }),
+        ...(assistant.draft === true ? { draft: true } : {}),
+        ...(assistant.resumed === true ? { resumed: true } : {})
+      };
     });
   const times = draft.body.map((item) => item.time).filter((time): time is number => typeof time === "number");
   const calls = draft.body.filter((item): item is Extract<Item, { kind: "tool"; phase: "call" }> =>
