@@ -51,7 +51,8 @@ export function buildSections(input: PromptInput): Sections {
     `- 名字：${input.name}`,
     `- 根目录：${input.cellRoot}`,
     `- 入口：${manifest.entry ?? "dist/cell-host/main.js"}（产物根 dist/ 由 start.js 重建）`,
-    `- 记忆：${manifest.data ?? "data/"}（会话 JSONL，明文）`
+    `- 记忆：${manifest.data ?? "data/"}（会话 JSONL，明文）`,
+    "- 界面：`ui/App.tsx` 的 `.stage` 是这个 cell 的正文，软件自己的界面放这里（不放 harness 自述）；`ui/shell/` 只是浮层壳，装对话、会话、设置"
   ].join("\n");
 
   const convention = readConvention(input.cellRoot);

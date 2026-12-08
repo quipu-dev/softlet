@@ -66,12 +66,16 @@ export function historyItems(records: SessionRecord[]): HistoryItem[] {
       }
 
       held.text.text = `${String(held.text.text)}${text}`;
+      // The draft's time is when it last moved, so a bubble shown from a draft
+      // dates itself like the finished message will.
+      held.text.time = record.time;
       if (thinking !== "") {
         if (held.thinking === undefined) {
           held.thinking = { kind: "thinking", text: thinking, time: record.time, draft: true };
           items.splice(items.indexOf(held.text), 0, held.thinking);
         } else {
           held.thinking.text = `${String(held.thinking.text)}${thinking}`;
+          held.thinking.time = record.time;
         }
       }
       continue;

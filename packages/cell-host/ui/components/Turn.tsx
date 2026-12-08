@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { toolTitle, turnLabel, type ProcessRow, type Turn } from "../transcript.js";
+import { CopyButton } from "./CopyButton.js";
+import { Markdown } from "./Markdown.js";
 import { Row } from "./Row.js";
 
 const GLYPH = { running: "◌", ok: "✓", failed: "✗" } as const;
@@ -58,9 +60,25 @@ export function TurnView({ turn }: { turn: Turn }) {
         </div>
       )}
 
-      {turn.answer.map((text, index) => (
+      {turn.answer.map((answer, index) => (
         <div className="msg assistant" key={`answer-${index}`}>
-          {text}
+          <div className="msg-text">
+            <Markdown text={answer.text} />
+          </div>
+          <div className="msg-foot">
+            {/* A running answer has no completion time yet; the clock appears
+                once the turn is over and the host has recorded the message. */}
+            {!turn.running && answer.time !== undefined ? (
+              <time
+                className="msg-time"
+                dateTime={new Date(answer.time).toISOString()}
+                title={new Date(answer.time).toLocaleString()}
+              >
+                {new Date(answer.time).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
+              </time>
+            ) : null}
+            <CopyButton text={answer.text} />
+          </div>
         </div>
       ))}
     </section>

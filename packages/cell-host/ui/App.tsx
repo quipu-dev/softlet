@@ -181,7 +181,9 @@ export function App() {
       if (event.type === "text") {
         const last = previous.at(-1);
         if (last?.kind === "assistant") {
-          return [...previous.slice(0, -1), { ...last, text: last.text + event.text }];
+          // `time` is when the text last changed: once the turn ends it is the
+          // moment the bubble was finished, and the host's record confirms it.
+          return [...previous.slice(0, -1), { ...last, text: last.text + event.text, time: Date.now() }];
         }
         return [...previous, { kind: "assistant", text: event.text, time: Date.now() }];
       }
@@ -300,13 +302,10 @@ export function App() {
 
   return (
     <div className="app">
-      <div className="stage">
-        <div className="stage-mark">
-          <h1>{config?.name ?? "cell"}</h1>
-          <p>{config?.version ?? ""} · 一个文件夹就是一个软件</p>
-          <p className="stage-hint">拖动悬浮球到顺手的位置，点它开始对话。改的是这个 cell 自己的源码。</p>
-        </div>
-      </div>
+      {/* The stage is this cell's own body. It stays empty on purpose: the
+          software that grows here replaces it, and harness self-description
+          (name, version, welcome) belongs in the settings tab. */}
+      <div className="stage" />
 
       <CellShell
         config={config}

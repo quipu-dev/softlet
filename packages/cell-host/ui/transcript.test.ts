@@ -60,7 +60,8 @@ describe("turns", () => {
   it("keeps the trailing answer out of the folded process", () => {
     const [turn] = groupTurns(items, false);
     expect(turn?.user).toBe("加个 ping");
-    expect(turn?.answer).toEqual(["做好了"]);
+    // The answer carries the moment its text stopped moving.
+    expect(turn?.answer).toEqual([{ text: "做好了", time: 2000 }]);
     expect(turn?.rows.map((row) => row.kind)).toEqual(["thinking", "tool", "narration", "tool"]);
     expect(turn?.steps).toBe(2);
     expect(turn?.tools).toEqual(["read", "write"]);

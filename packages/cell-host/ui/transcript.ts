@@ -26,6 +26,9 @@ export type ToolRow = {
 
 export type ProcessRow = ThinkingRow | NarrationRow | NoticeRow | ToolRow;
 
+/** One finished piece of an answer; `time` is when the text stopped changing. */
+export type AnswerBlock = { text: string; time?: number };
+
 export type Turn = {
   index: number;
   running: boolean;
@@ -34,7 +37,7 @@ export type Turn = {
   /** Pictures the reader attached to this prompt. */
   userImages?: ToolImage[];
   rows: ProcessRow[];
-  answer: string[];
+  answer: AnswerBlock[];
   startedAt?: number;
   endedAt?: number;
   steps: number;
@@ -226,7 +229,10 @@ function buildTurn(draft: { user?: UserItem; body: Item[] }, index: number, runn
   const rows = rowsOf(draft.body, running, lastProcess);
   const answer = draft.body
     .filter((item, position) => position > lastProcess && item.kind === "assistant")
-    .map((item) => (item as { text: string }).text);
+    .map((item) => {
+      const assistant = item as { text: string; time?: number };
+      return { text: assistant.text, ...(assistant.time === undefined ? {} : { time: assistant.time }) };
+    });
   const times = draft.body.map((item) => item.time).filter((time): time is number => typeof time === "number");
   const calls = draft.body.filter((item): item is Extract<Item, { kind: "tool"; phase: "call" }> =>
     item.kind === "tool" && item.phase === "call"
