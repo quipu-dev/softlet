@@ -101,9 +101,20 @@ export type RuntimeControl = {
  * pricing/cost lives here: cost is a host concern derived from these counts.
  */
 export type TokenUsage = {
+  /** Prompt tokens for this call, cache traffic included when the provider reports it. */
   inputTokens: number;
+  /** Completion tokens, reasoning included when the provider counts it there. */
   outputTokens: number;
   totalTokens: number;
+  /**
+   * Optional provider buckets. A bucket nobody reported stays absent: zero
+   * would read as "no cache traffic" rather than "not reported".
+   */
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  uncachedInputTokens?: number;
+  /** The reasoning subset of `outputTokens`, when reported. */
+  reasoningTokens?: number;
   /** Model that produced the usage, when known. */
   model?: string;
   /** Adapter-specific notes, e.g. `{ estimated: true }` for on-device estimates. */

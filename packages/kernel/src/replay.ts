@@ -204,10 +204,23 @@ function applyEntry(state: AgentState, entry: ExecutionLogEntry, index: ReplayIn
     case "token_usage": {
       const current = state.tokenUsage ?? { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
       const model = stringPayload(entry.payload.model) ?? current.model;
+      const add = (key: "cacheReadTokens" | "cacheWriteTokens" | "uncachedInputTokens" | "reasoningTokens"): number | undefined => {
+        const reported = entry.payload[key];
+        if (typeof reported !== "number") return current[key];
+        return (current[key] ?? 0) + reported;
+      };
+      const cacheReadTokens = add("cacheReadTokens");
+      const cacheWriteTokens = add("cacheWriteTokens");
+      const uncachedInputTokens = add("uncachedInputTokens");
+      const reasoningTokens = add("reasoningTokens");
       state.tokenUsage = {
         inputTokens: current.inputTokens + numberPayload(entry.payload.inputTokens),
         outputTokens: current.outputTokens + numberPayload(entry.payload.outputTokens),
         totalTokens: current.totalTokens + numberPayload(entry.payload.totalTokens),
+        ...(cacheReadTokens === undefined ? {} : { cacheReadTokens }),
+        ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
+        ...(uncachedInputTokens === undefined ? {} : { uncachedInputTokens }),
+        ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
         ...(model === undefined ? {} : { model })
       };
       return;

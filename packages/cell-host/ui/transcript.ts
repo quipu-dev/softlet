@@ -27,7 +27,6 @@ export type Turn = {
   user?: string;
   rows: ProcessRow[];
   answer: string[];
-  usage?: { input?: number; output?: number };
   startedAt?: number;
   endedAt?: number;
   steps: number;
@@ -197,7 +196,6 @@ function buildTurn(draft: { user?: UserItem; body: Item[] }, index: number, runn
   const answer = draft.body
     .filter((item, position) => position > lastProcess && item.kind === "assistant")
     .map((item) => (item as { text: string }).text);
-  const usageItem = draft.body.find((item) => item.kind === "usage");
   const times = draft.body.map((item) => item.time).filter((time): time is number => typeof time === "number");
   const calls = draft.body.filter((item): item is Extract<Item, { kind: "tool"; phase: "call" }> =>
     item.kind === "tool" && item.phase === "call"
@@ -211,7 +209,6 @@ function buildTurn(draft: { user?: UserItem; body: Item[] }, index: number, runn
     ...(draft.user === undefined ? {} : { user: draft.user.text }),
     rows,
     answer,
-    ...(usageItem?.kind === "usage" ? { usage: { input: usageItem.input, output: usageItem.output } } : {}),
     ...(times.length === 0 ? {} : { startedAt: times[0], endedAt: times[times.length - 1] }),
     steps: calls.length,
     tools: [...new Set(calls.map((call) => call.name))]

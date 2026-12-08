@@ -198,11 +198,35 @@ export class CellRunner {
             break;
           }
           case "token_usage": {
-            emit({ type: "usage", input: payload.inputTokens, output: payload.outputTokens });
+            const input = numberOr(payload.inputTokens);
+            const output = numberOr(payload.outputTokens);
+            const total = numberOr(payload.totalTokens);
+            const cacheRead = numberOr(payload.cacheReadTokens);
+            const cacheWrite = numberOr(payload.cacheWriteTokens);
+            const uncached = numberOr(payload.uncachedInputTokens);
+            const reasoning = numberOr(payload.reasoningTokens);
+            const estimated = asRecord(payload.metadata).estimated === true;
+            emit({
+              type: "usage",
+              ...(input === undefined ? {} : { input }),
+              ...(output === undefined ? {} : { output }),
+              ...(total === undefined ? {} : { total }),
+              ...(cacheRead === undefined ? {} : { cacheRead }),
+              ...(cacheWrite === undefined ? {} : { cacheWrite }),
+              ...(uncached === undefined ? {} : { uncached }),
+              ...(reasoning === undefined ? {} : { reasoning }),
+              ...(estimated ? { estimated } : {})
+            });
             session.append("usage", {
-              input: payload.inputTokens ?? 0,
-              output: payload.outputTokens ?? 0,
-              total: payload.totalTokens ?? 0
+              input: input ?? 0,
+              output: output ?? 0,
+              total: total ?? 0,
+              ...(cacheRead === undefined ? {} : { cacheRead }),
+              ...(cacheWrite === undefined ? {} : { cacheWrite }),
+              ...(uncached === undefined ? {} : { uncached }),
+              ...(reasoning === undefined ? {} : { reasoning }),
+              ...(estimated ? { estimated } : {}),
+              ...(typeof payload.model === "string" ? { model: payload.model } : {})
             });
             break;
           }
@@ -262,6 +286,11 @@ export class CellRunner {
 
 function asRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+/** A finite number from an event payload, or undefined when the adapter said nothing. */
+function numberOr(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
 function previewOf(observation: Record<string, unknown>): string {

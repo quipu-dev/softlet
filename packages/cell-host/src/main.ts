@@ -268,6 +268,8 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       key: apiKey === undefined ? "missing" : "configured",
       port: manifest.runtime?.port,
       actualPort,
+      // Declared, not discovered: the provider never reports capacity.
+      contextWindow: profile.contextWindow,
       revision
     });
     return;

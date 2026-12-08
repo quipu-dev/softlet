@@ -12,6 +12,7 @@ import { Sessions } from "../components/Sessions.js";
 import { FloatingBall } from "./FloatingBall.js";
 import { Overlay, type ShellTab } from "./Overlay.js";
 import { SettingsPane } from "./SettingsPane.js";
+import { UsageBar } from "./UsageBar.js";
 import { dockStyle, type Viewport } from "./geometry.js";
 import { useDock } from "./useDock.js";
 import type { StaleReason } from "../stale.js";
@@ -177,6 +178,7 @@ export function CellShell(props: CellShellProps) {
             onRestart={props.onRestart}
           />
         }
+        usage={<UsageBar items={props.chat.items} contextWindow={props.config?.contextWindow} />}
       />
     </div>,
     document.body

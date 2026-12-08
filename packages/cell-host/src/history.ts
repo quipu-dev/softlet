@@ -90,13 +90,22 @@ function historyItem(record: SessionRecord): HistoryItem | undefined {
       };
     case "message/notice":
       return { kind: "notice", text: typeof record.data.text === "string" ? record.data.text : "", time };
-    case "usage":
+    case "usage": {
+      const number = (key: string): number | undefined =>
+        typeof record.data[key] === "number" ? (record.data[key] as number) : undefined;
       return {
         kind: "usage",
-        input: typeof record.data.input === "number" ? record.data.input : undefined,
-        output: typeof record.data.output === "number" ? record.data.output : undefined,
+        input: number("input"),
+        output: number("output"),
+        total: number("total"),
+        cacheRead: number("cacheRead"),
+        cacheWrite: number("cacheWrite"),
+        uncached: number("uncached"),
+        reasoning: number("reasoning"),
+        ...(record.data.estimated === true ? { estimated: true } : {}),
         time
       };
+    }
     default:
       return undefined;
   }

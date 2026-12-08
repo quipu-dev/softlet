@@ -11,6 +11,12 @@ export type ModelProfile = {
   reasoning: ReasoningMode;
   temperature?: number;
   maxOutputTokens?: number;
+  /**
+   * Context capacity the deployment declares for this route. The provider does
+   * not report it, so an undeclared window means "unknown" — the shell then
+   * shows the prompt size without a share of the window.
+   */
+  contextWindow?: number;
 };
 
 export const DEFAULT_MODEL_PROFILE: ModelProfile = {
@@ -73,6 +79,7 @@ export function parseModelProfile(value: unknown): ProfileParseResult {
 
   const temperature = numberInRange(record.temperature, 0, 2, "temperature", errors);
   const maxOutputTokens = numberInRange(record.maxOutputTokens, 1, 65536, "maxOutputTokens", errors);
+  const contextWindow = numberInRange(record.contextWindow, 1, 10_000_000, "contextWindow", errors);
 
   if (errors.length > 0) return { ok: false, errors };
 
@@ -84,7 +91,8 @@ export function parseModelProfile(value: unknown): ProfileParseResult {
       model,
       reasoning: reasoning as ReasoningMode,
       ...(temperature === undefined ? {} : { temperature }),
-      ...(maxOutputTokens === undefined ? {} : { maxOutputTokens: Math.round(maxOutputTokens) })
+      ...(maxOutputTokens === undefined ? {} : { maxOutputTokens: Math.round(maxOutputTokens) }),
+      ...(contextWindow === undefined ? {} : { contextWindow: Math.round(contextWindow) })
     }
   };
 }

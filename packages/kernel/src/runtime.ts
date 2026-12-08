@@ -155,6 +155,9 @@ export type RuntimeCompactor = {
   compact(input: MemoryGovernanceInput): Promise<ContextCompactionResult>;
 };
 
+/** The optional usage buckets a provider may report. */
+type Bucket = "cacheReadTokens" | "cacheWriteTokens" | "uncachedInputTokens" | "reasoningTokens";
+
 export class AgentEngine {
   readonly #planner: Planner;
   readonly #policy: PolicyManager;
@@ -405,6 +408,9 @@ export class AgentEngine {
 
   async #stepExisting(initialState: AgentState, input: AgentRunInput): Promise<AgentStepResult> {
     let state = initialState;
+    // Declared outside the try: a step that throws still spent a request, and
+    // the reports collected before the throw have to be recorded.
+    const usageReports: TokenUsage[] = [];
 
     if (state.status !== "running") {
       return this.#resultForState(state);
@@ -470,7 +476,6 @@ export class AgentEngine {
       }
 
       const pendingChunks: AgentEvent[] = [];
-      const usageReports: TokenUsage[] = [];
       const onUsage = (usage: TokenUsage): void => {
         usageReports.push(usage);
       };
@@ -491,6 +496,8 @@ export class AgentEngine {
       }
       await this.#flushReasoningChunks(pendingChunks, input);
       state = await this.#recordTokenUsage(state, input, usageReports);
+      // Recorded: a later failure in this step must not count them again.
+      usageReports.length = 0;
       plan = this.#stampActionIdentity(plan, state);
 
       // A planner may return an Action[] to request a parallel tool batch. A
@@ -539,6 +546,13 @@ export class AgentEngine {
     } catch (error) {
       // The failure is surfaced as a `task_failed` event via #failState; an
       // embeddable SDK must not write to the host's stderr.
+      if (usageReports.length > 0) {
+        try {
+          state = await this.#recordTokenUsage(state, input, usageReports);
+        } catch {
+          // Recording usage must never replace the failure being reported.
+        }
+      }
       return this.#failState(state, input, errorMessage(error));
     }
   }
@@ -1070,10 +1084,23 @@ export class AgentEngine {
     let outputTokens = state.tokenUsage?.outputTokens ?? 0;
     let totalTokens = state.tokenUsage?.totalTokens ?? 0;
     let model = state.tokenUsage?.model;
+    // Optional buckets: once any call reports one, the run total carries it.
+    const optional: Record<Bucket, number | undefined> = {
+      cacheReadTokens: state.tokenUsage?.cacheReadTokens,
+      cacheWriteTokens: state.tokenUsage?.cacheWriteTokens,
+      uncachedInputTokens: state.tokenUsage?.uncachedInputTokens,
+      reasoningTokens: state.tokenUsage?.reasoningTokens
+    };
+    const buckets = Object.keys(optional) as Bucket[];
     for (const usage of reports) {
       inputTokens += usage.inputTokens;
       outputTokens += usage.outputTokens;
       totalTokens += usage.totalTokens;
+      for (const key of buckets) {
+        const value = usage[key];
+        if (value === undefined) continue;
+        optional[key] = (optional[key] ?? 0) + value;
+      }
       if (usage.model !== undefined) {
         model = usage.model;
       }
@@ -1081,15 +1108,25 @@ export class AgentEngine {
         inputTokens: usage.inputTokens,
         outputTokens: usage.outputTokens,
         totalTokens: usage.totalTokens,
+        ...(usage.cacheReadTokens === undefined ? {} : { cacheReadTokens: usage.cacheReadTokens }),
+        ...(usage.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: usage.cacheWriteTokens }),
+        ...(usage.uncachedInputTokens === undefined ? {} : { uncachedInputTokens: usage.uncachedInputTokens }),
+        ...(usage.reasoningTokens === undefined ? {} : { reasoningTokens: usage.reasoningTokens }),
         ...(usage.model === undefined ? {} : { model: usage.model }),
         ...(usage.metadata === undefined ? {} : { metadata: usage.metadata }),
         step: state.step
       });
     }
+    // A bucket nobody reported stays absent: zero would read as "no cache
+    // traffic" rather than "not reported".
     const tokenUsage: TokenUsage = {
       inputTokens,
       outputTokens,
       totalTokens,
+      ...(optional.cacheReadTokens === undefined ? {} : { cacheReadTokens: optional.cacheReadTokens }),
+      ...(optional.cacheWriteTokens === undefined ? {} : { cacheWriteTokens: optional.cacheWriteTokens }),
+      ...(optional.uncachedInputTokens === undefined ? {} : { uncachedInputTokens: optional.uncachedInputTokens }),
+      ...(optional.reasoningTokens === undefined ? {} : { reasoningTokens: optional.reasoningTokens }),
       ...(model === undefined ? {} : { model })
     };
     return this.#stateStore.save({ ...state, tokenUsage });

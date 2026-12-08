@@ -92,7 +92,36 @@ function engine(
   });
 }
 
+/** Planner that reports usage and then fails, like an abort mid-stream. */
+class FailingUsagePlanner implements Planner {
+  plan(_context: AgentContext, _onChunk?: (c: PlannerChunk) => void, onUsage?: UsageReporter): Action {
+    onUsage?.({
+      inputTokens: 100,
+      outputTokens: 20,
+      totalTokens: 120,
+      metadata: { estimated: true, attempts: 1 }
+    });
+    throw new Error("aborted");
+  }
+}
+
 describe("token usage", () => {
+  it("keeps usage reported before a failure", async () => {
+    const observer = new InMemoryObserver();
+    const store = new InMemoryStateStore();
+    const result = await engine(new FailingUsagePlanner(), observer, store).run({
+      agent: AGENT,
+      task: { id: "t1", input: "x" },
+      host: HOST
+    });
+
+    expect(result.status).toBe("failed");
+    expect(result.state.tokenUsage).toMatchObject({ inputTokens: 100, outputTokens: 20, totalTokens: 120 });
+    const usageEvents = observer.events.filter((event) => event.type === "token_usage");
+    expect(usageEvents).toHaveLength(1);
+    expect(usageEvents[0]!.payload.metadata).toEqual({ estimated: true, attempts: 1 });
+  });
+
   it("emits token_usage events and aggregates state.tokenUsage (plan path)", async () => {
     const observer = new InMemoryObserver();
     const store = new InMemoryStateStore();
@@ -161,6 +190,42 @@ describe("token usage", () => {
     expect(result.status).toBe("stopped");
     const exhausted = observer.events.find((e) => e.type === "budget_exhausted");
     expect(exhausted?.payload.budget).toBe("max_total_tokens");
+  });
+
+  it("carries optional buckets only from the calls that reported them", async () => {
+    const observer = new InMemoryObserver();
+    const store = new InMemoryStateStore();
+    const planner = new UsagePlanner(
+      [thought("a1"), thought("a2"), final("a3")],
+      [
+        { inputTokens: 10, outputTokens: 5, totalTokens: 15, cacheReadTokens: 8, uncachedInputTokens: 2, reasoningTokens: 1 },
+        // A call from a provider that reports no buckets: it must not drag the
+        // cache readings down to "zero hit".
+        { inputTokens: 6, outputTokens: 3, totalTokens: 9 },
+        { inputTokens: 4, outputTokens: 2, totalTokens: 6, cacheReadTokens: 3, uncachedInputTokens: 1, reasoningTokens: 2 }
+      ]
+    );
+    const result = await engine(planner, observer, store).run({
+      agent: AGENT,
+      task: { id: "t1", input: "x" },
+      host: HOST
+    });
+
+    expect(result.state.tokenUsage).toEqual({
+      inputTokens: 20,
+      outputTokens: 10,
+      totalTokens: 30,
+      cacheReadTokens: 11,
+      uncachedInputTokens: 3,
+      reasoningTokens: 3
+    });
+    const usageEvents = observer.events.filter((e) => e.type === "token_usage");
+    expect(usageEvents[0]!.payload).toMatchObject({ cacheReadTokens: 8, uncachedInputTokens: 2, reasoningTokens: 1 });
+    expect(usageEvents[1]!.payload).not.toHaveProperty("cacheReadTokens");
+
+    const log = await store.listLog(result.state.runId);
+    const replayed = replayAgentStateFromLog(log, { variables: result.state.variables });
+    expect(replayed.tokenUsage).toEqual(result.state.tokenUsage);
   });
 
   it("replays token usage so reconstructed state matches live state", async () => {

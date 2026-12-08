@@ -72,6 +72,13 @@ export function toModelMessages(messages: readonly ConversationMessage[]): Model
   return out;
 }
 
+/** The model id a `LanguageModel` handle carries, when it carries one. */
+function modelIdOf(model: LanguageModel): string | undefined {
+  if (typeof model === "string") return model === "" ? undefined : model;
+  const id = (model as { modelId?: unknown }).modelId;
+  return typeof id === "string" && id !== "" ? id : undefined;
+}
+
 export type ConversationPlannerOptions = {
   model: LanguageModel;
   system: string;
@@ -149,53 +156,109 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
     const thinking = options.reasoning === "on"
       ? "enabled"
       : options.reasoning === "off" ? "disabled" : undefined;
-    const result = streamText({
-      model: options.model,
-      system: options.system,
-      messages,
-      tools: toAiTools(context.availableTools),
-      toolChoice: "auto",
-      maxRetries: options.maxRetries ?? 2,
-      abortSignal: currentRunSignal(),
-      ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
-      ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
-      ...(thinking === undefined ? {} : { providerOptions: { deepseek: { thinking: { type: thinking } } } })
-    });
+    const modelId = modelIdOf(options.model);
 
     let text = "";
     let reasoning = "";
     let index = 0;
     let usage: TokenUsage | undefined;
     const calls: { toolCallId: string; toolName: string; input: JsonObject }[] = [];
+    // Retries are ours, not the SDK's: an attempt that dies still cost a
+    // request, and the run has to account for it.
+    const maxAttempts = Math.max(1, (options.maxRetries ?? 2) + 1);
 
-    for await (const part of result.fullStream) {
-      switch (part.type) {
-        case "text-delta":
-          text += part.text;
-          onChunk?.({ type: "text", content: part.text, index: index++ });
-          break;
-        case "reasoning-delta":
-          reasoning += part.text;
-          onChunk?.({ type: "thinking", content: part.text, index: index++ });
-          break;
-        case "tool-call":
-          calls.push({ toolCallId: part.toolCallId, toolName: part.toolName, input: part.input as JsonObject });
-          break;
-        case "finish": {
-          const total = part.totalUsage;
-          usage = {
-            inputTokens: total.inputTokens ?? 0,
-            outputTokens: total.outputTokens ?? 0,
-            totalTokens: total.totalTokens ?? 0
-          };
-          break;
+    /** 4 characters per token, the same rough shape every estimator uses. */
+    const estimate = (chars: number): number => Math.ceil(chars / 4);
+    const estimatedUsage = (attempts: number): TokenUsage => {
+      const inputTokens = estimate(JSON.stringify({ system: options.system, messages, tools: context.availableTools }).length);
+      const outputTokens = estimate(text.length + reasoning.length);
+      return {
+        inputTokens,
+        outputTokens,
+        totalTokens: inputTokens + outputTokens,
+        ...(modelId === undefined ? {} : { model: modelId }),
+        metadata: { estimated: true, attempts }
+      };
+    };
+
+    const streamOnce = async (): Promise<void> => {
+      const result = streamText({
+        model: options.model,
+        system: options.system,
+        messages,
+        tools: toAiTools(context.availableTools),
+        toolChoice: "auto",
+        // Retried below, so the SDK must not retry behind our back: its
+        // attempts would be billed without ever reaching this meter.
+        maxRetries: 0,
+        abortSignal: currentRunSignal(),
+        ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
+        ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
+        ...(thinking === undefined ? {} : { providerOptions: { deepseek: { thinking: { type: thinking } } } })
+      });
+
+      for await (const part of result.fullStream) {
+        switch (part.type) {
+          case "text-delta":
+            text += part.text;
+            onChunk?.({ type: "text", content: part.text, index: index++ });
+            break;
+          case "reasoning-delta":
+            reasoning += part.text;
+            onChunk?.({ type: "thinking", content: part.text, index: index++ });
+            break;
+          case "tool-call":
+            calls.push({ toolCallId: part.toolCallId, toolName: part.toolName, input: part.input as JsonObject });
+            break;
+          case "finish": {
+            const total = part.totalUsage;
+            const inputTokens = total.inputTokens ?? 0;
+            const outputTokens = total.outputTokens ?? 0;
+            const cacheReadTokens = total.inputTokenDetails?.cacheReadTokens;
+            const cacheWriteTokens = total.inputTokenDetails?.cacheWriteTokens;
+            const uncachedInputTokens = total.inputTokenDetails?.noCacheTokens;
+            const reasoningTokens = total.outputTokenDetails?.reasoningTokens;
+            usage = {
+              inputTokens,
+              outputTokens,
+              totalTokens: total.totalTokens ?? inputTokens + outputTokens,
+              ...(cacheReadTokens === undefined ? {} : { cacheReadTokens }),
+              ...(cacheWriteTokens === undefined ? {} : { cacheWriteTokens }),
+              ...(uncachedInputTokens === undefined ? {} : { uncachedInputTokens }),
+              ...(reasoningTokens === undefined ? {} : { reasoningTokens }),
+              ...(modelId === undefined ? {} : { model: modelId })
+            };
+            break;
+          }
+          case "abort":
+            throw Object.assign(new Error("aborted"), { name: "AbortError" });
+          case "error":
+            throw part.error instanceof Error ? part.error : new Error(String(part.error));
+          default:
+            break;
         }
-        case "abort":
-          throw Object.assign(new Error("aborted"), { name: "AbortError" });
-        case "error":
-          throw part.error instanceof Error ? part.error : new Error(String(part.error));
-        default:
-          break;
+      }
+    };
+
+    for (let attempt = 1; ; attempt += 1) {
+      text = "";
+      reasoning = "";
+      index = 0;
+      calls.length = 0;
+      try {
+        await streamOnce();
+        break;
+      } catch (error) {
+        const aborted = error instanceof Error && error.name === "AbortError";
+        // A retry is safe only before anything reached the reader or the meter.
+        const retryable = !aborted && usage === undefined && index === 0 && calls.length === 0 && attempt < maxAttempts;
+        if (retryable) {
+          await new Promise((done) => setTimeout(done, 200 * attempt));
+          continue;
+        }
+        // The provider billed the request even though no sample arrived.
+        if (usage === undefined) onUsage?.(estimatedUsage(attempt));
+        throw error;
       }
     }
 

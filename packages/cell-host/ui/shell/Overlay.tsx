@@ -19,7 +19,8 @@ export function Overlay({
   onReload,
   chat,
   sessions,
-  settings
+  settings,
+  usage
 }: {
   open: boolean;
   tab: ShellTab;
@@ -31,6 +32,8 @@ export function Overlay({
   chat: ReactNode;
   sessions: ReactNode;
   settings: ReactNode;
+  /** The panel footer: always visible, independent of the active tab. */
+  usage: ReactNode;
 }) {
   return (
     <aside
@@ -103,6 +106,8 @@ export function Overlay({
           {settings}
         </section>
       </div>
+
+      {usage}
     </aside>
   );
 }

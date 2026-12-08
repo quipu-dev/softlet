@@ -25,10 +25,18 @@ function itemOf(record: Record<string, unknown>): Item | undefined {
   if (kind === "thinking") return { kind: "thinking", text: String(record.text ?? ""), ...stamp };
   if (kind === "notice") return { kind: "notice", text: String(record.text ?? ""), ...stamp };
   if (kind === "usage") {
+    const usage = (key: string): number | undefined =>
+      typeof record[key] === "number" ? (record[key] as number) : undefined;
     return {
       kind: "usage",
-      ...(typeof record.input === "number" ? { input: record.input } : {}),
-      ...(typeof record.output === "number" ? { output: record.output } : {}),
+      input: usage("input"),
+      output: usage("output"),
+      total: usage("total"),
+      cacheRead: usage("cacheRead"),
+      cacheWrite: usage("cacheWrite"),
+      uncached: usage("uncached"),
+      reasoning: usage("reasoning"),
+      ...(record.estimated === true ? { estimated: true } : {}),
       ...stamp
     };
   }
@@ -146,10 +154,8 @@ export function App() {
         return [...previous, { kind: "thinking", text: event.text, time: Date.now() }];
       }
       if (event.type === "usage") {
-        return [
-          ...previous,
-          { kind: "usage", ...(event.input === undefined ? {} : { input: event.input }), ...(event.output === undefined ? {} : { output: event.output }), time: Date.now() }
-        ];
+        const { type, ...usage } = event;
+        return [...previous, { kind: "usage", ...usage, time: Date.now() }];
       }
       if (event.type === "tool" && event.phase === "call") {
         return [...previous, { kind: "tool", phase: "call", name: event.name, arguments: event.arguments, time: Date.now() }];

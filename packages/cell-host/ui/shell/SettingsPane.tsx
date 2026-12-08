@@ -217,6 +217,24 @@ export function SettingsPane({
                     }
                   />
                 </label>
+                <label className="cell-field">
+                  <span>上下文窗口 tokens</span>
+                  <input
+                    aria-label="上下文窗口 tokens"
+                    type="number"
+                    min={1}
+                    step={1000}
+                    placeholder="未知"
+                    value={profile.contextWindow ?? ""}
+                    onChange={(event) =>
+                      update({
+                        contextWindow:
+                          event.target.value === "" ? undefined : Number(event.target.value)
+                      })
+                    }
+                  />
+                </label>
+                <p className="cell-note">服务商不报告上下文容量，填了底栏才显示占用率。</p>
               </details>
 
               {config?.key === "missing" ? (

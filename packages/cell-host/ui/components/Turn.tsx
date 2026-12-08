@@ -42,12 +42,6 @@ export function TurnView({ turn }: { turn: Turn }) {
           {text}
         </div>
       ))}
-
-      {turn.usage === undefined ? null : (
-        <p className="turn-usage">
-          用量 · 输入 {turn.usage.input ?? 0} · 输出 {turn.usage.output ?? 0} tokens
-        </p>
-      )}
     </section>
   );
 }

@@ -52,6 +52,8 @@ describe("turns", () => {
     { kind: "tool", phase: "call", name: "write", arguments: { path: "tools/ping.ts" }, time: 1500 },
     { kind: "tool", phase: "result", name: "write", ok: true, preview: "ok", time: 1600 },
     { kind: "assistant", text: "做好了", time: 2000 },
+    // A usage sample belongs to the footer, not to a turn: it must not leak
+    // into the rows or the answer.
     { kind: "usage", input: 10, output: 20, time: 2100 }
   ];
 
@@ -62,7 +64,6 @@ describe("turns", () => {
     expect(turn?.rows.map((row) => row.kind)).toEqual(["thinking", "tool", "narration", "tool"]);
     expect(turn?.steps).toBe(2);
     expect(turn?.tools).toEqual(["read", "write"]);
-    expect(turn?.usage).toEqual({ input: 10, output: 20 });
     expect(turn?.status).toBe("done");
   });
 

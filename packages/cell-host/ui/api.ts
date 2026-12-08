@@ -22,6 +22,8 @@ export type ModelProfile = {
   reasoning: ReasoningMode;
   temperature?: number;
   maxOutputTokens?: number;
+  /** Declared context capacity; the provider never reports it. */
+  contextWindow?: number;
 };
 
 export type ModelTestResult = {
@@ -40,10 +42,27 @@ export type Config = {
   port?: number;
   /** Port this process is listening on right now. */
   actualPort?: number;
+  /** Context capacity of the active model, when this cell declares one. */
+  contextWindow?: number;
   revision?: number;
 };
 
 export type SessionSummary = { id: string; title?: string; createdAt: number; records: number };
+
+/** One model call's provider-reported usage; every bucket is optional. */
+export type UsageNumbers = {
+  /** Prompt tokens, cache traffic included. */
+  input?: number;
+  /** Completion tokens, reasoning included. */
+  output?: number;
+  total?: number;
+  cacheRead?: number;
+  cacheWrite?: number;
+  uncached?: number;
+  reasoning?: number;
+  /** The adapter estimated this sample; the provider did not report it. */
+  estimated?: boolean;
+};
 
 export type Item =
   | { kind: "user"; text: string; time?: number }
@@ -52,14 +71,14 @@ export type Item =
   | { kind: "tool"; phase: "call"; name: string; arguments: unknown; time?: number }
   | { kind: "tool"; phase: "result"; name: string; ok: boolean; preview: string; time?: number }
   | { kind: "notice"; text: string; time?: number }
-  | { kind: "usage"; input?: number; output?: number; time?: number };
+  | ({ kind: "usage"; time?: number } & UsageNumbers);
 
 export type ChatEvent =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
   | { type: "tool"; phase: "call"; name: string; arguments: unknown }
   | { type: "tool"; phase: "result"; name: string; ok: boolean; preview: string }
-  | { type: "usage"; input?: number; output?: number }
+  | ({ type: "usage" } & UsageNumbers)
   | { type: "done"; status: string; text: string }
   | { type: "error"; error: string };
 
