@@ -27,7 +27,11 @@ function check(condition: boolean, message: string): void {
   else problems.push(message);
 }
 
-/** The smallest DeepSeek-compatible stream: one text chunk, one usage sample. */
+/**
+ * The smallest DeepSeek-compatible stream. Two scripts:
+ *  - plain: one text chunk and one usage sample;
+ *  - tools: ask for a `shell` call, then answer once the tool result is back.
+ */
 function fakeModel(): Server {
   return createServer((request: IncomingMessage, response: ServerResponse) => {
     if (request.method !== "POST" || !request.url?.endsWith("/chat/completions")) {
@@ -36,8 +40,22 @@ function fakeModel(): Server {
       response.end("{}");
       return;
     }
-    request.resume();
+    let body = "";
+    request.on("data", (chunk) => (body += String(chunk)));
     request.on("end", () => {
+      const messages = ((): Array<{ role?: string; content?: unknown }> => {
+        try {
+          const parsed = JSON.parse(body) as { messages?: Array<{ role?: string; content?: unknown }> };
+          return parsed.messages ?? [];
+        } catch {
+          return [];
+        }
+      })();
+      const askedForTools = messages.some((message) => message.role === "tool");
+      if (body.includes("run ticks") && !askedForTools) {
+        streamToolCall(response);
+        return;
+      }
       response.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -71,6 +89,54 @@ function fakeModel(): Server {
       response.end();
     });
   });
+}
+
+/** A tool call for a short ticking command; the kernel runs it for real. */
+function streamToolCall(response: ServerResponse): void {
+  response.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-cache",
+    connection: "keep-alive"
+  });
+  const chunk = (payload: unknown): void => {
+    response.write(`data: ${JSON.stringify(payload)}\n\n`);
+  };
+  chunk({
+    id: "probe-2",
+    object: "chat.completion.chunk",
+    created: 0,
+    model: "probe",
+    choices: [
+      {
+        index: 0,
+        delta: {
+          role: "assistant",
+          tool_calls: [
+            {
+              index: 0,
+              id: "call_probe",
+              type: "function",
+              function: {
+                name: "shell",
+                arguments: JSON.stringify({ command: "for i in 1 2 3; do echo tick-$i; sleep 0.4; done" })
+              }
+            }
+          ]
+        },
+        finish_reason: null
+      }
+    ]
+  });
+  chunk({
+    id: "probe-2",
+    object: "chat.completion.chunk",
+    created: 0,
+    model: "probe",
+    choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }],
+    usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 }
+  });
+  response.write("data: [DONE]\n\n");
+  response.end();
 }
 
 async function listen(server: Server): Promise<number> {
@@ -196,6 +262,23 @@ try {
   check(usage?.cacheRead === 0, "chat: cache bucket is reported (0 here)");
   const done = turn.events.find((event) => event.type === "done");
   check(done?.status === "completed", `chat: turn ended ${String(done?.status)}`);
+
+  // A tool turn: the fake asks for a real shell command, the kernel runs it,
+  // and its output has to reach the stream before the result.
+  const toolTurn = await chat(port, "run ticks");
+  const toolEvents = toolTurn.events.filter((event) => event.type === "tool");
+  const callAt = toolEvents.findIndex((event) => event.phase === "call" && event.name === "shell");
+  const outputAt = toolEvents.findIndex((event) => event.phase === "output");
+  const resultAt = toolEvents.findIndex((event) => event.phase === "result");
+  const live = toolEvents
+    .filter((event) => event.phase === "output")
+    .map((event) => String(event.text ?? ""))
+    .join("");
+  check(callAt >= 0, "tool: the model's shell call reached the stream");
+  check(live.includes("tick-1"), `tool: live output streamed (${live.trim().slice(0, 40)})`);
+  check(outputAt >= 0 && resultAt > outputAt, "tool: output arrived before the result");
+  const toolResult = toolEvents[resultAt] as { ok?: boolean } | undefined;
+  check(toolResult?.ok === true, "tool: the command finished ok");
 
   const history = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as {
     messages?: Array<Record<string, unknown>>;

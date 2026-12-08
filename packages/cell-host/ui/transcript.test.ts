@@ -67,6 +67,21 @@ describe("turns", () => {
     expect(turn?.status).toBe("done");
   });
 
+  it("folds live output into the call that is still open", () => {
+    const [turn] = groupTurns(
+      [
+        { kind: "user", text: "跑一下", time: 1000 },
+        { kind: "tool", phase: "call", name: "shell", arguments: { command: "ls" }, time: 1100 },
+        { kind: "tool", phase: "output", name: "shell", text: "a\n", time: 1200 },
+        { kind: "tool", phase: "output", name: "shell", text: "b\n", time: 1300 },
+        { kind: "tool", phase: "result", name: "shell", ok: true, preview: "a\nb", time: 1400 }
+      ],
+      false
+    );
+    const tool = turn?.rows.find((row): row is Extract<typeof row, { kind: "tool" }> => row.kind === "tool");
+    expect(tool).toMatchObject({ name: "shell", output: "a\nb\n", ok: true, preview: "a\nb" });
+  });
+
   it("pairs a call with its result", () => {
     const [turn] = groupTurns(items, false);
     const tools = (turn?.rows ?? []).filter((row) => row.kind === "tool");
