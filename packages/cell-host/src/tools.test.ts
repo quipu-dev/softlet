@@ -2,14 +2,14 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { appOutline, createCellTools } from "./tools.js";
+import { CELL_TOOL_NAMES, createCellTools } from "./tools.js";
 
 let root: string;
 
 function setup() {
   root = mkdtempSync(join(tmpdir(), "cell-tools-"));
-  mkdirSync(join(root, "app"), { recursive: true });
   mkdirSync(join(root, "packages", "kernel", "src"), { recursive: true });
+  mkdirSync(join(root, "packages", "probe"), { recursive: true });
   writeFileSync(join(root, "agent.json"), "{}\n");
   return createCellTools({ cellRoot: root });
 }
@@ -23,24 +23,34 @@ async function run(registry: ReturnType<typeof createCellTools>, name: string, a
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe("cell tools", () => {
-  it("writes and reads under app", async () => {
+  it("offers exactly the tools the prompt declares", () => {
     const tools = setup();
-    await run(tools, "write", { path: "app/index.html", content: "<h1>hi</h1>" });
-    const read = (await run(tools, "read", { path: "app/index.html" })) as { content: string };
+    expect(tools.describe().map((tool) => tool.name)).toEqual([...CELL_TOOL_NAMES]);
+  });
+
+  it("does not point the model at the removed app root", () => {
+    const tools = setup();
+    for (const tool of tools.describe()) expect(tool.description).not.toContain("app/");
+  });
+
+  it("writes and reads relative to the cell root", async () => {
+    const tools = setup();
+    await run(tools, "write", { path: "packages/probe/index.html", content: "<h1>hi</h1>" });
+    const read = (await run(tools, "read", { path: "packages/probe/index.html" })) as { content: string };
     expect(read.content).toBe("<h1>hi</h1>");
-    expect(readFileSync(join(root, "app", "index.html"), "utf8")).toBe("<h1>hi</h1>");
+    expect(readFileSync(join(root, "packages", "probe", "index.html"), "utf8")).toBe("<h1>hi</h1>");
   });
 
   it("edits exactly one occurrence", async () => {
     const tools = setup();
-    writeFileSync(join(root, "app", "a.txt"), "one two one");
-    await expect(run(tools, "edit", { path: "app/a.txt", oldString: "one", newString: "1" })).rejects.toThrow("not_unique");
-    writeFileSync(join(root, "app", "a.txt"), "one two");
-    await run(tools, "edit", { path: "app/a.txt", oldString: "two", newString: "2" });
-    expect(readFileSync(join(root, "app", "a.txt"), "utf8")).toBe("one 2");
+    writeFileSync(join(root, "packages", "probe", "a.txt"), "one two one");
+    await expect(run(tools, "edit", { path: "packages/probe/a.txt", oldString: "one", newString: "1" })).rejects.toThrow("not_unique");
+    writeFileSync(join(root, "packages", "probe", "a.txt"), "one two");
+    await run(tools, "edit", { path: "packages/probe/a.txt", oldString: "two", newString: "2" });
+    expect(readFileSync(join(root, "packages", "probe", "a.txt"), "utf8")).toBe("one 2");
   });
 
-  it("lets the model edit the software itself, not only app", async () => {
+  it("lets the model edit the software itself", async () => {
     const tools = setup();
     await run(tools, "write", { path: "packages/kernel/src/index.ts", content: "export const x = 1;\n" });
     const read = (await run(tools, "read", { path: "packages/kernel/src/index.ts" })) as { content: string };
@@ -53,14 +63,14 @@ describe("cell tools", () => {
     const tools = setup();
     const other = mkdtempSync(join(tmpdir(), "cell-other-"));
     try {
-      mkdirSync(join(other, "app"), { recursive: true });
-      writeFileSync(join(other, "app", "index.html"), "<h1>other</h1>");
-      const read = (await run(tools, "read", { path: join(other, "app", "index.html") })) as { content: string };
+      mkdirSync(join(other, "packages"), { recursive: true });
+      writeFileSync(join(other, "packages", "index.html"), "<h1>other</h1>");
+      const read = (await run(tools, "read", { path: join(other, "packages", "index.html") })) as { content: string };
       expect(read.content).toBe("<h1>other</h1>");
-      await run(tools, "write", { path: join(other, "app", "index.html"), content: "<h1>repaired</h1>" });
-      expect(readFileSync(join(other, "app", "index.html"), "utf8")).toBe("<h1>repaired</h1>");
-      await run(tools, "edit", { path: join(other, "app", "index.html"), oldString: "repaired", newString: "fixed" });
-      expect(readFileSync(join(other, "app", "index.html"), "utf8")).toBe("<h1>fixed</h1>");
+      await run(tools, "write", { path: join(other, "packages", "index.html"), content: "<h1>repaired</h1>" });
+      expect(readFileSync(join(other, "packages", "index.html"), "utf8")).toBe("<h1>repaired</h1>");
+      await run(tools, "edit", { path: join(other, "packages", "index.html"), oldString: "repaired", newString: "fixed" });
+      expect(readFileSync(join(other, "packages", "index.html"), "utf8")).toBe("<h1>fixed</h1>");
     } finally {
       rmSync(other, { recursive: true, force: true });
     }
@@ -75,7 +85,7 @@ describe("cell tools", () => {
     } finally {
       rmSync(join(root, "..", "sibling.txt"), { force: true });
     }
-    await expect(run(tools, "read", { path: "app/missing.js" })).rejects.toThrow("not_found");
+    await expect(run(tools, "read", { path: "packages/missing.js" })).rejects.toThrow("not_found");
     await expect(run(tools, "read", { path: "" })).rejects.toThrow("path_required");
   });
 
@@ -84,16 +94,6 @@ describe("cell tools", () => {
     const result = (await run(tools, "shell", { command: "ls -1" })) as { exitCode: number; stdout: string };
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("packages");
-    expect(result.stdout).toContain("app");
-  });
-
-  it("lists the app outline without node_modules", () => {
-    setup();
-    mkdirSync(join(root, "app", "parts"));
-    writeFileSync(join(root, "app", "index.html"), "");
-    writeFileSync(join(root, "app", "parts", "a.js"), "");
-    const outline = appOutline(join(root, "app"));
-    expect(outline).toContain("index.html");
-    expect(outline).toContain("parts/a.js");
+    expect(result.stdout).toContain("agent.json");
   });
 });

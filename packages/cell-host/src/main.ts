@@ -17,7 +17,7 @@ import { parseModelProfile } from "@softlet/planner";
 import { historyItems } from "./history.js";
 import { listModels, readManifest, resolveProfile, writeManifestModel, type CellManifest } from "./models.js";
 import { CellRunner, type CellProfile } from "./runner.js";
-import type { ApplyResult } from "./tools.js";
+import { CELL_TOOL_NAMES, type ApplyResult } from "./tools.js";
 
 // The launcher exports this; `pnpm dev` runs from the cell root, which is the
 // same thing.
@@ -36,7 +36,6 @@ let session = currentSession(dataDir, manifest.name);
 let profile: CellProfile = resolveProfile(manifest);
 
 const apiKey = readApiKey();
-const tools = ["read", "write", "edit", "shell", "apply"];
 const run = promisify(execFile);
 /** Bumped after a successful rebuild; the page watches it and reloads. */
 let revision = 0;
@@ -228,7 +227,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       planner: runner.ready ? "ai" : "none",
       model: runner.ready ? profile.model : undefined,
       key: apiKey === undefined ? "missing" : "configured",
-      tools,
+      tools: [...CELL_TOOL_NAMES],
       revision,
       running: busy
     });

@@ -9,12 +9,12 @@
   packages/        # 唯一源码实体：kernel、planner、session、cell-host
   dist/            # 唯一产物根；一个目录一个包，可随时删除重建
   data/            # 记忆：会话，明文
-  node_modules/    # 依赖；平铺的真实文件，随文件夹复制
+  node_modules/    # 依赖；平铺的真实文件，@softlet/* 是 cell 内相对链接
   agent.json       # 身份与启动契约
   start.js         # 启动器：依赖 → 重建 → 执行入口
   .softlet/        # 运行痕迹：run.json（pid/端口/状态）、run.log
   docs/            # 契约与决策记录
-  tools/           # 造 cell 的手势（cell:new / cell:check / cell:detach / smoke）
+  tools/           # 造 cell 的手势（cell:new / cell:check / cell:detach / smoke / walkthrough）
   tests/           # 端到端测试
   .git/            # 可选；默认由 cell:new 初始化
 ```
@@ -55,7 +55,8 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
   指定产物位置；启动器不认识 `tsc`，也不认识 Vite。
 - 默认产物落到 `dist/<包名>/`；`dist/<包名>/package.json` 保留包名，`exports` 指向编译后的入口。
 - `cell-host` 的 `build` 先 `tsc` 再 `vite build`，外壳落到 `dist/cell-host/shell/`。
-- `node_modules/@softlet/*` 是指向 `../../dist/*` 的相对链接，Node 因此加载产物而不是源码。
+- `node_modules/@softlet/*` 在 `pnpm install` 后指向 `packages/*`；`start.js` 启动时把它们重指到
+  `../../dist/*`，Node 因此加载产物而不是源码。两种链接都在 cell 内，复制后都能用。
 - 源码比产物新即重建；构建失败时错误进入 `.softlet/run.log`，进程以非零码退出。
 - `pnpm build` 就是 `node start.js --build-only`，所以产物只有一个来源（根 `dist/`）。
 - 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物并让 revision 加一，页面看到新 revision 后自己刷新。**没有文件监听**——构建失败时页面保持旧版本，错误作为工具结果回到模型上下文。
@@ -74,9 +75,11 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 | `docs` | 契约与决策记录的路径，以及“什么时候读” |
 
 除 `preamble` 外每段都有同名标签，段与段之间空一行；提示词因此可以逐段替换与 diff。
-工具清单和它的说明来自同一处定义，不会和模型实际能调用的工具漂移。
+工具清单以 `packages/cell-host/src/tools.ts` 的 `CELL_TOOL_NAMES` 为准；`/health.tools`、
+`allowedTools` 与提示词都从它派生。文案在同文件的 `TOOL_PROMPTS`，测试比对注册表与清单、
+清单与文案，三者不会各自漂移。
 
-模型拿到四个工具：`read`、`write`、`edit`、`shell`，作用域是整个 cell 根目录——
+模型拿到的工具是 `read`、`write`、`edit`、`shell`、`apply`，作用域是整个 cell 根目录——
 `packages/`、`agent.json`、`start.js` 都能读写。相对路径从 cell 根算起，绝对路径原样
 使用，所以一个 cell 可以直接读写另一个 cell 的源码（修复坏掉的细胞）。
 
@@ -87,7 +90,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 1. **统一手势**：根目录固定有 `node start.js`。`start.js` 内部可改，但文件名与参数语义不变；外部工具只依赖这一个手势。`--build-only` 是附加参数，不带参数时行为不变。
 2. **端口**：`runtime.port` 可选。缺省绑定临时端口，把实际地址写入 `.softlet/run.json`；显式端口被占用时报错退出，不静默换端口。
 3. **崩溃可见**：启动器与入口的 stdout/stderr（含构建失败）追加到 `.softlet/run.log`，超过 1 MiB 轮转成 `run.log.1`；`run.json` 记录 `starting / listening / exited` 与 exitCode/signal；同一 cell 的第二个实例拒绝启动。进程消失（`kill -9`、崩溃）后，残留的 `run.json` 会被下一次启动接管；文件本身被写坏也不影响启动。
-4. **依赖自包含**：`pnpm-workspace.yaml` 里 `nodeLinker: hoisted`，`node_modules` 是真实文件；目录复制后断网仍能启动，不需要重装。
+4. **依赖自包含**：`pnpm-workspace.yaml` 里 `nodeLinker: hoisted`，`node_modules` 是真实文件（`@softlet/*` 是 cell 内链接）；目录复制后断网仍能启动，不需要重装。
 
 ## 可选接口
 

@@ -146,6 +146,8 @@ export class CellRunner {
       stateStore: new InMemoryStateStore(),
       toolRegistry: tools,
       memory: new NoopMemory(),
+      // The kernel's `contextLimit` bounds recent items, not model tokens;
+      // this cell keeps the whole run visible to the model.
       contextLimit: 1_000_000
     });
 
@@ -153,8 +155,8 @@ export class CellRunner {
       id: this.#name,
       name: this.#name,
       role: "builder",
-      goal: "把用户想要的功能写进这个 cell 的 app/",
-      instructions: "只改 app/；需要时再读；改动直接生效。",
+      goal: "把用户想要的功能写进这个 cell 的源码",
+      instructions: "整个文件夹都是可改源码；改完 packages/ 后用 apply 让改动生效。",
       tools: [...CELL_TOOL_NAMES],
       maxSteps: 10_000
     };

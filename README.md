@@ -29,7 +29,7 @@ directory and no instance manager — the folder is the software.
   base URL, temperature, max output tokens), tests the connection, switches the
   theme, and offers *退出并重建* for the loop of editing `packages/`. The
   profile lives in `agent.json`; the key stays outside the folder.
-- **编辑**: the five tools (`read`, `write`, `edit`, `shell`, `apply`) work on the
+- **编辑**: the tools (`read`, `write`, `edit`, `shell`, `apply`) work on the
   whole cell. Writes land immediately; there is no candidate, no approval, no
   rollback. `apply` rebuilds the artifacts and the page reloads itself — the
   agent decides when a change becomes visible, not a file watcher.

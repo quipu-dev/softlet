@@ -173,7 +173,11 @@ function verifyStructure(): void {
     const target = readlinkSync(link);
     if (isAbsolute(target)) throw new Error(`dependency link points outside the cell: @softlet/${entry.name}`);
     const resolved = resolve(dirname(link), target);
-    if (resolved !== join(options.target, "dist", entry.name)) {
+    // pnpm links a workspace package to its source; `node start.js` relinks it
+    // to dist/ before building. Both are inside this copy and both are valid.
+    const source = join(options.target, "packages", entry.name);
+    const artifact = join(options.target, "dist", entry.name);
+    if (resolved !== source && resolved !== artifact) {
       throw new Error(`dependency link for @softlet/${entry.name} points at ${target}`);
     }
   }
@@ -257,7 +261,7 @@ try {
   if (options.smoke) await smoke();
   else console.log("cell:new: structure ok; `node start.js` does the first build");
   console.log(`\ncell ${options.smoke ? "ready" : "created"}: ${options.target}`);
-  console.log(`  name: ${options.name}  port: ephemeral (written on first start)`);
+  console.log(`  name: ${options.name}  port: ephemeral (${options.smoke ? "see .softlet/run.json" : "written on first start"})`);
   console.log(`  git: ${git ? "repository with an initial commit" : "none"}`);
   console.log(`  dropped: ${[...dropped].join(", ")}`);
   console.log(options.smoke ? "  smoke: built and booted" : "  smoke: skipped (pass --smoke to build and boot now)");

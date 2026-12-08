@@ -1,11 +1,11 @@
 /**
- * The four tools the model gets. Relative paths resolve against the cell folder;
+ * The tools the model gets. Relative paths resolve against the cell folder;
  * absolute paths reach anywhere, because a cell repairs other cells and `shell`
  * could always leave anyway.
  */
 import { exec } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { ToolRegistry, type JsonObject } from "@softlet/kernel";
 
 export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell", "apply"] as const;
@@ -73,7 +73,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
 
   registry.register({
     name: "read",
-    description: "读取文件或目录。相对路径从 cell 根算起（app/index.html、.），绝对路径指向任何地方（包括别的 cell）。",
+    description: "读取文件或目录。相对路径从 cell 根算起（packages/、.），绝对路径指向任何地方（包括别的 cell）。",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -197,26 +197,4 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
   });
 
   return registry;
-}
-
-/** A compact outline of app/ for the prompt; avoids a read call on every turn. */
-export function appOutline(appRoot: string, depth = 3): string {
-  const root = resolve(appRoot || ".");
-  if (appRoot === "" || !existsSync(root)) return "（空）";
-  const lines: string[] = [];
-  function walk(dir: string, level: number): void {
-    if (level > depth) return;
-    for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
-      if (entry.name === "node_modules" || entry.name.startsWith(".")) continue;
-      const path = `${relative(root, dir) ? `${relative(root, dir)}/` : ""}${entry.name}`;
-      if (entry.isDirectory()) {
-        lines.push(`${path}/`);
-        walk(resolve(dir, entry.name), level + 1);
-      } else {
-        lines.push(path);
-      }
-    }
-  }
-  if (existsSync(root)) walk(root, 1);
-  return lines.length === 0 ? "（空）" : lines.join("\n");
 }
