@@ -13,6 +13,7 @@ import {
   type ModelTestResult,
   type SessionSummary
 } from "./api.js";
+import { staleAfter, type StaleReason } from "./stale.js";
 import { CellShell } from "./shell/CellShell.js";
 
 function itemOf(record: Record<string, unknown>): Item | undefined {
@@ -55,7 +56,8 @@ export function App() {
   const [error, setError] = useState<string | undefined>(undefined);
   const [offline, setOffline] = useState(false);
   const [running, setRunning] = useState(false);
-  const pendingReload = useRef(false);
+  /** The open page is old; the reader decides when to reload. */
+  const [stale, setStale] = useState<StaleReason | undefined>(undefined);
 
   const refreshSessions = useCallback(async () => {
     const body = await getJson<{ current?: string; sessions?: SessionSummary[] }>("/api/sessions").catch(() => undefined);
@@ -76,9 +78,9 @@ export function App() {
     })();
   }, [refreshSessions, loadHistory]);
 
-  // The cell rebuilds on demand: a new revision means the shell under this page
-  // was replaced, so pick it up — but never in the middle of a turn. A cell
-  // that restarts comes back the same way.
+  // The cell rebuilds on demand: a new revision replaces the shell under this
+  // page. The page does not reload itself — a turn in progress, an expanded
+  // row and the scroll position all survive — it only says it is stale.
   useEffect(() => {
     let cancelled = false;
     let known: number | undefined;
@@ -91,7 +93,7 @@ export function App() {
         if (cancelled) return;
         setRunning(health.running === true);
         setOffline(false);
-        if (missed || (known !== undefined && health.revision !== known)) pendingReload.current = true;
+        setStale((current) => staleAfter(current, health, known, missed));
         missed = false;
         known = health.revision;
       } catch {
@@ -108,10 +110,6 @@ export function App() {
       clearInterval(timer);
     };
   }, []);
-
-  useEffect(() => {
-    if (pendingReload.current && !streaming && !running) window.location.reload();
-  }, [streaming, running]);
 
   // A turn outlives the page: after a reload, follow the run until it ends.
   useEffect(() => {
@@ -225,7 +223,7 @@ export function App() {
 
   const restart = async (): Promise<void> => {
     await postJson("/api/restart").catch(() => undefined);
-    setError("cell 正在退出。重新运行 node start.js 让它带着新代码回来。");
+    setError("cell 正在重建并重启，页面会在它回来时自动刷新…");
   };
 
   return (
@@ -238,7 +236,7 @@ export function App() {
         </div>
       </div>
 
-      {offline ? <div className="offline">cell 正在重启，页面会在它回来时自动刷新…</div> : null}
+      {offline ? <div className="offline">连接断开，正在重试…</div> : null}
 
       <CellShell
         config={config}
@@ -258,6 +256,8 @@ export function App() {
           onNew: newSession,
           onDelete: deleteSession
         }}
+        stale={stale}
+        onReload={() => window.location.reload()}
         onSaveModel={saveModel}
         onSavePort={savePort}
         onTestModel={testModel}

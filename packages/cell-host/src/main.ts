@@ -60,6 +60,11 @@ const apiKey = readApiKey();
 const run = promisify(execFile);
 /** Bumped after a successful rebuild; the page watches it and reloads. */
 let revision = 0;
+/**
+ * The exit code the launcher treats as "rebuild and come back". Started by
+ * anything else, this is simply how the process ends.
+ */
+const RESTART_EXIT = 75;
 let busy = false;
 let active: AbortController | undefined;
 
@@ -395,10 +400,11 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   }
 
   if (req.method === "POST" && url.pathname === "/api/restart") {
-    // Not a recovery channel: the process just leaves, and whoever started it
-    // decides what happens next. `node start.js` rebuilds on the way in.
-    send(res, 200, { ok: true, note: "exiting; run `node start.js` again" });
-    setTimeout(() => process.exit(0), 50);
+    // Leaving with RESTART_EXIT is a request the launcher honours: it rebuilds
+    // and starts the cell again, so the page comes back on its own. Started any
+    // other way, exit 75 is just an exit.
+    send(res, 200, { ok: true, note: "restarting; the launcher rebuilds and comes back" });
+    setTimeout(() => process.exit(RESTART_EXIT), 50);
     return;
   }
 

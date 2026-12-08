@@ -1,13 +1,14 @@
 import type { Dock } from "./useDock.js";
 
-export function FloatingBall({ open, dock }: { open: boolean; dock: Dock }) {
+export function FloatingBall({ open, dock, stale }: { open: boolean; dock: Dock; stale: boolean }) {
   return (
     <button
       type="button"
       className="cell-ball"
       data-open={open}
       data-dragging={dock.dragging}
-      aria-label={open ? "关闭对话" : "打开对话"}
+      data-stale={stale}
+      aria-label={open ? "关闭对话" : stale ? "打开对话（界面已更新）" : "打开对话"}
       aria-expanded={open}
       aria-controls="cell-panel"
       onPointerDown={dock.onPointerDown}

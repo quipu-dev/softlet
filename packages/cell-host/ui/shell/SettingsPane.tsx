@@ -101,7 +101,7 @@ export function SettingsPane({
   };
 
   const restart = async (): Promise<void> => {
-    setNotice({ text: "正在退出…", tone: "muted" });
+    setNotice({ text: "正在重建并重启…", tone: "muted" });
     try {
       await onRestart();
     } catch (error) {
@@ -281,8 +281,9 @@ export function SettingsPane({
         <section className="cell-section">
           <h2>重启</h2>
           <button type="button" className="cell-button" onClick={() => void restart()}>
-            退出并重建
+            重启并重建
           </button>
+          <p className="cell-note">启动器重建产物并自己起下一代，页面会在它回来时刷新。</p>
         </section>
       </div>
 

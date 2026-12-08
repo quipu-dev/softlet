@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
+import type { StaleReason } from "../stale.js";
 
 export type ShellTab = "chat" | "sessions" | "settings";
 
@@ -14,6 +15,8 @@ export function Overlay({
   onTab,
   onClose,
   style,
+  stale,
+  onReload,
   chat,
   sessions,
   settings
@@ -23,6 +26,8 @@ export function Overlay({
   onTab: (tab: ShellTab) => void;
   onClose: () => void;
   style: CSSProperties;
+  stale?: StaleReason;
+  onReload: () => void;
   chat: ReactNode;
   sessions: ReactNode;
   settings: ReactNode;
@@ -59,6 +64,15 @@ export function Overlay({
           ×
         </button>
       </div>
+
+      {stale === undefined ? null : (
+        <div className="cell-stale" role="status">
+          <span>{stale === "restart" ? "服务端已重启，这一页需要刷新" : "界面已更新，刷新后生效"}</span>
+          <button type="button" className="cell-button" onClick={onReload}>
+            刷新
+          </button>
+        </div>
+      )}
 
       <div className="cell-panel-body">
         <section

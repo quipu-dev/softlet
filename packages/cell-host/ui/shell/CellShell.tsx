@@ -14,6 +14,7 @@ import { Overlay, type ShellTab } from "./Overlay.js";
 import { SettingsPane } from "./SettingsPane.js";
 import { dockStyle, type Viewport } from "./geometry.js";
 import { useDock } from "./useDock.js";
+import type { StaleReason } from "../stale.js";
 import "./shell.css";
 
 type Theme = "dark" | "light";
@@ -90,6 +91,9 @@ export type CellShellProps = {
     onNew: () => Promise<void>;
     onDelete: (id: string) => Promise<void>;
   };
+  /** Why the open page is old; it never reloads itself. */
+  stale?: StaleReason;
+  onReload: () => void;
   onSaveModel: (profile: ModelProfile) => Promise<ModelProfile>;
   onSavePort: (port: number) => Promise<number>;
   onTestModel: (profile: ModelProfile) => Promise<ModelTestResult>;
@@ -129,12 +133,14 @@ export function CellShell(props: CellShellProps) {
   const panelStyle = dockStyle(dock.state, viewport);
   return createPortal(
     <div className="cell-layer" style={panelStyle}>
-      <FloatingBall open={open} dock={dock} />
+      <FloatingBall open={open} dock={dock} stale={props.stale !== undefined} />
       <Overlay
         open={open}
         tab={tab}
         onTab={setTab}
         onClose={() => setOpen(false)}
+        stale={props.stale}
+        onReload={props.onReload}
         style={panelStyle}
         chat={
           <Chat

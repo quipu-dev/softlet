@@ -47,6 +47,8 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 3. 执行 `runtime.entry`；
 4. 写运行痕迹（pid、端口、启动时间）。
 
+入口以 `75` 退出是「重建后回来」的信号：启动器看到它就重新读 `agent.json`、重建产物、再起一代，端口沿用、`.softlet/run.json` 里的 pid 换新。`POST /api/restart` 走的就是这条路，所以设置 tab 的「重启并重建」是重启而不是关机。连续 5 次在 3 秒内要求重启会被当作重启循环，启动器放弃并以非零码退出。其它退出码的行为不变：启动器跟着退出。
+
 主代与子代使用同一个启动器；启动器是纯 ESM、只用 `node:` 内置模块，小到可以由外部整个重写。
 
 ## 构建
@@ -108,7 +110,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `POST /api/model/test`：用当前 profile 请求 `/models`，只测连接，不写配置；
 - `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；页面靠 `/health.revision` 判断要不要刷新。回合进行中返回 409——agent 在本轮里用 `apply` 工具，不走这条 HTTP 路由；
 - `POST /api/stop`：停止当前回合；没有任何回合在跑时返回 409；
-- `POST /api/restart`：正常退出，由外部重新拉起（不是恢复通道）；
+- `POST /api/restart`：以 `75` 退出，启动器据此重建并起下一代；被别的进程直接启动时，就只是一次退出；
 - 任意业务 API。
 
 **回合归宿主，不归连接**：页面关掉、刷新、换标签都不会中断正在跑的回合；宿主把流式正文按

@@ -42,7 +42,7 @@ export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: s
     snippet: "重建产物并让页面刷新；返回构建日志。",
     guidelines: [
       "改完一批源码再调用 apply，它会把构建错误原样返回；失败时页面保持旧版本。",
-      "apply 只重建产物；改了服务端路由或入口要再让使用者重启（POST /api/restart）。",
+      "apply 只重建产物；改了服务端路由或入口要再重启（POST /api/restart，启动器会自己把它带回来）。",
       "回合进行中，人点页面上的 apply 会被拒绝（409）；你就在这一轮里，用 apply 工具，不要走 HTTP。"
     ]
   }

@@ -62,7 +62,8 @@ function readJson(path) {
   }
 }
 
-const manifest = readJson(MANIFEST);
+const manifestFile = MANIFEST;
+let manifest = readJson(manifestFile);
 if (manifest.manifestVersion !== 2) fail("agent.json: manifestVersion must be 2");
 if (typeof manifest.name !== "string" || manifest.name === "") fail("agent.json: name is required");
 if (typeof manifest.runtime?.entry !== "string" || manifest.runtime.entry === "") {
@@ -90,7 +91,41 @@ if (flags.has("--build-only")) process.exit(build() ? 0 : 1);
 const running = runningPid();
 if (running !== undefined) fail(`already running (pid ${running}); see ${relative(CELL, RUN_FILE)}`);
 if (needsBuild() && !build()) process.exit(1);
-run(await choosePort());
+
+/**
+ * The software asks for a rebuild by leaving with this code. Anything else
+ * ends the launcher the way it always did.
+ */
+const RESTART_EXIT = 75;
+/** A restart this soon after starting counts as a loop. */
+const QUICK_RESTART_MS = 3000;
+const MAX_QUICK_RESTARTS = 5;
+
+let child;
+for (const signal of ["SIGINT", "SIGTERM"]) {
+  process.on(signal, () => {
+    try {
+      child?.kill(signal);
+    } catch {
+      // already gone
+    }
+  });
+}
+
+// One launcher, many generations: a requested restart rereads the manifest
+// (the software may have just pinned its port), rebuilds and comes back.
+let quick = 0;
+for (;;) {
+  const startedAt = Date.now();
+  const code = await run(await choosePort());
+  if (code !== RESTART_EXIT) process.exit(code);
+  quick = Date.now() - startedAt < QUICK_RESTART_MS ? quick + 1 : 0;
+  if (quick > MAX_QUICK_RESTARTS) fail(`restart loop: the software asked to restart ${quick} times in a row`);
+  console.log("start: restart requested, rebuilding");
+  manifest = readJson(manifestFile);
+  if (!build()) process.exit(1);
+  await new Promise((done) => setTimeout(done, 200));
+}
 
 function listPackages(root) {
   if (!existsSync(root)) fail(`source root missing: ${relative(CELL, root)}`);
@@ -254,12 +289,20 @@ async function choosePort() {
   if (configured === undefined || configured === null) return 0;
   const port = Number(configured);
   if (!Number.isInteger(port) || port < 1 || port > 65535) fail(`agent.json: runtime.port ${String(configured)} is not a port`);
-  await new Promise((done, reject) => {
-    const probe = createServer();
-    probe.once("error", (error) => reject(error));
-    probe.listen(port, "127.0.0.1", () => probe.close(() => done(undefined)));
-  }).catch(() => fail(`port ${port} is already in use`));
-  return port;
+  // A restart hands the port back a moment after the old generation exits.
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      await new Promise((done, reject) => {
+        const probe = createServer();
+        probe.once("error", reject);
+        probe.listen(port, "127.0.0.1", () => probe.close(() => done(undefined)));
+      });
+      return port;
+    } catch {
+      if (attempt >= 20) fail(`port ${port} is already in use`);
+      await new Promise((done) => setTimeout(done, 100));
+    }
+  }
 }
 
 function runningPid() {
@@ -297,62 +340,57 @@ function previousRun() {
   }
 }
 
+/** One generation: resolves with the code the launcher should exit with. */
 function run(port) {
-  const entry = resolve(CELL, manifest.runtime.entry);
-  if (!existsSync(entry)) fail(`runtime.entry not found: ${manifest.runtime.entry} (run the build with a valid source tree)`);
+  return new Promise((done) => {
+    const entry = resolve(CELL, manifest.runtime.entry);
+    if (!existsSync(entry)) fail(`runtime.entry not found: ${manifest.runtime.entry} (run the build with a valid source tree)`);
 
-  mkdirSync(SOFTLET, { recursive: true });
-  const log = openSync(LOG_FILE, "a");
-  const startedAt = new Date().toISOString();
+    mkdirSync(SOFTLET, { recursive: true });
+    const log = openSync(LOG_FILE, "a");
+    const startedAt = new Date().toISOString();
 
-  function writeState(state, extra = {}) {
-    const previous = previousRun();
-    // An ephemeral port is only known to the software, so `exited` keeps it.
-    const resolvedPort = state.state === "exited" && typeof previous.port === "number" ? previous.port : port === 0 ? null : port;
-    writeRun({ ...previous, ...state, port: resolvedPort, ...extra });
-  }
+    function writeState(state, extra = {}) {
+      const previous = previousRun();
+      // An ephemeral port is only known to the software, so `exited` keeps it.
+      const resolvedPort = state.state === "exited" && typeof previous.port === "number" ? previous.port : port === 0 ? null : port;
+      writeRun({ ...previous, ...state, port: resolvedPort, ...extra });
+    }
 
-  const child = spawn(process.execPath, [entry], {
-    cwd: CELL,
-    env: {
-      ...process.env,
-      SOFTLET_CELL_ROOT: CELL,
-      // 0 asks the software for an ephemeral port; explicit ports are honoured.
-      PORT: String(port)
-    },
-    stdio: ["inherit", "pipe", "pipe"]
-  });
-
-  const tee = (stream, sink) => {
-    stream?.on("data", (chunk) => {
-      writeSync(log, chunk);
-      sink.write(chunk);
+    const generation = spawn(process.execPath, [entry], {
+      cwd: CELL,
+      env: {
+        ...process.env,
+        SOFTLET_CELL_ROOT: CELL,
+        // 0 asks the software for an ephemeral port; explicit ports are honoured.
+        PORT: String(port)
+      },
+      stdio: ["inherit", "pipe", "pipe"]
     });
-  };
-  tee(child.stdout, process.stdout);
-  tee(child.stderr, process.stderr);
+    child = generation;
 
-  writeState({ state: "starting", pid: child.pid ?? null, startedAt });
+    const tee = (stream, sink) => {
+      stream?.on("data", (chunk) => {
+        writeSync(log, chunk);
+        sink.write(chunk);
+      });
+    };
+    tee(generation.stdout, process.stdout);
+    tee(generation.stderr, process.stderr);
 
-  for (const signal of ["SIGINT", "SIGTERM"]) {
-    process.on(signal, () => {
-      try {
-        child.kill(signal);
-      } catch {
-        // already gone
-      }
+    writeState({ state: "starting", pid: generation.pid ?? null, startedAt });
+
+    generation.on("error", (error) => {
+      writeState({ state: "exited", startedAt, endedAt: new Date().toISOString(), error: String(error) });
+      closeSync(log);
+      fail(`cannot start ${manifest.runtime.entry}: ${error.message}`);
     });
-  }
 
-  child.on("error", (error) => {
-    writeState({ state: "exited", startedAt, endedAt: new Date().toISOString(), error: String(error) });
-    closeSync(log);
-    fail(`cannot start ${manifest.runtime.entry}: ${error.message}`);
-  });
-
-  child.on("exit", (code, signal) => {
-    writeState({ state: "exited", pid: child.pid ?? null, startedAt, exitCode: code, signal, endedAt: new Date().toISOString() });
-    closeSync(log);
-    process.exit(code ?? (signal === null ? 0 : 1));
+    generation.on("exit", (code, signal) => {
+      writeState({ state: "exited", pid: generation.pid ?? null, startedAt, exitCode: code, signal, endedAt: new Date().toISOString() });
+      closeSync(log);
+      if (child === generation) child = undefined;
+      done(code ?? (signal === null ? 0 : 1));
+    });
   });
 }
