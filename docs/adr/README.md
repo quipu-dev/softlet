@@ -42,3 +42,7 @@
 | [0034](0034-session-title-from-first-message.md) | 会话按首条用户消息取名 | 已接受 |
 | [0035](0035-creation-is-not-acceptance.md) | cell:new 只创建，完整验收进 pnpm verify | 已接受 |
 | [0036](0036-read-files-shell-lists.md) | read 只读文件，目录交给 shell | 已接受 |
+| [0037](0037-kernel-usage-buckets.md) | 内核保留供应商的用量桶 | 已接受 |
+| [0038](0038-port-and-restart-contract.md) | 端口是 manifest 状态，75 是「重建再起一代」 | 已接受 |
+| [0039](0039-page-never-reloads-itself.md) | 页面不自己刷新，只声明自己老了 | 已接受 |
+| [0040](0040-tool-lifecycle.md) | 命令跟着回合走，长活交给 job | 已接受 |
