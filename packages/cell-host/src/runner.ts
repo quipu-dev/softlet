@@ -22,6 +22,7 @@ import { buildSystemPrompt } from "./prompt.js";
 import { CELL_TOOL_NAMES, createCellTools, type ApplyResult } from "./tools.js";
 import { projectConversation } from "./conversation.js";
 import { ensureSessionTitle } from "./title.js";
+import { ensurePrompt } from "./prompt-snapshot.js";
 import type { AttachmentStore } from "./attachments.js";
 
 export type CellProfile = ModelProfile;
@@ -131,12 +132,16 @@ export class CellRunner {
       }
     };
 
+    // Frozen per session: the prompt is the first token of every request, so
+    // rebuilding it after an `AGENTS.md` edit would drop the whole prefix cache.
+    const system = ensurePrompt(session, () => buildSystemPrompt({ cellRoot, name: this.#name })).text;
+
     const planner: Planner = createDeepSeekConversationPlanner({
       apiKey,
       baseURL: profile.baseURL,
       model: profile.model,
       reasoning: profile.reasoning,
-      system: buildSystemPrompt({ cellRoot, name: this.#name }),
+      system,
       history,
       ...(profile.temperature === undefined ? {} : { temperature: profile.temperature }),
       ...(profile.maxOutputTokens === undefined ? {} : { maxOutputTokens: profile.maxOutputTokens }),

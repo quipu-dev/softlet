@@ -19,7 +19,7 @@
  *     --disable-backgrounding-occluded-windows --user-data-dir=<dir> about:blank
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
@@ -420,6 +420,41 @@ try {
     const said = [...(historyWithPicture.messages ?? [])].reverse().find((item) => item.kind === "user");
     check(Array.isArray(said?.images), "upload: the transcript keeps the attached picture");
   }
+
+  // 3c. The system prompt is frozen per session: an AGENTS.md edit does not
+  // rewrite the request prefix until the reader asks for it.
+  const systemOf = (body: string): string => {
+    try {
+      const messages = (JSON.parse(body) as { messages?: Array<{ role?: string; content?: unknown }> }).messages ?? [];
+      const system = messages.find((message) => message.role === "system");
+      return typeof system?.content === "string" ? system.content : "";
+    } catch {
+      return "";
+    }
+  };
+  const configWithSystem = (await (await fetch(`http://127.0.0.1:${port}/api/config`)).json()) as {
+    system?: { frozenAt?: number; stale?: boolean };
+  };
+  check(typeof configWithSystem.system?.frozenAt === "number", "prompt: the session froze its system prompt");
+  check(configWithSystem.system?.stale === false, "prompt: the frozen prompt matches the files");
+  const frozenSystem = systemOf(requests.at(-1) ?? "");
+  check(frozenSystem !== "", "prompt: the request carries a system message");
+  appendFileSync(join(cell, "AGENTS.md"), "\n\nprobe: extra instruction\n");
+  const staleConfig = (await (await fetch(`http://127.0.0.1:${port}/api/config`)).json()) as {
+    system?: { stale?: boolean };
+  };
+  check(staleConfig.system?.stale === true, "prompt: an edited AGENTS.md is reported as stale");
+  await chat(port, "ping again");
+  check(systemOf(requests.at(-1) ?? "") === frozenSystem, "prompt: the frozen text survives the edit");
+  const reloaded = await fetch(`http://127.0.0.1:${port}/api/system/reload`, { method: "POST" });
+  const reloadBody = (await reloaded.json()) as { changed?: boolean };
+  check(reloaded.ok && reloadBody.changed === true, "prompt: reloading replaces the snapshot");
+  await chat(port, "ping once more");
+  check(systemOf(requests.at(-1) ?? "").includes("probe: extra instruction"), "prompt: the next turn uses the new text");
+  const settled = (await (await fetch(`http://127.0.0.1:${port}/api/config`)).json()) as {
+    system?: { stale?: boolean };
+  };
+  check(settled.system?.stale === false, "prompt: the new snapshot matches the files");
 
   // 4. A job turn: start, then read by id, both through the model.
   const jobs = await chat(port, PROMPTS.job);

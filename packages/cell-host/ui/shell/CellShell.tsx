@@ -93,6 +93,10 @@ export type CellShellProps = {
   };
   /** The one thing the host has to say, shown by the ball and the panel. */
   status: HostStatus;
+  /** Re-read `/api/config` when the settings tab opens. */
+  onConfigRefresh: () => Promise<void>;
+  /** Replace this session's frozen prompt. */
+  onReloadSystem: () => Promise<{ changed: boolean }>;
   onReload: () => void;
   onSaveModel: (profile: ModelProfile) => Promise<ModelProfile>;
   onSavePort: (port: number) => Promise<number>;
@@ -117,6 +121,12 @@ export function CellShell(props: CellShellProps) {
 
   useEffect(() => write(sessionStorage, STORAGE.open, String(open)), [open]);
   useEffect(() => write(sessionStorage, STORAGE.tab, tab), [tab]);
+
+  // The prompt snapshot and the manifest can move while the page is open; the
+  // settings tab is where a reader looks, so refresh when it opens.
+  useEffect(() => {
+    if (open && tab === "settings") void props.onConfigRefresh();
+  }, [open, tab, props.onConfigRefresh]);
 
   const selectSession = async (id: string): Promise<void> => {
     await props.sessions.onSelect(id);
@@ -174,6 +184,7 @@ export function CellShell(props: CellShellProps) {
             onSavePort={props.onSavePort}
             onTest={props.onTestModel}
             onRestart={props.onRestart}
+            onReloadSystem={props.onReloadSystem}
           />
         }
         usage={<UsageBar items={props.chat.items} contextWindow={props.config?.contextWindow} />}

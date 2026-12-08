@@ -29,6 +29,8 @@ import {
 import { CellRunner, type CellProfile } from "./runner.js";
 import { CELL_TOOL_NAMES, type ApplyResult } from "./tools.js";
 import { createAttachmentStore } from "./attachments.js";
+import { buildSystemPrompt } from "./prompt.js";
+import { frozenPrompt, hashPrompt, reloadPrompt } from "./prompt-snapshot.js";
 
 // The launcher exports this; `pnpm dev` runs from the cell root, which is the
 // same thing.
@@ -238,6 +240,18 @@ function readApiKey(): string | undefined {
   return undefined;
 }
 
+/** Which prompt this session froze, and whether the files moved since. */
+function systemInfo(): { hash?: string; frozenAt?: number; stale: boolean } {
+  const frozen = frozenPrompt(session);
+  if (frozen === undefined) return { stale: false };
+  const built = hashPrompt(buildSystemPrompt({ cellRoot: CELL_ROOT, name: manifest.name }));
+  return {
+    hash: frozen.hash,
+    ...(frozen.frozenAt === undefined ? {} : { frozenAt: frozen.frozenAt }),
+    stale: built !== frozen.hash
+  };
+}
+
 async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (!runner.ready) throw new HttpError(503, "no_api_key");
   if (busy) throw new HttpError(409, "another_turn_is_running");
@@ -315,7 +329,8 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       actualPort,
       // Declared, not discovered: the provider never reports capacity.
       contextWindow: profile.contextWindow,
-      revision
+      revision,
+      system: systemInfo()
     });
     return;
   }
@@ -490,6 +505,13 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (busy) throw new HttpError(409, "another_turn_is_running");
     const result = await applyBuild();
     send(res, result.ok ? 200 : 500, result);
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/system/reload") {
+    // The prompt is frozen per session; this is the explicit way to move it.
+    const result = reloadPrompt(session, () => buildSystemPrompt({ cellRoot: CELL_ROOT, name: manifest.name }));
+    send(res, 200, result);
     return;
   }
 

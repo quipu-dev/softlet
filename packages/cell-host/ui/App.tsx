@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   getJson,
   postJson,
+  reloadSystem as reloadSystemRequest,
   saveModel as saveModelRequest,
   savePort as savePortRequest,
   streamChat,
@@ -97,6 +98,10 @@ export function App() {
     setSessions(body?.sessions ?? []);
   }, []);
 
+  const refreshConfig = useCallback(async () => {
+    setConfig(await getJson<Config>("/api/config").catch(() => undefined));
+  }, []);
+
   const loadHistory = useCallback(async () => {
     const body = await getJson<{ messages?: Array<Record<string, unknown>> }>("/api/history").catch(() => undefined);
     setItems((body?.messages ?? []).map(itemOf).filter((item): item is Item => item !== undefined));
@@ -104,11 +109,11 @@ export function App() {
 
   useEffect(() => {
     void (async () => {
-      setConfig(await getJson<Config>("/api/config").catch(() => undefined));
+      await refreshConfig();
       await refreshSessions();
       await loadHistory();
     })();
-  }, [refreshSessions, loadHistory]);
+  }, [refreshConfig, refreshSessions, loadHistory]);
 
   // The cell rebuilds and restarts on demand, and the page is replaced under
   // itself. The page does not reload — a turn in progress, an expanded row and
@@ -279,6 +284,12 @@ export function App() {
     return body.port;
   };
 
+  const reloadSystem = async (): Promise<{ changed: boolean }> => {
+    const result = await reloadSystemRequest();
+    await refreshConfig();
+    return { changed: result.changed };
+  };
+
   const restart = async (): Promise<void> => {
     setRestartingSince(Date.now());
     setNow(Date.now());
@@ -315,6 +326,8 @@ export function App() {
           onDelete: deleteSession
         }}
         status={status}
+        onConfigRefresh={refreshConfig}
+        onReloadSystem={reloadSystem}
         onReload={() => window.location.reload()}
         onSaveModel={saveModel}
         onSavePort={savePort}

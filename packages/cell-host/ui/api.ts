@@ -47,6 +47,8 @@ export type Config = {
   /** Context capacity of the active model, when this cell declares one. */
   contextWindow?: number;
   revision?: number;
+  /** The system prompt this session froze, and whether the files moved since. */
+  system?: { hash?: string; frozenAt?: number; stale?: boolean };
 };
 
 export type SessionSummary = { id: string; title?: string; createdAt: number; records: number };
@@ -161,6 +163,11 @@ export async function saveModel(profile: ModelProfile): Promise<{ profile: Model
 }
 
 /** Pin the port `agent.json` starts on; it takes effect on the next restart. */
+/** Replace this session's frozen prompt; takes effect on the next turn. */
+export async function reloadSystem(): Promise<{ changed: boolean; hash: string; frozenAt?: number }> {
+  return postJson<{ changed: boolean; hash: string; frozenAt?: number }>("/api/system/reload");
+}
+
 export async function savePort(port: number): Promise<{ port: number }> {
   return putJson<{ port: number }>("/api/port", { port });
 }

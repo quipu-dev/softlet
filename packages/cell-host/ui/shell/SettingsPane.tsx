@@ -22,7 +22,8 @@ export function SettingsPane({
   onSave,
   onSavePort,
   onTest,
-  onRestart
+  onRestart,
+  onReloadSystem
 }: {
   config?: Config;
   theme: Theme;
@@ -31,6 +32,7 @@ export function SettingsPane({
   onSavePort: (port: number) => Promise<number>;
   onTest: (profile: ModelProfile) => Promise<ModelTestResult>;
   onRestart: () => Promise<void>;
+  onReloadSystem: () => Promise<{ changed: boolean }>;
 }) {
   const [draft, setDraft] = useState<ModelProfile | undefined>(config?.profile);
   const [dirty, setDirty] = useState(false);
@@ -114,6 +116,19 @@ export function SettingsPane({
   const restart = async (): Promise<void> => {
     try {
       await onRestart();
+    } catch (error) {
+      setNotice({ text: messageOf(error), tone: "warn" });
+    }
+  };
+
+  const reloadSystem = async (): Promise<void> => {
+    setNotice({ text: "重读项目指令中…", tone: "muted" });
+    try {
+      const result = await onReloadSystem();
+      setNotice({
+        text: result.changed ? "已重读，下一轮生效（这一轮会重读整段历史）" : "项目指令没有变化",
+        tone: result.changed ? "ok" : "muted"
+      });
     } catch (error) {
       setNotice({ text: messageOf(error), tone: "warn" });
     }
@@ -304,6 +319,20 @@ export function SettingsPane({
           >
             保存端口
           </button>
+        </section>
+
+        <section className="cell-section">
+          <h2>项目指令</h2>
+          <p className="cell-note">
+            {config?.system?.frozenAt === undefined
+              ? "本会话还没有固定提示词；下一轮开始时固定。"
+              : `本会话沿用开始时固定的 AGENTS.md（${new Date(config.system.frozenAt).toISOString().slice(0, 16).replace("T", " ")} UTC）。`}
+            {config?.system?.stale === true ? " 磁盘上的 AGENTS.md 已经改动。" : ""}
+          </p>
+          <button type="button" className="cell-button" onClick={() => void reloadSystem()}>
+            重读项目指令
+          </button>
+          <p className="cell-note">替换本会话的提示词快照；下一轮会重读整段历史，缓存失效一次。</p>
         </section>
 
         <section className="cell-section">
