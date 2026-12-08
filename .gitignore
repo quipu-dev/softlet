@@ -1,6 +1,7 @@
 node_modules/
 dist/
 .softlet/
+.stitcher/
 coverage/
 *.tsbuildinfo
 tmp/

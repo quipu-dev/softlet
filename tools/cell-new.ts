@@ -29,9 +29,11 @@ const DROPPED = [".git", ".tmp", "tmp", "coverage", "dist", ".softlet", "data"];
 const IGNORE = `node_modules/
 dist/
 .softlet/
+.stitcher/
 coverage/
 *.tsbuildinfo
 tmp/
+.tmp/
 data/
 
 # local secrets

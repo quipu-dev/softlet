@@ -1,0 +1,28 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false,
+    "allowJs": true,
+    "checkJs": false,
+    "baseUrl": ".",
+    "paths": {
+      "@softlet/kernel": ["packages/kernel/src/index.ts"],
+      "@softlet/session": ["packages/session/src/index.ts"],
+      "@softlet/planner": ["packages/planner/src/index.ts"]
+    }
+  },
+  "include": [
+    "packages/**/*.ts",
+    "packages/**/*.tsx",
+    "packages/**/*.js",
+    "tools/**/*.ts",
+    "tests/**/*.ts",
+    "start.js",
+    "vitest.config.ts",
+    "vitest.e2e.config.ts"
+  ],
+  "exclude": ["**/dist/**", "**/node_modules/**", "**/coverage/**", "**/.stitcher/**", "**/.tmp/**", "**/data/**"]
+}
