@@ -17,7 +17,15 @@ export type ModelProfile = {
    * shows the prompt size without a share of the window.
    */
   contextWindow?: number;
+  /**
+   * What the route accepts. Absent means both text and images, which is what
+   * the shipped `deepseek-flash` route does; a text-only route declares
+   * `["text"]` and receives stable placeholders instead of image parts.
+   */
+  inputModalities?: ModelInputModality[];
 };
+
+export type ModelInputModality = "text" | "image";
 
 export const DEFAULT_MODEL_PROFILE: ModelProfile = {
   provider: "deepseek",
@@ -81,6 +89,20 @@ export function parseModelProfile(value: unknown): ProfileParseResult {
   const maxOutputTokens = numberInRange(record.maxOutputTokens, 1, 65536, "maxOutputTokens", errors);
   const contextWindow = numberInRange(record.contextWindow, 1, 10_000_000, "contextWindow", errors);
 
+  let inputModalities: ModelInputModality[] | undefined;
+  if (record.inputModalities !== undefined) {
+    const value = record.inputModalities;
+    if (!Array.isArray(value) || value.length === 0) {
+      errors.push("inputModalities 必须是非空数组");
+    } else if (value.some((entry) => entry !== "text" && entry !== "image")) {
+      errors.push("inputModalities 只能包含 text 和 image");
+    } else if (new Set(value).size !== value.length) {
+      errors.push("inputModalities 不能重复");
+    } else {
+      inputModalities = value as ModelInputModality[];
+    }
+  }
+
   if (errors.length > 0) return { ok: false, errors };
 
   return {
@@ -92,7 +114,8 @@ export function parseModelProfile(value: unknown): ProfileParseResult {
       reasoning: reasoning as ReasoningMode,
       ...(temperature === undefined ? {} : { temperature }),
       ...(maxOutputTokens === undefined ? {} : { maxOutputTokens: Math.round(maxOutputTokens) }),
-      ...(contextWindow === undefined ? {} : { contextWindow: Math.round(contextWindow) })
+      ...(contextWindow === undefined ? {} : { contextWindow: Math.round(contextWindow) }),
+      ...(inputModalities === undefined ? {} : { inputModalities })
     }
   };
 }

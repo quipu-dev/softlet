@@ -46,3 +46,6 @@
 | [0038](0038-port-and-restart-contract.md) | 端口是 manifest 状态，75 是「重建再起一代」 | 已接受 |
 | [0039](0039-page-never-reloads-itself.md) | 页面不自己刷新，只声明自己老了 | 已接受 |
 | [0040](0040-tool-lifecycle.md) | 命令跟着回合走，长活交给 job | 已接受 |
+| [0041](0041-attachment-store.md) | 附件按内容寻址，准入时规范化 | 已接受 |
+| [0042](0042-restart-is-a-new-boot.md) | 重启由 bootId 判定，反馈只有一个面 | 已接受 |
+| [0043](0043-images-enter-context.md) | 图片进上下文，不按年龄裁剪 | 已接受 |

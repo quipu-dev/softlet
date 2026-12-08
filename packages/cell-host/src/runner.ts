@@ -11,8 +11,10 @@ import {
 } from "@softlet/kernel";
 import {
   createDeepSeekConversationPlanner,
+  imageRefOf,
   withRunSignal,
   type ConversationRecord,
+  type ImageRef,
   type ModelProfile
 } from "@softlet/planner";
 import type { SessionFile } from "@softlet/session";
@@ -20,6 +22,7 @@ import { buildSystemPrompt } from "./prompt.js";
 import { CELL_TOOL_NAMES, createCellTools, type ApplyResult } from "./tools.js";
 import { projectConversation } from "./conversation.js";
 import { ensureSessionTitle } from "./title.js";
+import type { AttachmentStore } from "./attachments.js";
 
 export type CellProfile = ModelProfile;
 
@@ -40,17 +43,20 @@ export class CellRunner {
   readonly #name: string;
   readonly #profile: CellProfile;
   readonly #onApply?: () => Promise<ApplyResult>;
+  readonly #attachments?: AttachmentStore;
 
   constructor(options: {
     name: string;
     apiKey?: string;
     profile: CellProfile;
     onApply?: () => Promise<ApplyResult>;
+    attachments?: AttachmentStore;
   }) {
     this.#name = options.name;
     this.#apiKey = options.apiKey;
     this.#profile = options.profile;
     this.#onApply = options.onApply;
+    this.#attachments = options.attachments;
   }
 
   get ready(): boolean {
@@ -59,7 +65,14 @@ export class CellRunner {
 
   async run(
     text: string,
-    options: { session: SessionFile; cellRoot: string; emit: Emit; signal?: AbortSignal }
+    options: {
+      session: SessionFile;
+      cellRoot: string;
+      emit: Emit;
+      signal?: AbortSignal;
+      /** Pictures the reader attached to this prompt, already admitted. */
+      images?: ImageRef[];
+    }
   ): Promise<CellRunResult> {
     const apiKey = this.#apiKey;
     if (apiKey === undefined) throw new Error("no_api_key");
@@ -88,8 +101,9 @@ export class CellRunner {
       model: profile.model,
       onDropReasoning: (count) => session.append("reasoning/dropped", { count, model: profile.model })
     });
-    session.append("message/user", { text });
-    session.append("turn/user", { text });
+    const images = options.images ?? [];
+    session.append("message/user", { text, ...(images.length === 0 ? {} : { images }) });
+    session.append("turn/user", { text, ...(images.length === 0 ? {} : { images }) });
     // The first message names the session; later turns leave the title alone.
     ensureSessionTitle(session, text);
 
@@ -111,6 +125,7 @@ export class CellRunner {
           toolCallId: record.toolCallId,
           name: record.name,
           text: record.text,
+          ...(record.image === undefined ? {} : { image: record.image }),
           ...(record.isError === true ? { isError: true } : {})
         });
       }
@@ -125,12 +140,27 @@ export class CellRunner {
       history,
       ...(profile.temperature === undefined ? {} : { temperature: profile.temperature }),
       ...(profile.maxOutputTokens === undefined ? {} : { maxOutputTokens: profile.maxOutputTokens }),
-      onRecord: persist
+      onRecord: persist,
+      // A profile that names a text-only route gets placeholders instead of a
+      // request the provider would reject.
+      vision: profile.inputModalities === undefined || profile.inputModalities.includes("image"),
+      ...(this.#attachments === undefined
+        ? {}
+        : {
+            resolveImage: (ref: ImageRef) => {
+              try {
+                return { data: this.#attachments?.read(ref) ?? new Uint8Array(), mediaType: ref.mediaType };
+              } catch {
+                return undefined;
+              }
+            }
+          })
     });
 
     const tools = createCellTools({
       cellRoot,
-      ...(this.#onApply === undefined ? {} : { onApply: this.#onApply })
+      ...(this.#onApply === undefined ? {} : { onApply: this.#onApply }),
+      ...(this.#attachments === undefined ? {} : { attachments: this.#attachments })
     });
     const engine = createAgentEngine({
       planner,
@@ -200,10 +230,22 @@ export class CellRunner {
             const name = actionId === undefined ? "tool" : calls.get(actionId) ?? "tool";
             const ok = observation.success === true;
             const preview = previewOf(observation);
-            const image = imageOf(observation);
+            const picture = imageOf(observation);
             flushDraft(true);
-            emit({ type: "tool", phase: "result", name, ok, preview, ...(image === undefined ? {} : { image }) });
-            session.append("tool/result", { name, ok, preview, ...(image === undefined ? {} : { image }) });
+            emit({
+              type: "tool",
+              phase: "result",
+              name,
+              ok,
+              preview,
+              ...(picture === undefined ? {} : { image: picture.image, sourcePath: picture.sourcePath })
+            });
+            session.append("tool/result", {
+              name,
+              ok,
+              preview,
+              ...(picture === undefined ? {} : { image: picture.image, sourcePath: picture.sourcePath })
+            });
             break;
           }
           case "token_usage": {
@@ -302,22 +344,24 @@ function numberOr(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-/** An image result carries its own description; the picture itself stays out of the transcript. */
-function imageOf(observation: Record<string, unknown>): { path: string; mime: string } | undefined {
+/** A picture result names a stored attachment; the bytes never enter the log. */
+function imageOf(
+  observation: Record<string, unknown>
+): { image: ImageRef; sourcePath?: string } | undefined {
   const result = observation.result;
-  if (result === null || typeof result !== "object" || Array.isArray(result)) return undefined;
+  const image = imageRefOf(result);
+  if (image === undefined) return undefined;
   const record = result as Record<string, unknown>;
-  if (record.kind !== "image" || typeof record.path !== "string" || typeof record.mime !== "string") return undefined;
-  return { path: record.path, mime: record.mime };
+  return { image, ...(typeof record.path === "string" ? { sourcePath: record.path } : {}) };
 }
 
 function previewOf(observation: Record<string, unknown>): string {
-  const image = imageOf(observation);
-  if (image !== undefined) {
-    const record = observation.result as Record<string, unknown>;
-    const size = typeof record.width === "number" && typeof record.height === "number" ? ` ${record.width}×${record.height}` : "";
-    const bytes = typeof record.bytes === "number" ? ` · ${Math.max(1, Math.round(record.bytes / 1024))} KB` : "";
-    return `图片 ${image.mime}${size}${bytes}（内容不送进模型）`;
+  const picture = imageOf(observation);
+  if (picture !== undefined) {
+    const { image } = picture;
+    const size = `${image.width}×${image.height}`;
+    const bytes = ` · ${Math.max(1, Math.round(image.bytes / 1024))} KB`;
+    return `图片 ${image.mediaType} ${size}${bytes} · 附件 ${image.id.slice(0, 15)}…`;
   }
   if (typeof observation.error === "string" && observation.error !== "") return observation.error;
   const result = observation.result;

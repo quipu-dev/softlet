@@ -53,6 +53,14 @@ export function SettingsPane({
     if (current !== undefined) setPortDraft(String(current));
   }, [config?.port, config?.actualPort]);
 
+  // A finished operation is news, not a permanent label: a stale "已保存" from
+  // five minutes ago reads as if it just happened.
+  useEffect(() => {
+    if (notice === undefined || notice.tone === "muted") return;
+    const timer = setTimeout(() => setNotice(undefined), 4000);
+    return () => clearTimeout(timer);
+  }, [notice]);
+
   const update = (patch: Partial<ModelProfile>): void => {
     setDraft((current) => (current === undefined ? current : { ...current, ...patch }));
     setDirty(true);
@@ -100,8 +108,10 @@ export function SettingsPane({
     }
   };
 
+  // The restart itself is host state, not settings state: the shell owns the
+  // "restarting" phase and turns it into a reload prompt when a new process
+  // answers. This pane only reports a request that could not be sent.
   const restart = async (): Promise<void> => {
-    setNotice({ text: "正在重建并重启…", tone: "muted" });
     try {
       await onRestart();
     } catch (error) {
@@ -301,7 +311,7 @@ export function SettingsPane({
           <button type="button" className="cell-button" onClick={() => void restart()}>
             重启并重建
           </button>
-          <p className="cell-note">启动器重建产物并自己起下一代，页面会在它回来时刷新。</p>
+          <p className="cell-note">启动器重建产物并自己起下一代；完成后浮层顶部会提示刷新。</p>
         </section>
       </div>
 

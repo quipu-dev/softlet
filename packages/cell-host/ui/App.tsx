@@ -11,16 +11,26 @@ import {
   type Item,
   type ModelProfile,
   type ModelTestResult,
-  type SessionSummary
+  type SessionSummary,
+  type ToolImage
 } from "./api.js";
-import { staleAfter, type StaleReason } from "./stale.js";
+import { hostStatus } from "./host-status.js";
+import { staleAfter, type HealthSample, type StaleReason } from "./stale.js";
 import { CellShell } from "./shell/CellShell.js";
 
 function itemOf(record: Record<string, unknown>): Item | undefined {
   const kind = record.kind;
   const time = typeof record.time === "number" ? record.time : undefined;
   const stamp = time === undefined ? {} : { time };
-  if (kind === "user") return { kind: "user", text: String(record.text ?? ""), ...stamp };
+  if (kind === "user") {
+    const images = Array.isArray(record.images) ? (record.images.filter(isImage) as ToolImage[]) : [];
+    return {
+      kind: "user",
+      text: String(record.text ?? ""),
+      ...(images.length === 0 ? {} : { images }),
+      ...stamp
+    };
+  }
   if (kind === "assistant") return { kind: "assistant", text: String(record.text ?? ""), ...stamp };
   if (kind === "thinking") return { kind: "thinking", text: String(record.text ?? ""), ...stamp };
   if (kind === "notice") return { kind: "notice", text: String(record.text ?? ""), ...stamp };
@@ -51,17 +61,20 @@ function itemOf(record: Record<string, unknown>): Item | undefined {
           ok: record.ok === true,
           preview: String(record.preview ?? ""),
           ...(isImage(record.image) ? { image: record.image } : {}),
+          ...(typeof record.sourcePath === "string" ? { sourcePath: record.sourcePath } : {}),
           ...stamp
         };
   }
   return undefined;
 }
 
-/** A tool result may point at a picture the page renders. */
-function isImage(value: unknown): value is { path: string; mime: string } {
+/** A tool result may point at a stored picture the page renders. */
+function isImage(value: unknown): value is ToolImage {
   if (value === null || typeof value !== "object") return false;
-  const record = value as { path?: unknown; mime?: unknown };
-  return typeof record.path === "string" && typeof record.mime === "string";
+  const record = value as { id?: unknown; path?: unknown; mime?: unknown; mediaType?: unknown };
+  const stored = typeof record.id === "string" && typeof record.mediaType === "string";
+  const legacy = typeof record.path === "string" && typeof record.mime === "string";
+  return stored || legacy;
 }
 
 export function App() {
@@ -70,11 +83,13 @@ export function App() {
   const [current, setCurrent] = useState("");
   const [items, setItems] = useState<Item[]>([]);
   const [streaming, setStreaming] = useState(false);
-  const [error, setError] = useState<string | undefined>(undefined);
-  const [offline, setOffline] = useState(false);
+  const [connected, setConnected] = useState(true);
   const [running, setRunning] = useState(false);
   /** The open page is old; the reader decides when to reload. */
   const [stale, setStale] = useState<StaleReason | undefined>(undefined);
+  /** When the reader asked for a restart, so the shell can say it is in flight. */
+  const [restartingSince, setRestartingSince] = useState<number | undefined>(undefined);
+  const [now, setNow] = useState(() => Date.now());
 
   const refreshSessions = useCallback(async () => {
     const body = await getJson<{ current?: string; sessions?: SessionSummary[] }>("/api/sessions").catch(() => undefined);
@@ -95,29 +110,39 @@ export function App() {
     })();
   }, [refreshSessions, loadHistory]);
 
-  // The cell rebuilds on demand: a new revision replaces the shell under this
-  // page. The page does not reload itself — a turn in progress, an expanded
-  // row and the scroll position all survive — it only says it is stale.
+  // The cell rebuilds and restarts on demand, and the page is replaced under
+  // itself. The page does not reload — a turn in progress, an expanded row and
+  // the scroll position all survive — it only says it is stale.
+  //
+  // A restart is detected by `bootId`, not by a failed poll or a revision move:
+  // the revision counter starts at zero with every process, so it cannot tell
+  // "same process, still revision 0" from "new process, back to 0".
   useEffect(() => {
     let cancelled = false;
-    let known: number | undefined;
-    let missed = false;
+    let known: HealthSample | undefined;
+    let boot: string | undefined;
     const tick = async (): Promise<void> => {
       try {
         const response = await fetch("/health", { cache: "no-store" });
         if (!response.ok) throw new Error(String(response.status));
-        const health = (await response.json()) as { revision?: number; running?: boolean };
+        const health = (await response.json()) as HealthSample & { running?: boolean };
         if (cancelled) return;
+        setConnected(true);
         setRunning(health.running === true);
-        setOffline(false);
-        setStale((current) => staleAfter(current, health, known, missed));
-        missed = false;
-        known = health.revision;
-      } catch {
-        if (!cancelled) {
-          missed = true;
-          setOffline(true);
+        // Capture the previous sample now: React may call the updater after
+        // `known` has already moved on, which would compare a sample with itself.
+        const previous = known;
+        setStale((current) => staleAfter(current, health, previous));
+        if (boot !== undefined && health.bootId !== undefined && health.bootId !== boot) {
+          // The generation the reader asked for (or another tab's) is serving.
+          setRestartingSince(undefined);
         }
+        boot = health.bootId;
+        known = { revision: health.revision, bootId: health.bootId };
+      } catch {
+        if (!cancelled) setConnected(false);
+      } finally {
+        if (!cancelled) setNow(Date.now());
       }
     };
     void tick();
@@ -182,6 +207,7 @@ export function App() {
             ok: event.ok,
             preview: event.preview,
             ...(event.image === undefined ? {} : { image: event.image }),
+            ...(event.sourcePath === undefined ? {} : { sourcePath: event.sourcePath }),
             time: Date.now()
           }
         ];
@@ -193,16 +219,22 @@ export function App() {
     });
   };
 
-  const send = async (text: string): Promise<void> => {
+  const send = async (text: string, images?: ToolImage[]): Promise<void> => {
     if (streaming) return;
-    setError(undefined);
     setStreaming(true);
-    setItems((previous) => [...previous, { kind: "user", text, time: Date.now() }]);
+    setItems((previous) => [
+      ...previous,
+      { kind: "user", text, ...(images === undefined || images.length === 0 ? {} : { images }), time: Date.now() }
+    ]);
     const controller = new AbortController();
     try {
-      await streamChat(text, handle, controller.signal);
+      await streamChat(text, handle, controller.signal, images);
     } catch (failure) {
-      if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure));
+      if (!controller.signal.aborted) {
+        // A turn failure is part of the transcript, not a banner above it.
+        const message = failure instanceof Error ? failure.message : String(failure);
+        setItems((previous) => [...previous, { kind: "notice", text: `这一轮失败：${message}`, time: Date.now() }]);
+      }
     } finally {
       setStreaming(false);
       await refreshSessions();
@@ -248,9 +280,12 @@ export function App() {
   };
 
   const restart = async (): Promise<void> => {
+    setRestartingSince(Date.now());
+    setNow(Date.now());
     await postJson("/api/restart").catch(() => undefined);
-    setError("cell 正在重建并重启，页面会在它回来时自动刷新…");
   };
+
+  const status = hostStatus({ connected, restartingSince, stale, now });
 
   return (
     <div className="app">
@@ -262,8 +297,6 @@ export function App() {
         </div>
       </div>
 
-      {offline ? <div className="offline">连接断开，正在重试…</div> : null}
-
       <CellShell
         config={config}
         chat={{
@@ -271,7 +304,6 @@ export function App() {
           items,
           streaming,
           running,
-          ...(error === undefined ? {} : { error }),
           onSend: send,
           onStop: stop
         }}
@@ -282,7 +314,7 @@ export function App() {
           onNew: newSession,
           onDelete: deleteSession
         }}
-        stale={stale}
+        status={status}
         onReload={() => window.location.reload()}
         onSaveModel={saveModel}
         onSavePort={savePort}

@@ -6,6 +6,7 @@
  * a change was correct.
  */
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { promisify } from "node:util";
@@ -27,6 +28,7 @@ import {
 } from "./models.js";
 import { CellRunner, type CellProfile } from "./runner.js";
 import { CELL_TOOL_NAMES, type ApplyResult } from "./tools.js";
+import { createAttachmentStore } from "./attachments.js";
 
 // The launcher exports this; `pnpm dev` runs from the cell root, which is the
 // same thing.
@@ -39,6 +41,8 @@ const builtShell = join(CELL_ROOT, "dist", "cell-host", "shell");
 const shellRoot =
   process.env.SOFTLET_SHELL_ROOT ?? (existsSync(builtShell) ? builtShell : join(dirname(fileURLToPath(import.meta.url)), "shell"));
 const dataDir = process.env.SOFTLET_HOME ?? join(CELL_ROOT, manifest.data ?? "data");
+/** Pictures the model has seen live here, immutably; `data/` is the cell's memory. */
+const attachments = createAttachmentStore(dataDir);
 const port = Number(process.env.PORT ?? manifest.runtime?.port ?? 0);
 let session = currentSession(dataDir, manifest.name);
 
@@ -60,6 +64,12 @@ const apiKey = readApiKey();
 const run = promisify(execFile);
 /** Bumped after a successful rebuild; the page watches it and reloads. */
 let revision = 0;
+/**
+ * Identifies this process. A page compares it across polls: a different value
+ * means a new generation is serving, which is the only reliable restart signal
+ * (the revision counter restarts at zero with every process).
+ */
+const bootId = randomUUID();
 /**
  * The exit code the launcher treats as "rebuild and come back". Started by
  * anything else, this is simply how the process ends.
@@ -102,10 +112,10 @@ async function applyBuild(): Promise<ApplyResult> {
   }
 }
 
-let runner = new CellRunner({ name: manifest.name, apiKey, profile, onApply: applyBuild });
+let runner = new CellRunner({ name: manifest.name, apiKey, profile, onApply: applyBuild, attachments });
 
 function rebuildRunner(): void {
-  runner = new CellRunner({ name: manifest.name, apiKey, profile, onApply: applyBuild });
+  runner = new CellRunner({ name: manifest.name, apiKey, profile, onApply: applyBuild, attachments });
 }
 
 /**
@@ -153,6 +163,19 @@ class HttpError extends Error {
 function send(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
   res.end(JSON.stringify(body));
+}
+
+/** Read an upload body into one buffer; images are bounded before decoding. */
+async function readBinary(req: IncomingMessage, limit: number): Promise<Buffer> {
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > limit) throw new HttpError(413, "body_too_large");
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks);
 }
 
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown> | undefined> {
@@ -221,7 +244,15 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
 
   const body = await readJson(req);
   const text = typeof body?.text === "string" ? body.text.trim() : "";
-  if (text === "") throw new HttpError(400, "text_required");
+  const ids = Array.isArray(body?.images) ? body.images.filter((id): id is string => typeof id === "string") : [];
+  if (text === "" && ids.length === 0) throw new HttpError(400, "text_required");
+  // The browser cites only ids; the bytes and metadata come from the store.
+  const images = await Promise.all(
+    ids.map(async (id) => {
+      if (!attachments.has(id)) throw new HttpError(400, "unknown_attachment");
+      return attachments.describe(id);
+    })
+  );
 
   busy = true;
   res.writeHead(200, {
@@ -240,7 +271,7 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
   };
 
   try {
-    await runner.run(text, { session, cellRoot: CELL_ROOT, emit, signal: controller.signal });
+    await runner.run(text, { session, cellRoot: CELL_ROOT, emit, signal: controller.signal, images });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     // The turn's failure has to be visible outside the browser too.
@@ -268,6 +299,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       key: apiKey === undefined ? "missing" : "configured",
       tools: [...CELL_TOOL_NAMES],
       revision,
+      bootId,
       running: busy
     });
     return;
@@ -340,6 +372,35 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
         models: [],
         error: error instanceof Error ? error.message : String(error)
       });
+    }
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname.startsWith("/api/attachment/")) {
+    let id: string;
+    try {
+      id = decodeURIComponent(url.pathname.slice("/api/attachment/".length));
+    } catch {
+      throw new HttpError(400, "bad_attachment_id");
+    }
+    if (!attachments.has(id)) throw new HttpError(404, "not_found");
+    res.writeHead(200, {
+      "content-type": attachments.mediaTypeOf(id),
+      // Content-addressed: the bytes behind one id never change.
+      "cache-control": "public, max-age=31536000, immutable"
+    });
+    createReadStream(attachments.pathOf(id)).pipe(res);
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/attach") {
+    const data = await readBinary(req, 64 * 1024 * 1024);
+    if (data.length === 0) throw new HttpError(400, "empty_image");
+    try {
+      const image = await attachments.admit({ data, name: url.searchParams.get("name") ?? undefined });
+      send(res, 200, { image });
+    } catch (error) {
+      throw new HttpError(400, error instanceof Error ? error.message : String(error));
     }
     return;
   }

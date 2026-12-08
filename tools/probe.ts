@@ -45,6 +45,9 @@ const SSE_HEADERS = {
 
 type ToolCall = { name: string; arguments: Record<string, unknown> };
 
+/** Every model request, so a probe can look at what actually went on the wire. */
+const requests: string[] = [];
+
 /** The smallest DeepSeek-compatible stream, scripted by what the turn asked. */
 function fakeModel(): Server {
   return createServer((request: IncomingMessage, response: ServerResponse) => {
@@ -56,6 +59,7 @@ function fakeModel(): Server {
     let body = "";
     request.on("data", (chunk) => (body += String(chunk)));
     request.on("end", () => {
+      requests.push(body);
       const script = scriptFor(body);
       if (script.tool !== undefined) {
         streamToolCall(response, script.tool);
@@ -218,14 +222,14 @@ async function waitForPort(cell: string, child: ChildProcess, output: () => stri
 
 type ChatTurn = { events: Array<Record<string, unknown>>; raw: string };
 
-async function chat(port: number, text: string): Promise<ChatTurn> {
+async function chat(port: number, text: string, images?: string[]): Promise<ChatTurn> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 90_000);
   try {
     const response = await fetch(`http://127.0.0.1:${port}/api/chat`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text }),
+      body: JSON.stringify({ text, ...(images === undefined ? {} : { images }) }),
       signal: controller.signal
     });
     const raw = await response.text();
@@ -368,13 +372,54 @@ try {
   check(live.includes("tick-1"), `tool: live output streamed (${live.trim().slice(0, 40)})`);
   check(outputAt >= 0 && resultAt > outputAt, "tool: output arrived before the result");
 
-  // 3. An image turn: metadata out, the picture stays in the cell.
+  // 3. An image turn: the picture is admitted once and rendered from the store.
   const image = await chat(port, PROMPTS.image);
   const imageResult = image.events.filter((event) => event.type === "tool" && event.phase === "result").at(-1) as
-    | { preview?: string; image?: { path?: string; mime?: string } }
+    | { preview?: string; image?: { id?: string; mediaType?: string }; sourcePath?: string }
     | undefined;
-  check(imageResult?.preview?.includes("image/png") === true, `image: described as ${String(imageResult?.preview)}`);
-  check(imageResult?.image?.path === "probe-dot.png", "image: the row points at the file");
+  check(imageResult?.preview?.includes("附件") === true, `image: described as ${String(imageResult?.preview)}`);
+  check(imageResult?.sourcePath === "probe-dot.png", "image: the row names the source file");
+  const imageId = imageResult?.image?.id;
+  check(typeof imageId === "string" && imageId.startsWith("sha256:"), "image: the result carries a content id");
+  if (typeof imageId === "string") {
+    const served = await fetch(`http://127.0.0.1:${port}/api/attachment/${encodeURIComponent(imageId)}`);
+    check(served.ok && served.headers.get("content-type") === "image/webp", "image: the store serves the normalized bytes");
+    await served.arrayBuffer();
+  }
+
+  const imageRequest = requests.at(-1) ?? "";
+  const encoded = imageRequest.match(/data:image\/webp;base64,[A-Za-z0-9+/=]+/)?.[0];
+  check(
+    encoded !== undefined && imageRequest.includes("image_url"),
+    "image: the model request carries the picture as an image_url part"
+  );
+
+  // Reading the same file again yields the same object, which is what keeps a
+  // later request byte-identical.
+  const again = await chat(port, PROMPTS.image);
+  const againResult = again.events.filter((event) => event.type === "tool" && event.phase === "result").at(-1) as
+    | { image?: { id?: string } }
+    | undefined;
+  check(againResult?.image?.id === imageId, "image: a second read resolves to the same attachment");
+  const againEncoded = (requests.at(-1) ?? "").match(/data:image\/webp;base64,[A-Za-z0-9+/=]+/)?.[0];
+  check(againEncoded === encoded, "image: both requests send byte-identical image data");
+
+  // 3b. A reader's upload enters the same store and the same request path.
+  const upload = await fetch(`http://127.0.0.1:${port}/api/attach?name=upload.png`, { method: "POST", body: PNG });
+  check(upload.ok, "upload: the reader's picture is admitted");
+  const uploaded = (await upload.json()) as { image?: { id?: string } };
+  check(typeof uploaded.image?.id === "string", "upload: the reply is a durable reference");
+  if (typeof uploaded.image?.id === "string") {
+    const turnWithPicture = await chat(port, "贴了一张图", [uploaded.image.id]);
+    const text = turnWithPicture.events.filter((event) => event.type === "text").map((event) => String(event.text)).join("");
+    check(text === "probe ok", "upload: the turn ran with the picture attached");
+    check((requests.at(-1) ?? "").includes("data:image/webp;base64,"), "upload: the model received the picture");
+    const historyWithPicture = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as {
+      messages?: Array<Record<string, unknown>>;
+    };
+    const said = [...(historyWithPicture.messages ?? [])].reverse().find((item) => item.kind === "user");
+    check(Array.isArray(said?.images), "upload: the transcript keeps the attached picture");
+  }
 
   // 4. A job turn: start, then read by id, both through the model.
   const jobs = await chat(port, PROMPTS.job);
@@ -431,7 +476,7 @@ try {
         await page.evaluate("document.querySelectorAll('.row-head').forEach((node) => node.click())");
         await page.waitFor("document.querySelector('.row-image')");
         await page.waitFor("document.querySelector('.row-image').naturalWidth > 0");
-        check(true, "ui: the image row loaded through /api/raw");
+        check(true, "ui: the image row loaded through /api/attachment");
 
         // Apply: the page says it is stale and waits for the reader.
         check((await post(port, "/api/apply")) === 200, "apply: rebuilt");
@@ -443,11 +488,27 @@ try {
         const staleAfterReload = await page.evaluate<boolean>("Boolean(document.querySelector('.cell-stale'))");
         check(!staleAfterReload, "ui: reloading clears the stale page");
 
-        // The restart banner is not asserted yet: after a restart the page
-        // reconnects, but this check needs a smaller harness to decide whether
-        // the poll or the prompt is at fault. Tracked in the handoff, not faked.
+        // Restart: the shell says it is happening, and a new process is what
+        // ends it. The page never reloads itself.
+        const errorsBeforeRestart = page.errors.length;
+        await page.click("#cell-tab-settings");
+        await page.waitFor("document.querySelector('.cell-settings')");
+        await page.evaluate(
+          "(() => { const button = [...document.querySelectorAll('.cell-settings button')].find((node) => node.textContent.includes('重启并重建')); if (button === undefined) throw new Error('no restart button'); button.click(); return true; })()"
+        );
+        await page.waitFor("document.querySelector('.cell-stale')?.textContent.includes('正在重建')", 20_000);
+        check(true, "ui: restart shows as in flight");
+        await page.waitFor("document.querySelector('.cell-stale')?.textContent.includes('服务端已重启')", 90_000);
+        check(true, "ui: the new generation asks for a refresh");
 
-        check(page.errors.length === 0, `ui: no console errors (${page.errors.slice(0, 2).join(" | ")})`);
+        // A restart drops the connection for a moment; the browser logs that as
+        // a failed request. Anything else is still an error.
+        const before = page.errors.slice(0, errorsBeforeRestart);
+        check(before.length === 0, `ui: no console errors before the restart (${before.slice(0, 2).join(" | ")})`);
+        const after = page.errors
+          .slice(errorsBeforeRestart)
+          .filter((line) => !line.includes("ERR_CONNECTION_REFUSED"));
+        check(after.length === 0, `ui: the restart logged only its dropped connection (${after.slice(0, 2).join(" | ")})`);
       } finally {
         page.close();
       }

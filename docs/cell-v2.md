@@ -8,7 +8,7 @@
 <cell>/
   packages/        # 唯一源码实体：kernel、planner、session、cell-host
   dist/            # 唯一产物根；一个目录一个包，可随时删除重建
-  data/            # 记忆：会话，明文
+  data/            # 记忆：会话与附件，明文
   node_modules/    # 依赖；平铺的真实文件，@softlet/* 是 cell 内相对链接
   agent.json       # 身份与启动契约
   start.js         # 启动器：依赖 → 重建 → 执行入口
@@ -61,7 +61,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
   `../../dist/*`，Node 因此加载产物而不是源码。两种链接都在 cell 内，复制后都能用。
 - 源码比产物新即重建；构建失败时错误进入 `.softlet/run.log`，进程以非零码退出。
 - `pnpm build` 就是 `node start.js --build-only`，所以产物只有一个来源（根 `dist/`）。
-- 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物并让 revision 加一，页面看到新 revision 后自己刷新。**没有文件监听**——构建失败时页面保持旧版本，错误作为工具结果回到模型上下文。
+- 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物并让 revision 加一。页面不自动刷新，只把变化记成「界面已更新」并给出刷新按钮。**没有文件监听**——构建失败时页面保持旧版本，错误作为工具结果回到模型上下文。
 
 ## 提示词与工具
 
@@ -86,8 +86,13 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 使用，所以一个 cell 可以直接读写另一个 cell 的源码（修复坏掉的细胞）。
 
 `read` 只读文件；列目录用 `shell`。它支持 `offset`/`limit`，单次输出有行/字节上限，截断时附带续读位置。
-图片（png/jpeg/gif/webp）不返回字节：它给出 `kind: image`、MIME、字节数与像素尺寸，页面再用
-`/api/raw?path=` 把它画出来。模型这条链路只吃文本，所以图片不进上下文。
+
+图片（png/jpeg/gif/webp）在准入时规范化——EXIF 旋转、长边 ≤2048、剥元数据、编码为
+无损 WebP（超预算退到有损），源文件 ≤50 MiB、≤6400 万像素。规范化后的字节存进
+`data/attachments/v1/<sha256>`（内容寻址、只写一次、永不改写），工具结果只带引用；
+页面用 `/api/attachment/<id>` 画它，模型在请求装配时拿到同一串字节。再次读同一个文件得到
+同一个引用，因此历史是「会话日志 + 不可变附件」的函数，前缀缓存不会被改写历史打断。
+纯文本路由（`inputModalities` 不含 `image`）收到稳定的占位文本，历史仍然保留引用。
 
 `shell` 保留输出尾部，完整输出写临时文件；可传 `timeout` 秒；运行中输出会陆续推给页面；超时或回合
 被停止时，连同子进程所在的整个进程组一起结束。结果里带 `timedOut`/`timeoutMs`/`aborted`，不用靠
@@ -109,17 +114,19 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 
 软件可以选择提供，也可以不提供：
 
-- `GET /health`：还活着吗，以及名字、模型、密钥状态；
+- `GET /health`：还活着吗，以及名字、模型、密钥状态、`revision`、`running` 与 `bootId`（每次进程启动不同，页面据此判定“换了一代”）；
 - `POST /api/chat` + SSE：对话；
 - `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；
 - `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、密钥状态、`port`（manifest 里 pin 的值）、`actualPort`（当前在听的端口）与 `contextWindow`（声明式，未声明就不给占用率）；
 - `PUT /api/model`：校验并写回 `agent.json` 的 `model`；下一轮对话生效；
 - `PUT /api/port`：校验 1…65535 并探测占用（正在用的那个除外），原子写回 `agent.json` 的 `runtime.port`，重启后生效；越界 400，被占用 409；
 - `POST /api/model/test`：用当前 profile 请求 `/models`，只测连接，不写配置；
-- `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；页面靠 `/health.revision` 判断要不要刷新。回合进行中返回 409——agent 在本轮里用 `apply` 工具，不走这条 HTTP 路由；
+- `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；页面靠 `/health.revision` 判断要不要提示刷新。回合进行中返回 409——agent 在本轮里用 `apply` 工具，不走这条 HTTP 路由；
 - `POST /api/stop`：停止当前回合；没有任何回合在跑时返回 409；
-- `POST /api/restart`：以 `75` 退出，启动器据此重建并起下一代；被别的进程直接启动时，就只是一次退出；
-- `GET /api/raw?path=`：把 cell 里的文件按类型返回，供页面显示图片预览；路径必须落在 cell 根目录内；
+- `POST /api/restart`：以 `75` 退出，启动器据此重建并起下一代；被别的进程直接启动时，就只是一次退出。页面把请求记成“重启中”，等 `/health.bootId` 变化后提示刷新；
+- `GET /api/attachment/<id>`：按内容 id 返回附件字节，可长期缓存（同一 id 的字节永不改变）；
+- `POST /api/attach`：接收图片字节，规范化并存为附件，返回引用；聊天时用 `{text, images: [id]}` 引用它；
+- `GET /api/raw?path=`：把 cell 里的普通文件按类型返回；路径必须落在 cell 根目录内；
 - 任意业务 API。
 
 **回合归宿主，不归连接**：页面关掉、刷新、换标签都不会中断正在跑的回合；宿主把流式正文按

@@ -10,6 +10,8 @@ export type Health = {
   tools: string[];
   revision?: number;
   running?: boolean;
+  /** Identifies the serving process; a change means a new generation. */
+  bootId?: string;
 };
 
 export type ModelProvider = "deepseek";
@@ -49,6 +51,11 @@ export type Config = {
 
 export type SessionSummary = { id: string; title?: string; createdAt: number; records: number };
 
+/** A picture stored in the cell, addressed by content. */
+export type ToolImage =
+  | { id: string; mediaType: string; width?: number; height?: number }
+  | { path: string; mime: string };
+
 /** One model call's provider-reported usage; every bucket is optional. */
 export type UsageNumbers = {
   /** Prompt tokens, cache traffic included. */
@@ -67,7 +74,7 @@ export type UsageNumbers = {
 };
 
 export type Item =
-  | { kind: "user"; text: string; time?: number }
+  | { kind: "user"; text: string; images?: ToolImage[]; time?: number }
   | { kind: "assistant"; text: string; time?: number }
   | { kind: "thinking"; text: string; time?: number }
   | { kind: "tool"; phase: "call"; name: string; arguments: unknown; time?: number }
@@ -78,8 +85,10 @@ export type Item =
       name: string;
       ok: boolean;
       preview: string;
-      /** A picture the row can render from the cell itself. */
-      image?: { path: string; mime: string };
+      /** A picture the row renders from the attachment store. */
+      image?: ToolImage;
+      /** Where the picture came from, shown as a caption only. */
+      sourcePath?: string;
       time?: number;
     }
   | { kind: "notice"; text: string; time?: number }
@@ -90,7 +99,15 @@ export type ChatEvent =
   | { type: "thinking"; text: string }
   | { type: "tool"; phase: "call"; name: string; arguments: unknown }
   | { type: "tool"; phase: "output"; name: string; text: string }
-  | { type: "tool"; phase: "result"; name: string; ok: boolean; preview: string; image?: { path: string; mime: string } }
+  | {
+      type: "tool";
+      phase: "result";
+      name: string;
+      ok: boolean;
+      preview: string;
+      image?: ToolImage;
+      sourcePath?: string;
+    }
   | ({ type: "usage" } & UsageNumbers)
   | { type: "done"; status: string; text: string }
   | { type: "error"; error: string };
@@ -152,16 +169,26 @@ export async function testModel(profile: ModelProfile): Promise<ModelTestResult>
   return postJson<ModelTestResult>("/api/model/test", { profile });
 }
 
+/** Admit one picture into the cell's store; the reply is its durable reference. */
+export async function attachImage(data: Blob, name?: string): Promise<ToolImage> {
+  const query = name === undefined || name === "" ? "" : `?name=${encodeURIComponent(name)}`;
+  const body = await readJson<{ image: ToolImage }>(
+    await fetch(`/api/attach${query}`, { method: "POST", body: data })
+  );
+  return body.image;
+}
+
 /** Stream one turn; `onEvent` sees each SSE frame before the request ends. */
 export async function streamChat(
   text: string,
   onEvent: (event: ChatEvent) => void,
-  signal: AbortSignal
+  signal: AbortSignal,
+  images?: ToolImage[]
 ): Promise<void> {
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text }),
+    body: JSON.stringify({ text, ...(images === undefined || images.length === 0 ? {} : { images: images.map((image) => ("id" in image ? image.id : image.path)) }) }),
     signal
   });
   if (!response.ok) {

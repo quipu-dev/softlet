@@ -10,7 +10,7 @@
   - `session/`：追加式 JSONL 会话记录。
   - `cell-host/`：HTTP 宿主（`src/`）与外壳（`ui/`，React：对话、设置、悬浮球）。
 - `dist/`：产物根，一个包一个目录；`dist/cell-host/shell/` 是外壳。
-- `data/`：记忆。会话 JSONL，明文，可以清空；进 `.gitignore`。
+- `data/`：记忆。会话 JSONL 与 `attachments/`（图片附件），明文，可以清空；进 `.gitignore`。
 - `agent.json`：清单（`manifestVersion: 2`），入口 `dist/cell-host/main.js`。
 - `start.js`：依赖检查 → 重建过期产物 → 执行入口。
 - `.softlet/`：`run.json`（pid、端口、状态）与 `run.log`（启动器与入口的 stdout/stderr）。可删。
@@ -50,7 +50,7 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 
 - 写进去就是当前状态：改 `packages/` 直接生效，写错了再改。
 - 改完 `packages/` 用 `apply` 生效（对话里让 agent 调，或 `POST /api/apply`）；它重建产物并把构建日志返回。页面不自动刷新，只在界面里提示「界面已更新」，由使用者点刷新。
-- 改了服务端路由或入口还要重启：`POST /api/restart`，或设置 tab 的「重启并重建」——启动器重建产物并自己起下一代，页面连回来时会刷新。
+- 改了服务端路由或入口还要重启：`POST /api/restart`，或设置 tab 的「重启并重建」——启动器重建产物并自己起下一代；页面连回来后提示刷新，由使用者点。
 - 没有文件监听：什么时候生效由 agent 决定，不是文件一动就重载。
 - 回合归宿主：页面关掉不会中止正在跑的回合，重开后靠轮询续看；停止是 `POST /api/stop`。
 - 改 `dist/` 会在下次启动时被源码重建覆盖。

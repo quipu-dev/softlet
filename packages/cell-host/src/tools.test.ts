@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CELL_TOOL_NAMES, createCellTools } from "./tools.js";
+import { createAttachmentStore } from "./attachments.js";
 
 let root: string;
 
@@ -11,7 +12,7 @@ function setup() {
   mkdirSync(join(root, "packages", "kernel", "src"), { recursive: true });
   mkdirSync(join(root, "packages", "probe"), { recursive: true });
   writeFileSync(join(root, "agent.json"), "{}\n");
-  return createCellTools({ cellRoot: root });
+  return createCellTools({ cellRoot: root, attachments: createAttachmentStore(join(root, "data")) });
 }
 
 async function run(registry: ReturnType<typeof createCellTools>, name: string, args: Record<string, unknown>) {
@@ -143,7 +144,7 @@ describe("cell tools", () => {
     await expect(run(tools, "read", { path: "" })).rejects.toThrow("path_required");
   });
 
-  it("describes an image instead of pouring bytes into the model", async () => {
+  it("admits an image into the attachment store instead of pouring bytes into the log", async () => {
     const tools = setup();
     // 1×1 PNG.
     const png = Buffer.from(
@@ -153,18 +154,15 @@ describe("cell tools", () => {
     writeFileSync(join(root, "packages", "probe", "dot.png"), png);
     const result = (await run(tools, "read", { path: "packages/probe/dot.png" })) as {
       kind: string;
-      mime: string;
-      bytes: number;
-      width?: number;
-      height?: number;
       path: string;
+      attachment: { id: string; mediaType: string; bytes: number; width: number; height: number };
     };
     expect(result.kind).toBe("image");
-    expect(result.mime).toBe("image/png");
-    expect(result.bytes).toBe(png.byteLength);
-    expect(result.width).toBe(1);
-    expect(result.height).toBe(1);
     expect(result.path).toBe("packages/probe/dot.png");
+    expect(result.attachment.id).toMatch(/^sha256:[0-9a-f]{64}$/);
+    expect(result.attachment.mediaType).toBe("image/webp");
+    expect(result.attachment.width).toBe(1);
+    expect(result.attachment.height).toBe(1);
   });
 
   it("runs shell commands from the cell root", async () => {

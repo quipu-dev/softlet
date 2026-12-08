@@ -1,14 +1,23 @@
+import type { HostStatus } from "../host-status.js";
 import type { Dock } from "./useDock.js";
 
-export function FloatingBall({ open, dock, stale }: { open: boolean; dock: Dock; stale: boolean }) {
+const LABEL: Record<HostStatus["phase"], string> = {
+  live: "打开对话",
+  restarting: "打开对话（正在重启）",
+  offline: "打开对话（连接断开）",
+  stale: "打开对话（界面已更新）"
+};
+
+export function FloatingBall({ open, dock, status }: { open: boolean; dock: Dock; status: HostStatus }) {
   return (
     <button
       type="button"
       className="cell-ball"
       data-open={open}
       data-dragging={dock.dragging}
-      data-stale={stale}
-      aria-label={open ? "关闭对话" : stale ? "打开对话（界面已更新）" : "打开对话"}
+      data-status={status.phase}
+      aria-label={open ? "关闭对话" : LABEL[status.phase]}
+      title={status.text ?? (open ? "关闭对话" : LABEL[status.phase])}
       aria-expanded={open}
       aria-controls="cell-panel"
       onPointerDown={dock.onPointerDown}

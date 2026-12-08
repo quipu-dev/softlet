@@ -21,7 +21,8 @@
     "@softlet/planner": "workspace:*",
     "@softlet/session": "workspace:*",
     "react": "^19.3.1",
-    "react-dom": "^19.3.1"
+    "react-dom": "^19.3.1",
+    "sharp": "^0.35.6"
   },
   "devDependencies": {
     "@types/react": "^19.3.3",

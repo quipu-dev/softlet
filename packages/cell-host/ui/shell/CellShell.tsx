@@ -14,8 +14,8 @@ import { Overlay, type ShellTab } from "./Overlay.js";
 import { SettingsPane } from "./SettingsPane.js";
 import { UsageBar } from "./UsageBar.js";
 import { dockStyle, type Viewport } from "./geometry.js";
+import type { HostStatus } from "../host-status.js";
 import { useDock } from "./useDock.js";
-import type { StaleReason } from "../stale.js";
 import "./shell.css";
 
 type Theme = "dark" | "light";
@@ -81,7 +81,6 @@ export type CellShellProps = {
     items: Item[];
     streaming: boolean;
     running: boolean;
-    error?: string;
     onSend: (text: string) => Promise<void>;
     onStop: () => void;
   };
@@ -92,8 +91,8 @@ export type CellShellProps = {
     onNew: () => Promise<void>;
     onDelete: (id: string) => Promise<void>;
   };
-  /** Why the open page is old; it never reloads itself. */
-  stale?: StaleReason;
+  /** The one thing the host has to say, shown by the ball and the panel. */
+  status: HostStatus;
   onReload: () => void;
   onSaveModel: (profile: ModelProfile) => Promise<ModelProfile>;
   onSavePort: (port: number) => Promise<number>;
@@ -134,13 +133,13 @@ export function CellShell(props: CellShellProps) {
   const panelStyle = dockStyle(dock.state, viewport);
   return createPortal(
     <div className="cell-layer" style={panelStyle}>
-      <FloatingBall open={open} dock={dock} stale={props.stale !== undefined} />
+      <FloatingBall open={open} dock={dock} status={props.status} />
       <Overlay
         open={open}
         tab={tab}
         onTab={setTab}
         onClose={() => setOpen(false)}
-        stale={props.stale}
+        status={props.status}
         onReload={props.onReload}
         style={panelStyle}
         chat={
@@ -153,7 +152,6 @@ export function CellShell(props: CellShellProps) {
             streaming={props.chat.streaming}
             running={props.chat.running}
             active={open && tab === "chat"}
-            error={props.chat.error}
             onSend={props.chat.onSend}
             onStop={props.chat.onStop}
           />

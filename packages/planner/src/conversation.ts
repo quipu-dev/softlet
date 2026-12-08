@@ -20,24 +20,101 @@ import type { ReasoningMode } from "./profile.js";
 
 export type ConversationToolCall = { id: string; name: string; arguments: JsonObject };
 
+/**
+ * A durable picture in the host's attachment store.
+ *
+ * The bytes live outside the transcript; the message keeps the reference. An
+ * immutable reference is what lets a request be reconstructed identically
+ * across turns, which is also what keeps the provider's prefix cache alive.
+ */
+export type ImageRef = {
+  /** Content address, `sha256:<hex>`. */
+  id: string;
+  mediaType: string;
+  bytes: number;
+  width: number;
+  height: number;
+  /** Display name only; never a path. */
+  name?: string;
+};
+
+/** Bytes for one reference, resolved by the host at request time. */
+export type ImageBytes = { data: Uint8Array; mediaType: string };
+
+export type ImageResolver = (ref: ImageRef) => ImageBytes | undefined;
+
+export type MessageOptions = {
+  /** A route that cannot take images receives stable placeholder text. */
+  vision?: boolean;
+  resolveImage?: ImageResolver;
+};
+
 export type ConversationMessage =
-  | { role: "user"; text: string }
+  | { role: "user"; text: string; images?: ImageRef[] }
   | { role: "assistant"; text?: string; reasoning?: string; toolCalls?: ConversationToolCall[]; model?: string }
-  | { role: "tool"; toolCallId: string; name: string; text: string; isError?: boolean };
+  | { role: "tool"; toolCallId: string; name: string; text: string; image?: ImageRef; isError?: boolean };
 
 export type ConversationRecord =
   | { kind: "assistant"; text: string; reasoning?: string; toolCalls?: ConversationToolCall[] }
-  | { kind: "tool"; toolCallId: string; name: string; text: string; isError?: boolean };
+  | { kind: "tool"; toolCallId: string; name: string; text: string; image?: ImageRef; isError?: boolean };
+
+/** Stable wording for a picture the current route does not receive. */
+export function omittedImageText(ref: ImageRef): string {
+  return `[图片已省略：当前模型不接收图片（${ref.mediaType}，${ref.width}×${ref.height}）]`;
+}
+
+type RequestFilePart = { type: "file"; mediaType: string; data: { type: "data"; data: Uint8Array<ArrayBuffer> } };
+
+function filePart(ref: ImageRef, options: MessageOptions): RequestFilePart | undefined {
+  if (options.vision === false) return undefined;
+  const bytes = options.resolveImage?.(ref);
+  if (bytes === undefined) return undefined;
+  // Copy into a plain ArrayBuffer-backed view: the SDK's FileData does not
+  // accept a view over a Node Buffer's pooled storage.
+  return { type: "file", mediaType: bytes.mediaType, data: { type: "data", data: new Uint8Array(bytes.data) } };
+}
 
 /** Provider-neutral history to the AI SDK's message list. */
-export function toModelMessages(messages: readonly ConversationMessage[]): ModelMessage[] {
+export function toModelMessages(
+  messages: readonly ConversationMessage[],
+  options: MessageOptions = {}
+): ModelMessage[] {
   const out: ModelMessage[] = [];
   for (const message of messages) {
     if (message.role === "user") {
-      out.push({ role: "user", content: message.text });
+      // Text-only turns keep the exact string shape they always had: changing
+      // it would change the request prefix for every existing session.
+      if (message.images === undefined || message.images.length === 0) {
+        out.push({ role: "user", content: message.text });
+        continue;
+      }
+      const parts: Array<{ type: "text"; text: string } | RequestFilePart> = [{ type: "text", text: message.text }];
+      for (const ref of message.images) {
+        const file = filePart(ref, options);
+        parts.push(file ?? { type: "text", text: omittedImageText(ref) });
+      }
+      out.push({ role: "user", content: parts });
       continue;
     }
     if (message.role === "tool") {
+      // Error results carry no images; keep them on the old shape.
+      const file = message.isError === true || message.image === undefined ? undefined : filePart(message.image, options);
+      if (file === undefined) {
+        out.push({
+          role: "tool",
+          content: [
+            {
+              type: "tool-result",
+              toolCallId: message.toolCallId,
+              toolName: message.name,
+              output: message.isError === true
+                ? { type: "error-text", value: message.text }
+                : { type: "text", value: message.text }
+            }
+          ]
+        });
+        continue;
+      }
       out.push({
         role: "tool",
         content: [
@@ -45,9 +122,10 @@ export function toModelMessages(messages: readonly ConversationMessage[]): Model
             type: "tool-result",
             toolCallId: message.toolCallId,
             toolName: message.name,
-            output: message.isError === true
-              ? { type: "error-text", value: message.text }
-              : { type: "text", value: message.text }
+            output: {
+              type: "content",
+              value: [{ type: "text" as const, text: message.text }, file]
+            }
           }
         ]
       });
@@ -91,7 +169,41 @@ export type ConversationPlannerOptions = {
   nextId?: () => string;
   /** Called for every assistant/tool message so the host can persist it. */
   onRecord?: (record: ConversationRecord) => void;
+  /** A route that cannot take images receives stable placeholder text. */
+  vision?: boolean;
+  /** Host-provided bytes for one durable image reference. */
+  resolveImage?: ImageResolver;
 };
+
+/** The image a tool result points at, when it points at one. */
+export function imageRefOf(result: unknown): ImageRef | undefined {
+  if (result === null || typeof result !== "object" || Array.isArray(result)) return undefined;
+  const record = result as { kind?: unknown; attachment?: unknown };
+  if (record.kind !== "image") return undefined;
+  return asImageRef(record.attachment);
+}
+
+function asImageRef(value: unknown): ImageRef | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (
+    typeof record.id !== "string" ||
+    typeof record.mediaType !== "string" ||
+    typeof record.bytes !== "number" ||
+    typeof record.width !== "number" ||
+    typeof record.height !== "number"
+  ) {
+    return undefined;
+  }
+  return {
+    id: record.id,
+    mediaType: record.mediaType,
+    bytes: record.bytes,
+    width: record.width,
+    height: record.height,
+    ...(typeof record.name === "string" ? { name: record.name } : {})
+  };
+}
 
 /**
  * One planner instance per run: it owns the in-run message tail (assistant
@@ -101,7 +213,12 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
   const now = options.now ?? (() => new Date().toISOString());
   const generator = createRandomIdGenerator("action");
   const ids = options.nextId ?? (() => generator.nextId());
-  const messages: ModelMessage[] = toModelMessages(options.history);
+  const messages: ModelMessage[] = toModelMessages(options.history, {
+    ...(options.vision === undefined ? {} : { vision: options.vision }),
+    ...(options.resolveImage === undefined ? {} : { resolveImage: options.resolveImage })
+  });
+  /** Set once the route has refused an image; the retry sends placeholders. */
+  let noImages = false;
   const pending = new Map<string, { toolCallId: string; name: string }>();
   const seenObservations = new Set<string>();
   let userAdded = false;
@@ -116,6 +233,8 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
       const text = observation.success
         ? stringifyResult(observation.result)
         : observation.error ?? "tool failed";
+      const image = observation.success ? imageRefOf(observation.result) : undefined;
+      const file = image === undefined ? undefined : filePart(image, options);
       messages.push({
         role: "tool",
         content: [
@@ -123,13 +242,22 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
             type: "tool-result",
             toolCallId: call.toolCallId,
             toolName: call.name,
-            output: observation.success
-              ? { type: "text", value: text }
-              : { type: "error-text", value: text }
+            output: !observation.success
+              ? { type: "error-text", value: text }
+              : file === undefined
+                ? { type: "text", value: text }
+                : { type: "content", value: [{ type: "text", text }, file] }
           }
         ]
       });
-      options.onRecord?.({ kind: "tool", toolCallId: call.toolCallId, name: call.name, text, isError: !observation.success });
+      options.onRecord?.({
+        kind: "tool",
+        toolCallId: call.toolCallId,
+        name: call.name,
+        text,
+        ...(image === undefined ? {} : { image }),
+        isError: !observation.success
+      });
     }
     // A result that never landed (policy stop, crash) still needs a message.
     for (const [actionId, call] of pending) {
@@ -170,7 +298,13 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
     /** 4 characters per token, the same rough shape every estimator uses. */
     const estimate = (chars: number): number => Math.ceil(chars / 4);
     const estimatedUsage = (attempts: number): TokenUsage => {
-      const inputTokens = estimate(JSON.stringify({ system: options.system, messages, tools: context.availableTools }).length);
+      // Image bytes are not text: stringify them as empty and price each part
+      // on the provider's per-image ceiling instead.
+      const prompt = JSON.stringify(
+        { system: options.system, messages, tools: context.availableTools },
+        (_key, value) => (value instanceof Uint8Array ? "" : value)
+      );
+      const inputTokens = estimate(prompt.length) + 1024 * imageParts(messages);
       const outputTokens = estimate(text.length + reasoning.length);
       return {
         inputTokens,
@@ -185,7 +319,7 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
       const result = streamText({
         model: options.model,
         system: options.system,
-        messages,
+        messages: noImages ? withoutImages(messages) : messages,
         tools: toAiTools(context.availableTools),
         toolChoice: "auto",
         // Retried below, so the SDK must not retry behind our back: its
@@ -250,6 +384,13 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
         break;
       } catch (error) {
         const aborted = error instanceof Error && error.name === "AbortError";
+        // The route may refuse images outright (a text-only model behind the
+        // same profile). Drop them once and tell the reader; the transcript
+        // keeps its references either way.
+        if (!aborted && !noImages && looksLikeImageRejection(error)) {
+          noImages = true;
+          continue;
+        }
         // A retry is safe only before anything reached the reader or the meter.
         const retryable = !aborted && usage === undefined && index === 0 && calls.length === 0 && attempt < maxAttempts;
         if (retryable) {
@@ -303,6 +444,61 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
   return { plan };
 }
 
+const IMAGE_OMITTED_FALLBACK = "[图片已省略：当前模型不接收图片]";
+
+/** Replace every image part with text, for a retry on a text-only route. */
+function withoutImages(messages: readonly ModelMessage[]): ModelMessage[] {
+  return messages.map((message) => {
+    if (typeof message.content === "string") return message;
+    let changed = false;
+    const content = (message.content as Array<Record<string, unknown>>).map((part) => {
+      if (part.type === "file" && typeof part.mediaType === "string" && part.mediaType.startsWith("image/")) {
+        changed = true;
+        return { type: "text", text: IMAGE_OMITTED_FALLBACK };
+      }
+      if (part.type === "tool-result" && part.output !== null && typeof part.output === "object") {
+        const output = part.output as { type?: unknown; value?: unknown };
+        if (output.type === "content" && Array.isArray(output.value)) {
+          const value = (output.value as Array<Record<string, unknown>>).map((inner) =>
+            inner.type === "file" ? { type: "text", text: IMAGE_OMITTED_FALLBACK } : inner
+          );
+          changed = true;
+          return { ...part, output: { ...output, value } };
+        }
+      }
+      return part;
+    });
+    return changed ? ({ ...message, content } as ModelMessage) : message;
+  });
+}
+
+/** How many request images one prompt carries, for the on-device estimate. */
+function imageParts(messages: readonly ModelMessage[]): number {
+  let count = 0;
+  for (const message of messages) {
+    if (typeof message.content === "string") continue;
+    for (const part of message.content as Array<Record<string, unknown>>) {
+      if (part.type === "file" && typeof part.mediaType === "string" && part.mediaType.startsWith("image/")) count += 1;
+      if (part.type === "tool-result" && part.output !== null && typeof part.output === "object") {
+        const output = part.output as { type?: unknown; value?: unknown };
+        if (output.type === "content" && Array.isArray(output.value)) {
+          for (const inner of output.value as Array<Record<string, unknown>>) {
+            if (inner.type === "file") count += 1;
+          }
+        }
+      }
+    }
+  }
+  return count;
+}
+
+/** A 400 that names images is the route refusing them, not a bad turn. */
+function looksLikeImageRejection(error: unknown): boolean {
+  const message = (error instanceof Error ? error.message : String(error)).toLowerCase();
+  if (!message.includes("image") && !message.includes("vision")) return false;
+  return /400|invalid|unsupported|not support|content/.test(message);
+}
+
 function stringifyResult(result: unknown): string {
   if (result === undefined) return "";
   if (typeof result === "string") return result;
@@ -334,6 +530,8 @@ export type DeepSeekConversationPlannerOptions = {
   temperature?: number;
   maxOutputTokens?: number;
   onRecord?: (record: ConversationRecord) => void;
+  vision?: boolean;
+  resolveImage?: ImageResolver;
 };
 
 /** Convenience factory so the cell does not import the provider package. */
@@ -349,6 +547,8 @@ export function createDeepSeekConversationPlanner(options: DeepSeekConversationP
     ...(options.reasoning === undefined ? {} : { reasoning: options.reasoning }),
     ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
     ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
-    ...(options.onRecord === undefined ? {} : { onRecord: options.onRecord })
+    ...(options.onRecord === undefined ? {} : { onRecord: options.onRecord }),
+    ...(options.vision === undefined ? {} : { vision: options.vision }),
+    ...(options.resolveImage === undefined ? {} : { resolveImage: options.resolveImage })
   });
 }

@@ -16,7 +16,28 @@ export function TurnView({ turn }: { turn: Turn }) {
 
   return (
     <section className="turn" data-status={turn.status}>
-      {turn.user === undefined ? null : <div className="msg user">{turn.user}</div>}
+      {turn.user === undefined && turn.userImages === undefined ? null : (
+        <div className="msg user">
+          {turn.user === undefined ? null : <span>{turn.user}</span>}
+          {turn.userImages === undefined ? null : (
+            <span className="msg-images">
+              {turn.userImages.map((image) => (
+                <img
+                  key={"id" in image ? image.id : image.path}
+                  className="msg-image"
+                  src={
+                    "id" in image
+                      ? `/api/attachment/${encodeURIComponent(image.id)}`
+                      : `/api/raw?path=${encodeURIComponent(image.path)}`
+                  }
+                  alt="附带的图片"
+                  loading="lazy"
+                />
+              ))}
+            </span>
+          )}
+        </div>
+      )}
 
       {turn.rows.length === 0 ? null : (
         <div className="turn-process" data-open={open || undefined} data-status={turn.status}>
@@ -88,10 +109,15 @@ function ProcessRowView({ row }: { row: ProcessRow }) {
           <span className="row-label">图片</span>
           <img
             className="row-image"
-            src={`/api/raw?path=${encodeURIComponent(row.image.path)}`}
-            alt={row.preview ?? row.image.path}
+            src={
+              "id" in row.image
+                ? `/api/attachment/${encodeURIComponent(row.image.id)}`
+                : `/api/raw?path=${encodeURIComponent(row.image.path)}`
+            }
+            alt={row.preview ?? ("id" in row.image ? row.image.mediaType : row.image.path)}
             loading="lazy"
           />
+          {row.sourcePath === undefined ? null : <span className="row-caption">来源：{row.sourcePath}</span>}
         </div>
       )}
       {row.preview === undefined || row.preview === "" ? null : (

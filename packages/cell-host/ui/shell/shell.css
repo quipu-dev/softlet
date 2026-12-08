@@ -346,7 +346,7 @@
   .cell-ball[data-dragging="true"] { transition: none; transform: none; }
 }
 
-/* A stale page says so and waits: a rebuild or a restart never reloads it. */
+/* The host's one status line: a rebuild or a restart never reloads the page. */
 .cell-stale {
   flex: none;
   display: flex;
@@ -358,11 +358,15 @@
   color: var(--fg);
   font-size: 12px;
 }
+.cell-stale[data-phase="offline"] {
+  background: color-mix(in srgb, var(--warn) 26%, transparent);
+}
 .cell-stale span { flex: 1; min-width: 0; }
 .cell-stale .cell-button { flex: none; }
 
-/* The ball carries the same news while the panel is closed. */
-.cell-ball[data-stale="true"]::after {
+/* The ball carries the same news while the panel is closed; the panel repeats
+   it in words, because a bare coloured dot cannot be read. */
+.cell-ball[data-status]::after {
   content: "";
   position: absolute;
   top: 6px;
@@ -372,5 +376,11 @@
   border-radius: 50%;
   background: var(--warn);
   box-shadow: 0 0 0 2px var(--card);
+}
+.cell-ball[data-status="live"]::after,
+.cell-ball[data-status="running"]::after { content: none; }
+.cell-ball[data-status="restarting"]::after,
+.cell-ball[data-status="stale"]::after,
+.cell-ball[data-status="offline"]::after {
   animation: pulse 1.6s ease-in-out infinite;
 }

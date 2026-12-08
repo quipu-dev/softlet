@@ -3,7 +3,7 @@
  * one-line summaries. The same function runs for a live turn and for a
  * reloaded session, so both render identically.
  */
-import type { Item } from "./api.js";
+import type { Item, ToolImage } from "./api.js";
 
 export type ThinkingRow = { kind: "thinking"; text: string; summary: string; time?: number };
 export type NarrationRow = { kind: "narration"; text: string; time?: number };
@@ -17,8 +17,10 @@ export type ToolRow = {
   preview?: string;
   /** Output that arrived while the tool was still running. */
   output?: string;
-  /** A picture the row renders from the cell. */
-  image?: { path: string; mime: string };
+  /** A picture the row renders from the attachment store. */
+  image?: ToolImage;
+  /** Where the picture came from, for the caption only. */
+  sourcePath?: string;
   time?: number;
 };
 
@@ -29,6 +31,8 @@ export type Turn = {
   running: boolean;
   status: "running" | "done" | "stopped";
   user?: string;
+  /** Pictures the reader attached to this prompt. */
+  userImages?: ToolImage[];
   rows: ProcessRow[];
   answer: string[];
   startedAt?: number;
@@ -172,6 +176,7 @@ function rowsOf(body: Item[], running: boolean, limit: number): ProcessRow[] {
       last.ok = item.ok;
       last.preview = item.preview;
       if (item.image !== undefined) last.image = item.image;
+      if (item.sourcePath !== undefined) last.sourcePath = item.sourcePath;
       continue;
     }
     rows.push({
@@ -181,7 +186,8 @@ function rowsOf(body: Item[], running: boolean, limit: number): ProcessRow[] {
       arguments: {},
       ok: item.ok,
       preview: item.preview,
-      ...(item.image === undefined ? {} : { image: item.image })
+      ...(item.image === undefined ? {} : { image: item.image }),
+      ...(item.sourcePath === undefined ? {} : { sourcePath: item.sourcePath })
     });
   }
   return rows;
@@ -232,6 +238,7 @@ function buildTurn(draft: { user?: UserItem; body: Item[] }, index: number, runn
     running,
     status: running ? "running" : stopped ? "stopped" : "done",
     ...(draft.user === undefined ? {} : { user: draft.user.text }),
+    ...(draft.user?.images === undefined || draft.user.images.length === 0 ? {} : { userImages: draft.user.images }),
     rows,
     answer,
     ...(times.length === 0 ? {} : { startedAt: times[0], endedAt: times[times.length - 1] }),
