@@ -79,15 +79,20 @@ function historyItem(record: SessionRecord): HistoryItem | undefined {
         arguments: record.data.arguments ?? {},
         time
       };
-    case "tool/result":
+    case "tool/result": {
+      const image = record.data.image as { path?: unknown; mime?: unknown } | undefined;
       return {
         kind: "tool",
         phase: "result",
         name: typeof record.data.name === "string" ? record.data.name : "tool",
         ok: record.data.ok === true,
         preview: typeof record.data.preview === "string" ? record.data.preview : "",
+        ...(typeof image?.path === "string" && typeof image.mime === "string"
+          ? { image: { path: image.path, mime: image.mime } }
+          : {}),
         time
       };
+    }
     case "message/notice":
       return { kind: "notice", text: typeof record.data.text === "string" ? record.data.text : "", time };
     case "usage": {
@@ -103,6 +108,7 @@ function historyItem(record: SessionRecord): HistoryItem | undefined {
         uncached: number("uncached"),
         reasoning: number("reasoning"),
         ...(record.data.estimated === true ? { estimated: true } : {}),
+        ...(typeof record.data.model === "string" ? { model: record.data.model } : {}),
         time
       };
     }

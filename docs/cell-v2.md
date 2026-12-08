@@ -81,14 +81,22 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 `allowedTools` 与提示词都从它派生。文案在同文件的 `TOOL_PROMPTS`，测试比对注册表与清单、
 清单与文案，三者不会各自漂移。
 
-模型拿到的工具是 `read`、`write`、`edit`、`shell`、`apply`，作用域是整个 cell 根目录——
+模型拿到的工具是 `read`、`write`、`edit`、`shell`、`job`、`apply`，作用域是整个 cell 根目录——
 `packages/`、`agent.json`、`start.js` 都能读写。相对路径从 cell 根算起，绝对路径原样
 使用，所以一个 cell 可以直接读写另一个 cell 的源码（修复坏掉的细胞）。
 
 `read` 只读文件；列目录用 `shell`。它支持 `offset`/`limit`，单次输出有行/字节上限，截断时附带续读位置。
-`shell` 保留输出尾部，完整输出写临时文件；可传 `timeout` 秒。
+图片（png/jpeg/gif/webp）不返回字节：它给出 `kind: image`、MIME、字节数与像素尺寸，页面再用
+`/api/raw?path=` 把它画出来。模型这条链路只吃文本，所以图片不进上下文。
 
-`shell` 在 cell 根目录执行，边界是 OS 权限：它可以 `cd ..`、联网、删文件夹。
+`shell` 保留输出尾部，完整输出写临时文件；可传 `timeout` 秒；运行中输出会陆续推给页面；超时或回合
+被停止时，连同子进程所在的整个进程组一起结束。结果里带 `timedOut`/`timeoutMs`/`aborted`，不用靠
+退出码猜。
+
+`job` 把长命令放到后台：`start` 返回 id，`list`/`read`/`stop` 按 id 操作，完整日志在
+`.softlet/jobs/`。任务是宿主的子进程，宿主退出时一起消失。
+
+`shell` 和 `job` 都在 cell 根目录执行，边界是 OS 权限：它们可以 `cd ..`、联网、删文件夹。
 
 ## 运行契约
 
@@ -104,13 +112,14 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `GET /health`：还活着吗，以及名字、模型、密钥状态；
 - `POST /api/chat` + SSE：对话；
 - `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；
-- `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、密钥状态、`port`（manifest 里 pin 的值）与 `actualPort`（当前在听的端口）；
+- `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、密钥状态、`port`（manifest 里 pin 的值）、`actualPort`（当前在听的端口）与 `contextWindow`（声明式，未声明就不给占用率）；
 - `PUT /api/model`：校验并写回 `agent.json` 的 `model`；下一轮对话生效；
 - `PUT /api/port`：校验 1…65535 并探测占用（正在用的那个除外），原子写回 `agent.json` 的 `runtime.port`，重启后生效；越界 400，被占用 409；
 - `POST /api/model/test`：用当前 profile 请求 `/models`，只测连接，不写配置；
 - `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；页面靠 `/health.revision` 判断要不要刷新。回合进行中返回 409——agent 在本轮里用 `apply` 工具，不走这条 HTTP 路由；
 - `POST /api/stop`：停止当前回合；没有任何回合在跑时返回 409；
 - `POST /api/restart`：以 `75` 退出，启动器据此重建并起下一代；被别的进程直接启动时，就只是一次退出；
+- `GET /api/raw?path=`：把 cell 里的文件按类型返回，供页面显示图片预览；路径必须落在 cell 根目录内；
 - 任意业务 API。
 
 **回合归宿主，不归连接**：页面关掉、刷新、换标签都不会中断正在跑的回合；宿主把流式正文按

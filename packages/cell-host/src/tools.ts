@@ -6,7 +6,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, extname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { ToolRegistry, type JsonObject, type ToolContext } from "@softlet/kernel";
 
@@ -104,7 +104,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
 
   registry.register({
     name: "read",
-    description: "读取文件内容。相对路径从 cell 根算起（packages/、.），绝对路径指向任何地方。大文件用 offset/limit 按行读取；目录请用 shell（例如 ls）。",
+    description: "读取文件内容。相对路径从 cell 根算起（packages/、.），绝对路径指向任何地方。大文件用 offset/limit 按行读取；目录请用 shell（例如 ls）；图片返回类型与尺寸，内容不送进模型。",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -122,6 +122,13 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
       if (!existsSync(target)) throw new Error(`not_found: ${rel}`);
       const stat = statSync(target);
       if (stat.isDirectory()) throw new Error(`not_a_file: ${rel} (use shell: ls ${rel})`);
+      const image = imageInfo(target);
+      if (image !== undefined) {
+        // The provider this cell talks to takes text only, so the picture is
+        // described, not attached: the reader sees it in the page, the model
+        // gets type, size and a way to reason about it.
+        return { ...image, path: rel } as unknown as JsonObject;
+      }
       return readText(readFileSync(target, "utf8"), numberOf(args.offset), numberOf(args.limit));
     }
   });
@@ -463,6 +470,56 @@ function timeoutMsOf(value: unknown): number {
     throw new Error(`invalid_timeout: ${String(value)}`);
   }
   return Math.round(value * 1000);
+}
+
+const IMAGE_MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp"
+};
+
+/** Type, byte size and (when the header says) pixel size of an image file. */
+function imageInfo(path: string): { kind: "image"; mime: string; bytes: number; width?: number; height?: number } | undefined {
+  const mime = IMAGE_MIME[extname(path).toLowerCase()];
+  if (mime === undefined) return undefined;
+  const buffer = readFileSync(path);
+  const size = pixelSize(buffer, mime);
+  return {
+    kind: "image",
+    mime,
+    bytes: buffer.byteLength,
+    ...(size === undefined ? {} : size)
+  };
+}
+
+/** Read the dimensions from the header; undefined when the format hides them. */
+function pixelSize(buffer: Buffer, mime: string): { width: number; height: number } | undefined {
+  try {
+    if (mime === "image/png" && buffer.length >= 24 && buffer.toString("ascii", 12, 16) === "IHDR") {
+      return { width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) };
+    }
+    if (mime === "image/gif" && buffer.length >= 10) {
+      return { width: buffer.readUInt16LE(6), height: buffer.readUInt16LE(8) };
+    }
+    if (mime === "image/jpeg") {
+      let offset = 2;
+      while (offset + 9 < buffer.length) {
+        if (buffer[offset] !== 0xff) return undefined;
+        const marker = buffer[offset + 1] ?? 0;
+        const length = buffer.readUInt16BE(offset + 2);
+        // SOF0…SOF3, SOF5…SOF7, SOF9…SOF11, SOF13…SOF15 carry the frame size.
+        if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+          return { width: buffer.readUInt16BE(offset + 7), height: buffer.readUInt16BE(offset + 5) };
+        }
+        offset += 2 + length;
+      }
+    }
+  } catch {
+    // A truncated or malformed header: the type and size are still useful.
+  }
+  return undefined;
 }
 
 /** The requested line range, cut at the same line/byte limits as the shell tail. */

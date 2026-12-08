@@ -216,6 +216,8 @@ body {
 
 .row-body { padding: 2px 0 6px 20px; display: flex; flex-direction: column; gap: 6px; }
 .row-body pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: var(--muted); font-size: 12px; }
+.row-body .row-live { color: var(--fg); max-height: 220px; overflow: auto; }
+.row-image { max-width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .row-section { display: flex; flex-direction: column; gap: 2px; }
 .row-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
 

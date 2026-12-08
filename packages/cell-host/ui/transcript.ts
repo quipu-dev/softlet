@@ -17,6 +17,8 @@ export type ToolRow = {
   preview?: string;
   /** Output that arrived while the tool was still running. */
   output?: string;
+  /** A picture the row renders from the cell. */
+  image?: { path: string; mime: string };
   time?: number;
 };
 
@@ -169,9 +171,18 @@ function rowsOf(body: Item[], running: boolean, limit: number): ProcessRow[] {
     if (last !== undefined && last.kind === "tool" && last.ok === undefined) {
       last.ok = item.ok;
       last.preview = item.preview;
+      if (item.image !== undefined) last.image = item.image;
       continue;
     }
-    rows.push({ kind: "tool", name: item.name, summary: "", arguments: {}, ok: item.ok, preview: item.preview });
+    rows.push({
+      kind: "tool",
+      name: item.name,
+      summary: "",
+      arguments: {},
+      ok: item.ok,
+      preview: item.preview,
+      ...(item.image === undefined ? {} : { image: item.image })
+    });
   }
   return rows;
 }

@@ -143,6 +143,30 @@ describe("cell tools", () => {
     await expect(run(tools, "read", { path: "" })).rejects.toThrow("path_required");
   });
 
+  it("describes an image instead of pouring bytes into the model", async () => {
+    const tools = setup();
+    // 1×1 PNG.
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+      "base64"
+    );
+    writeFileSync(join(root, "packages", "probe", "dot.png"), png);
+    const result = (await run(tools, "read", { path: "packages/probe/dot.png" })) as {
+      kind: string;
+      mime: string;
+      bytes: number;
+      width?: number;
+      height?: number;
+      path: string;
+    };
+    expect(result.kind).toBe("image");
+    expect(result.mime).toBe("image/png");
+    expect(result.bytes).toBe(png.byteLength);
+    expect(result.width).toBe(1);
+    expect(result.height).toBe(1);
+    expect(result.path).toBe("packages/probe/dot.png");
+  });
+
   it("runs shell commands from the cell root", async () => {
     const tools = setup();
     const result = (await run(tools, "shell", { command: "ls -1" })) as {

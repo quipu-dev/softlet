@@ -37,6 +37,7 @@ function itemOf(record: Record<string, unknown>): Item | undefined {
       uncached: usage("uncached"),
       reasoning: usage("reasoning"),
       ...(record.estimated === true ? { estimated: true } : {}),
+      ...(typeof record.model === "string" ? { model: record.model } : {}),
       ...stamp
     };
   }
@@ -166,7 +167,15 @@ export function App() {
       if (event.type === "tool") {
         return [
           ...previous,
-          { kind: "tool", phase: "result", name: event.name, ok: event.ok, preview: event.preview, time: Date.now() }
+          {
+            kind: "tool",
+            phase: "result",
+            name: event.name,
+            ok: event.ok,
+            preview: event.preview,
+            ...(event.image === undefined ? {} : { image: event.image }),
+            time: Date.now()
+          }
         ];
       }
       if (event.type === "error") {

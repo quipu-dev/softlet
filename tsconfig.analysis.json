@@ -9,10 +9,28 @@
     "checkJs": false,
     "baseUrl": ".",
     "paths": {
-      "@softlet/kernel": ["packages/kernel/src/index.ts"],
-      "@softlet/session": ["packages/session/src/index.ts"],
-      "@softlet/planner": ["packages/planner/src/index.ts"]
-    }
+      "@softlet/kernel": [
+        "packages/kernel/src/index.ts"
+      ],
+      "@softlet/session": [
+        "packages/session/src/index.ts"
+      ],
+      "@softlet/planner": [
+        "packages/planner/src/index.ts"
+      ]
+    },
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable"
+    ],
+    "types": [
+      "node",
+      "vite/client"
+    ]
   },
   "include": [
     "packages/**/*.ts",
@@ -24,5 +42,12 @@
     "vitest.config.ts",
     "vitest.e2e.config.ts"
   ],
-  "exclude": ["**/dist/**", "**/node_modules/**", "**/coverage/**", "**/.stitcher/**", "**/.tmp/**", "**/data/**"]
+  "exclude": [
+    "**/dist/**",
+    "**/node_modules/**",
+    "**/coverage/**",
+    "**/.stitcher/**",
+    "**/.tmp/**",
+    "**/data/**"
+  ]
 }

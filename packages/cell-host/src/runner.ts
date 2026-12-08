@@ -200,9 +200,10 @@ export class CellRunner {
             const name = actionId === undefined ? "tool" : calls.get(actionId) ?? "tool";
             const ok = observation.success === true;
             const preview = previewOf(observation);
+            const image = imageOf(observation);
             flushDraft(true);
-            emit({ type: "tool", phase: "result", name, ok, preview });
-            session.append("tool/result", { name, ok, preview });
+            emit({ type: "tool", phase: "result", name, ok, preview, ...(image === undefined ? {} : { image }) });
+            session.append("tool/result", { name, ok, preview, ...(image === undefined ? {} : { image }) });
             break;
           }
           case "token_usage": {
@@ -301,7 +302,23 @@ function numberOr(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
+/** An image result carries its own description; the picture itself stays out of the transcript. */
+function imageOf(observation: Record<string, unknown>): { path: string; mime: string } | undefined {
+  const result = observation.result;
+  if (result === null || typeof result !== "object" || Array.isArray(result)) return undefined;
+  const record = result as Record<string, unknown>;
+  if (record.kind !== "image" || typeof record.path !== "string" || typeof record.mime !== "string") return undefined;
+  return { path: record.path, mime: record.mime };
+}
+
 function previewOf(observation: Record<string, unknown>): string {
+  const image = imageOf(observation);
+  if (image !== undefined) {
+    const record = observation.result as Record<string, unknown>;
+    const size = typeof record.width === "number" && typeof record.height === "number" ? ` ${record.width}×${record.height}` : "";
+    const bytes = typeof record.bytes === "number" ? ` · ${Math.max(1, Math.round(record.bytes / 1024))} KB` : "";
+    return `图片 ${image.mime}${size}${bytes}（内容不送进模型）`;
+  }
   if (typeof observation.error === "string" && observation.error !== "") return observation.error;
   const result = observation.result;
   if (typeof result === "string") return result;

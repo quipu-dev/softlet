@@ -73,6 +73,19 @@ let active: AbortController | undefined;
  * running process keeps the old code, so a server change still needs a restart;
  * what this buys is that the *page* can pick up a new shell on demand.
  */
+/** Enough types for a transcript preview; anything else is offered as bytes. */
+const MIME: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+  ".txt": "text/plain; charset=utf-8",
+  ".md": "text/plain; charset=utf-8",
+  ".json": "application/json; charset=utf-8"
+};
+
 async function applyBuild(): Promise<ApplyResult> {
   try {
     const { stdout, stderr } = await run(process.execPath, [join(CELL_ROOT, "start.js"), "--build-only"], {
@@ -328,6 +341,24 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
         error: error instanceof Error ? error.message : String(error)
       });
     }
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/raw") {
+    // A picture the transcript points at. The page is the same user's, so the
+    // boundary is the cell folder, not a content type.
+    const requested = url.searchParams.get("path") ?? "";
+    if (requested === "") throw new HttpError(400, "path_required");
+    const target = resolve(CELL_ROOT, requested);
+    if (target !== CELL_ROOT && !target.startsWith(CELL_ROOT + sep)) {
+      throw new HttpError(403, "outside_cell");
+    }
+    if (!existsSync(target) || !statSync(target).isFile()) throw new HttpError(404, "not_found");
+    res.writeHead(200, {
+      "content-type": MIME[extname(target).toLowerCase()] ?? "application/octet-stream",
+      "cache-control": "no-store"
+    });
+    createReadStream(target).pipe(res);
     return;
   }
 

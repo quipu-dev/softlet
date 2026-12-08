@@ -15,20 +15,22 @@
 - `start.js`：依赖检查 → 重建过期产物 → 执行入口。
 - `.softlet/`：`run.json`（pid、端口、状态）与 `run.log`（启动器与入口的 stdout/stderr）。可删。
 - `docs/`：`cell-v2.md` 是契约，`adr/` 是决策记录。
-- `tools/`：`cell:new`、`cell:check`、`cell:detach`、`smoke`、`walkthrough`。
+- `tools/`：`cell:new`、`cell:check`、`cell:detach`、`smoke`、`walkthrough`、`probe`。
 - `tests/`：端到端测试。
 
 ## 命令
 
 ```sh
 pnpm install             # 第一次，或依赖变化时
-node start.js            # 重建 dist/，起在 4319（子代用临时端口）
+node start.js            # 重建 dist/ 并启动；端口取自 agent.json（缺省时随机后写回）
 node start.js --build-only  # 只构建（pnpm build 就是它；cell 在跑时也能用）
 pnpm dev                 # 同一条宿主，从源码跑（tsx），不构建
 pnpm dev:shell           # Vite 开发服务器，代理 /api 到 4319
 pnpm test                # 单元测试；构建坏了也跑得动
+pnpm typecheck:source    # 按源码解析 @softlet/*（不读 dist），抓跨包类型漂移
+pnpm probe               # 临时实例 + 假模型，验证一轮对话与计量，不花钱
 pnpm test:e2e            # 复制 → 干净构建 → 启动
-pnpm verify              # build + typecheck + 测试 + e2e + HTTP smoke
+pnpm verify              # build + typecheck + 源码 typecheck + 测试 + e2e + smoke + probe
 ```
 
 ## 造一个 cell
@@ -47,7 +49,7 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 ## 房子规矩
 
 - 写进去就是当前状态：改 `packages/` 直接生效，写错了再改。
-- 改完 `packages/` 用 `apply` 生效（对话里让 agent 调，或 `POST /api/apply`）；它重建产物并把构建日志返回，页面收到新 revision 后自己刷新。
+- 改完 `packages/` 用 `apply` 生效（对话里让 agent 调，或 `POST /api/apply`）；它重建产物并把构建日志返回。页面不自动刷新，只在界面里提示「界面已更新」，由使用者点刷新。
 - 改了服务端路由或入口还要重启：`POST /api/restart`，或设置 tab 的「重启并重建」——启动器重建产物并自己起下一代，页面连回来时会刷新。
 - 没有文件监听：什么时候生效由 agent 决定，不是文件一动就重载。
 - 回合归宿主：页面关掉不会中止正在跑的回合，重开后靠轮询续看；停止是 `POST /api/stop`。

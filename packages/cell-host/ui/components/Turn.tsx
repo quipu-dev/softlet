@@ -83,6 +83,17 @@ function ProcessRowView({ row }: { row: ProcessRow }) {
           <pre className="row-live">{row.output}</pre>
         </div>
       )}
+      {row.image === undefined ? null : (
+        <div className="row-section">
+          <span className="row-label">图片</span>
+          <img
+            className="row-image"
+            src={`/api/raw?path=${encodeURIComponent(row.image.path)}`}
+            alt={row.preview ?? row.image.path}
+            loading="lazy"
+          />
+        </div>
+      )}
       {row.preview === undefined || row.preview === "" ? null : (
         <div className="row-section">
           <span className="row-label">输出</span>

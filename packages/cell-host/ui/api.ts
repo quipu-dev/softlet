@@ -62,6 +62,8 @@ export type UsageNumbers = {
   reasoning?: number;
   /** The adapter estimated this sample; the provider did not report it. */
   estimated?: boolean;
+  /** Model that produced the sample, when recorded. */
+  model?: string;
 };
 
 export type Item =
@@ -70,7 +72,16 @@ export type Item =
   | { kind: "thinking"; text: string; time?: number }
   | { kind: "tool"; phase: "call"; name: string; arguments: unknown; time?: number }
   | { kind: "tool"; phase: "output"; name: string; text: string; time?: number }
-  | { kind: "tool"; phase: "result"; name: string; ok: boolean; preview: string; time?: number }
+  | {
+      kind: "tool";
+      phase: "result";
+      name: string;
+      ok: boolean;
+      preview: string;
+      /** A picture the row can render from the cell itself. */
+      image?: { path: string; mime: string };
+      time?: number;
+    }
   | { kind: "notice"; text: string; time?: number }
   | ({ kind: "usage"; time?: number } & UsageNumbers);
 
@@ -79,7 +90,7 @@ export type ChatEvent =
   | { type: "thinking"; text: string }
   | { type: "tool"; phase: "call"; name: string; arguments: unknown }
   | { type: "tool"; phase: "output"; name: string; text: string }
-  | { type: "tool"; phase: "result"; name: string; ok: boolean; preview: string }
+  | { type: "tool"; phase: "result"; name: string; ok: boolean; preview: string; image?: { path: string; mime: string } }
   | ({ type: "usage" } & UsageNumbers)
   | { type: "done"; status: string; text: string }
   | { type: "error"; error: string };
