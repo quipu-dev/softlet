@@ -69,6 +69,7 @@ export type Item =
   | { kind: "assistant"; text: string; time?: number }
   | { kind: "thinking"; text: string; time?: number }
   | { kind: "tool"; phase: "call"; name: string; arguments: unknown; time?: number }
+  | { kind: "tool"; phase: "output"; name: string; text: string; time?: number }
   | { kind: "tool"; phase: "result"; name: string; ok: boolean; preview: string; time?: number }
   | { kind: "notice"; text: string; time?: number }
   | ({ kind: "usage"; time?: number } & UsageNumbers);
@@ -77,6 +78,7 @@ export type ChatEvent =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
   | { type: "tool"; phase: "call"; name: string; arguments: unknown }
+  | { type: "tool"; phase: "output"; name: string; text: string }
   | { type: "tool"; phase: "result"; name: string; ok: boolean; preview: string }
   | ({ type: "usage" } & UsageNumbers)
   | { type: "done"; status: string; text: string }

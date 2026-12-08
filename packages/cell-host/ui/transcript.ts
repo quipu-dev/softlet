@@ -15,6 +15,8 @@ export type ToolRow = {
   arguments: unknown;
   ok?: boolean;
   preview?: string;
+  /** Output that arrived while the tool was still running. */
+  output?: string;
   time?: number;
 };
 
@@ -32,6 +34,9 @@ export type Turn = {
   steps: number;
   tools: string[];
 };
+
+/** How much live output a row keeps; more lives in the spill file. */
+const LIVE_OUTPUT_CHARS = 4_000;
 
 const TOOL_TITLES: Record<string, string> = {
   read: "读取",
@@ -149,6 +154,15 @@ function rowsOf(body: Item[], running: boolean, limit: number): ProcessRow[] {
         arguments: item.arguments,
         ...(item.time === undefined ? {} : { time: item.time })
       });
+      continue;
+    }
+    if (item.phase === "output") {
+      // Live output belongs to the call that is still open. Only the tail is
+      // kept: the full stream is in the spill file or the job log.
+      const open = rows.at(-1);
+      if (open !== undefined && open.kind === "tool" && open.ok === undefined) {
+        open.output = `${open.output ?? ""}${item.text}`.slice(-LIVE_OUTPUT_CHARS);
+      }
       continue;
     }
     const last = rows.at(-1);

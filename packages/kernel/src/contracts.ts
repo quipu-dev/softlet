@@ -460,6 +460,7 @@ export type ExecutionLogEntry = {
     | "delegation_completed"
     | "delegation_failed"
     | "tool_started"
+    | "tool_progress"
     | "tool_completed"
     | "tool_failed"
     | "observation_recorded"

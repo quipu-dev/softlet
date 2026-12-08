@@ -68,7 +68,8 @@ function ProcessRowView({ row }: { row: ProcessRow }) {
       status={status}
       title={toolTitle(row.name)}
       summary={row.summary}
-      expandable={status !== "running"}
+      // A running row opens too: the point of live output is watching it.
+      expandable
       open={open}
       onToggle={() => setOpen((value) => !value)}
     >
@@ -76,6 +77,12 @@ function ProcessRowView({ row }: { row: ProcessRow }) {
         <span className="row-label">输入</span>
         <pre>{JSON.stringify(row.arguments ?? {}, null, 2)}</pre>
       </div>
+      {row.output === undefined || row.output === "" ? null : (
+        <div className="row-section">
+          <span className="row-label">{status === "running" ? "运行时输出" : "运行时输出（尾部）"}</span>
+          <pre className="row-live">{row.output}</pre>
+        </div>
+      )}
       {row.preview === undefined || row.preview === "" ? null : (
         <div className="row-section">
           <span className="row-label">输出</span>

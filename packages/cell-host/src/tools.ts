@@ -3,14 +3,14 @@
  * absolute paths reach anywhere, because a cell repairs other cells and `shell`
  * could always leave anyway.
  */
-import { spawn } from "node:child_process";
-import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { spawn, type ChildProcess } from "node:child_process";
+import { closeSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { ToolRegistry, type JsonObject } from "@softlet/kernel";
+import { ToolRegistry, type JsonObject, type ToolContext } from "@softlet/kernel";
 
-export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell", "apply"] as const;
+export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell", "job", "apply"] as const;
 
 export type CellToolName = (typeof CELL_TOOL_NAMES)[number];
 
@@ -38,6 +38,13 @@ export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: s
     snippet: "在 cell 根目录里跑命令；超过 2000 行或 50KB 保留尾部，完整输出落临时文件；可传 timeout 秒。",
     guidelines: ["命令在 cell 根目录执行；边界是 OS 权限，不是工具。"]
   },
+  job: {
+    snippet: "把长命令放到后台跑：start 拿 id，read 看输出，stop 结束。宿主退出时一起消失。",
+    guidelines: [
+      "要跑服务、监听、需要之后再看的命令用 job start；一次性且很快结束的命令用 shell。",
+      "job read 只回尾部；完整输出在它自己的日志文件里。"
+    ]
+  },
   apply: {
     snippet: "重建产物并让页面刷新；返回构建日志。",
     guidelines: [
@@ -50,12 +57,28 @@ export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: s
 
 export type ApplyResult = { ok: boolean; revision: number; log: string };
 
+/** Background processes keep their own log under the cell and die with the host. */
+type Job = {
+  id: string;
+  command: string;
+  child: ChildProcess;
+  logPath: string;
+  startedAt: number;
+  status: "running" | "exited" | "stopped";
+  exitCode?: number | null;
+  endedAt?: number;
+};
+
 const MAX_READ_LINES = 2000;
 const MAX_READ_BYTES = 50 * 1024;
 const MAX_WRITE = 200_000;
 const MAX_SHELL_LINES = 2000;
 const MAX_SHELL_BYTES = 50 * 1024;
 const DEFAULT_SHELL_TIMEOUT_SECONDS = 30;
+const MAX_JOBS = 8;
+const JOB_TAIL_BYTES = 8 * 1024;
+/** How often a running command's output is pushed to the page. */
+const PROGRESS_INTERVAL_MS = 400;
 const MAX_SHELL_TIMEOUT_SECONDS = 86_400;
 
 export type CellToolsOptions = {
@@ -158,7 +181,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
 
   registry.register({
     name: "shell",
-    description: "在 cell 根目录里运行一条 shell 命令，返回 stdout/stderr/exitCode。输出超过 2000 行或 50KB 时保留尾部，完整输出保存到临时文件；可选 timeout（秒，默认 30）。它不是沙箱。",
+    description: "在 cell 根目录里运行一条 shell 命令，返回 stdout/stderr/exitCode。超过 2000 行或 50KB 保留尾部，完整输出保存到临时文件；可选 timeout（秒，默认 30）；运行中输出会陆续显示；超时或回合被停止时连同子进程一起结束。它不是沙箱。",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -170,10 +193,35 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     },
     sideEffectLevel: "destructive",
     requiredScopes: [],
-    execute: async (args) => {
+    execute: async (args, context) => {
       const command = typeof args.command === "string" ? args.command.trim() : "";
       if (command === "") throw new Error("command_required");
-      return runShell(command, timeoutMsOf(args.timeout));
+      return runShell(command, timeoutMsOf(args.timeout), context);
+    }
+  });
+
+  registry.register({
+    name: "job",
+    description: "后台任务：start 启动并返回 id，list 列出，read 读尾部日志，stop 结束整个进程组。宿主退出时任务一起消失；完整日志在 .softlet/jobs/ 下。",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["action"],
+      properties: {
+        action: { type: "string", enum: ["start", "list", "read", "stop"] },
+        command: { type: "string", description: "start 时必填" },
+        id: { type: "string", description: "read / stop 时必填" }
+      }
+    },
+    sideEffectLevel: "destructive",
+    requiredScopes: [],
+    execute: async (args) => {
+      const action = typeof args.action === "string" ? args.action : "";
+      if (action === "start") return startJob(typeof args.command === "string" ? args.command.trim() : "");
+      if (action === "list") return { jobs: [...jobs.values()].map(describeJob) } as unknown as JsonObject;
+      if (action === "read") return readJob(typeof args.id === "string" ? args.id.trim() : "");
+      if (action === "stop") return stopJob(typeof args.id === "string" ? args.id.trim() : "");
+      throw new Error(`unknown_action: ${action}`);
     }
   });
 
@@ -189,54 +237,186 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     }
   });
 
-  /** Run a command with a retained tail and the full output in a spill file when it is cut. */
-  async function runShell(command: string, timeoutMs: number): Promise<JsonObject> {
+  const jobs = new Map<string, Job>();
+  const jobsDir = join(root, ".softlet", "jobs");
+  let jobSequence = 0;
+
+  function startJob(command: string): JsonObject {
+    if (command === "") throw new Error("command_required");
+    if (jobs.size >= MAX_JOBS) throw new Error(`too_many_jobs: ${jobs.size}`);
+    mkdirSync(jobsDir, { recursive: true });
+    jobSequence += 1;
+    const id = `job-${Date.now().toString(36)}-${jobSequence}`;
+    const logPath = join(jobsDir, `${id}.log`);
+    // Create it now: `read` may arrive before the command writes anything.
+    writeFileSync(logPath, "");
+    const sink = createWriteStream(logPath, { flags: "a" });
+    const child = spawn(command, {
+      cwd: root,
+      shell: "/bin/bash",
+      // Its own group, so the whole pipeline can be stopped at once.
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    const job: Job = { id, command, child, logPath, startedAt: Date.now(), status: "running" };
+    jobs.set(id, job);
+    child.stdout?.on("data", (chunk: Buffer) => void sink.write(chunk));
+    child.stderr?.on("data", (chunk: Buffer) => void sink.write(chunk));
+    child.on("exit", (code, signal) => {
+      job.status = job.status === "stopped" ? "stopped" : "exited";
+      job.exitCode = code ?? (signal === null ? 0 : 128);
+      job.endedAt = Date.now();
+      sink.end();
+    });
+    child.on("error", () => {
+      job.status = "exited";
+      job.exitCode = 1;
+      job.endedAt = Date.now();
+      sink.end();
+    });
+    return {
+      id,
+      pid: child.pid ?? null,
+      log: join(".softlet", "jobs", `${id}.log`),
+      startedAt: new Date(job.startedAt).toISOString()
+    } as unknown as JsonObject;
+  }
+
+  function describeJob(job: Job): JsonObject {
+    return {
+      id: job.id,
+      command: job.command,
+      status: job.status,
+      pid: job.child.pid ?? null,
+      startedAt: new Date(job.startedAt).toISOString(),
+      ...(job.exitCode === undefined ? {} : { exitCode: job.exitCode }),
+      ...(job.endedAt === undefined ? {} : { endedAt: new Date(job.endedAt).toISOString() })
+    } as unknown as JsonObject;
+  }
+
+  function readJob(id: string): JsonObject {
+    const job = jobs.get(id);
+    if (job === undefined) throw new Error(`unknown_job: ${id}`);
+    const size = statSync(job.logPath).size;
+    const start = Math.max(0, size - JOB_TAIL_BYTES);
+    const fd = openSync(job.logPath, "r");
+    let tail = "";
+    try {
+      const buffer = Buffer.alloc(size - start);
+      if (buffer.length > 0) {
+        readSync(fd, buffer, 0, buffer.length, start);
+        tail = new TextDecoder().decode(buffer);
+      }
+    } finally {
+      closeSync(fd);
+    }
+    return {
+      ...describeJob(job),
+      tail,
+      bytes: size,
+      truncated: start > 0
+    } as unknown as JsonObject;
+  }
+
+  function stopJob(id: string): JsonObject {
+    const job = jobs.get(id);
+    if (job === undefined) throw new Error(`unknown_job: ${id}`);
+    const wasRunning = job.status === "running";
+    if (wasRunning) {
+      signalGroup(job.child, "SIGTERM");
+      job.status = "stopped";
+      job.endedAt = Date.now();
+      setTimeout(() => {
+        if (job.child.exitCode === null) signalGroup(job.child, "SIGKILL");
+      }, 1000).unref();
+    }
+    return { id, stopped: wasRunning, status: job.status } as unknown as JsonObject;
+  }
+
+  /**
+   * Run a command with a retained tail, the full output in a spill file when it
+   * is cut, live progress while it runs, and a process group that dies with the
+   * turn. The group matters: killing bash alone leaves its children running.
+   */
+  async function runShell(command: string, timeoutMs: number, context: ToolContext): Promise<JsonObject> {
     const spillDir = mkdtempSync(join(tmpdir(), "softlet-shell-"));
     const spillPath = join(spillDir, "output.log");
     const sink = createWriteStream(spillPath);
     const stdout = new Tail();
     const stderr = new Tail();
+    const progressDecoder = new StringDecoder("utf8");
+    let pending = "";
+    const flushProgress = (): void => {
+      if (pending === "") return;
+      const text = pending;
+      pending = "";
+      context.reportProgress?.({ text });
+    };
+    const progressTimer = setInterval(flushProgress, PROGRESS_INTERVAL_MS);
+    progressTimer.unref();
+
     const child = spawn(command, {
       cwd: root,
       shell: "/bin/bash",
+      detached: true,
       stdio: ["ignore", "pipe", "pipe"]
     });
 
     let timedOut = false;
+    let aborted = false;
     let killTimer: NodeJS.Timeout | undefined;
+    const stopGroup = (): void => {
+      signalGroup(child, "SIGTERM");
+      killTimer = setTimeout(() => signalGroup(child, "SIGKILL"), 1000);
+      killTimer.unref();
+    };
+    const signal = context.abortSignal;
+    const onAbort = (): void => {
+      aborted = true;
+      stopGroup();
+    };
+    if (signal?.aborted === true) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+
     const timer = setTimeout(() => {
       timedOut = true;
-      child.kill("SIGTERM");
-      killTimer = setTimeout(() => child.kill("SIGKILL"), 1000);
+      stopGroup();
     }, timeoutMs);
+    timer.unref();
 
     child.stdout?.on("data", (chunk: Buffer) => {
       stdout.push(chunk);
       sink.write(chunk);
+      pending += progressDecoder.write(chunk);
     });
     child.stderr?.on("data", (chunk: Buffer) => {
       stderr.push(chunk);
       sink.write(chunk);
+      pending += progressDecoder.write(chunk);
     });
 
     try {
-      const { code, signal } = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+      const { code, signal: exitSignal } = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
         (done, fail) => {
           child.once("error", fail);
-          child.once("close", (exitCode, exitSignal) => done({ code: exitCode, signal: exitSignal }));
+          child.once("close", (exitCode, closeSignal) => done({ code: exitCode, signal: closeSignal }));
         }
       );
+      pending += progressDecoder.end();
+      flushProgress();
       await new Promise<void>((done) => sink.end(done));
       const out = stdout.finish();
       const err = stderr.finish();
       const truncated = out.truncated || err.truncated;
       if (!truncated) rmSync(spillDir, { recursive: true, force: true });
       return {
-        exitCode: timedOut ? 124 : code ?? (signal === null ? 1 : 128),
+        exitCode: aborted ? 130 : timedOut ? 124 : code ?? (exitSignal === null ? 1 : 128),
         stdout: out.text,
         stderr: err.text,
         truncated,
+        timeoutMs,
         ...(timedOut ? { timedOut: true } : {}),
+        ...(aborted ? { aborted: true } : {}),
         ...(truncated ? { fullOutputPath: spillPath } : {})
       } as unknown as JsonObject;
     } catch (error) {
@@ -244,12 +424,28 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
       rmSync(spillDir, { recursive: true, force: true });
       throw error;
     } finally {
+      clearInterval(progressTimer);
       clearTimeout(timer);
       if (killTimer !== undefined) clearTimeout(killTimer);
+      signal?.removeEventListener("abort", onAbort);
     }
   }
 
   return registry;
+}
+
+/** Signal the whole process group, falling back to the child alone. */
+function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+  if (child.pid === undefined) return;
+  try {
+    process.kill(-child.pid, signal);
+  } catch {
+    try {
+      child.kill(signal);
+    } catch {
+      // already gone
+    }
+  }
 }
 
 function numberOf(value: unknown): number | undefined {

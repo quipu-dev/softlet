@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -19,6 +19,20 @@ async function run(registry: ReturnType<typeof createCellTools>, name: string, a
   if (tool === undefined) throw new Error(`missing tool ${name}`);
   return tool.execute(args as never, {} as never);
 }
+
+/** Call a tool with a context that carries an abort signal and a progress sink. */
+async function runWith(
+  registry: ReturnType<typeof createCellTools>,
+  name: string,
+  args: Record<string, unknown>,
+  context: { abortSignal?: AbortSignal; reportProgress?: (event: Record<string, unknown>) => void }
+) {
+  const tool = registry.get(name);
+  if (tool === undefined) throw new Error(`missing tool ${name}`);
+  return tool.execute(args as never, context as never);
+}
+
+const delay = (ms: number): Promise<void> => new Promise((wait) => setTimeout(wait, ms));
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -168,6 +182,71 @@ describe("cell tools", () => {
     expect(result.stdout.length).toBeGreaterThan(0);
     expect(result.stdout.endsWith("x")).toBe(true);
     if (result.fullOutputPath !== undefined) rmSync(dirname(result.fullOutputPath), { recursive: true, force: true });
+  });
+
+  it("kills the whole process group when the turn is stopped", async () => {
+    const tools = setup();
+    const pgidFile = join(root, "pgid.txt");
+    const controller = new AbortController();
+    const pending = runWith(tools, "shell", { command: `echo $$ > "${pgidFile}"; sleep 30` }, {
+      abortSignal: controller.signal
+    }) as Promise<{ exitCode: number; aborted?: boolean }>;
+
+    const deadline = Date.now() + 5000;
+    while (!existsSync(pgidFile) && Date.now() < deadline) await delay(20);
+    expect(existsSync(pgidFile)).toBe(true);
+    const pgid = Number(readFileSync(pgidFile, "utf8").trim());
+    expect(pgid).toBeGreaterThan(0);
+
+    controller.abort();
+    const result = await pending;
+    expect(result.aborted).toBe(true);
+    expect(result.exitCode).toBe(130);
+
+    // bash alone would have been killed; the group is what a pipeline needs.
+    await delay(300);
+    expect(() => process.kill(-pgid, 0)).toThrow();
+  });
+
+  it("streams output while the command is still running", async () => {
+    const tools = setup();
+    const seen: string[] = [];
+    const result = (await runWith(
+      tools,
+      "shell",
+      { command: "for i in 1 2 3; do echo tick-$i; sleep 0.6; done" },
+      { reportProgress: (event) => seen.push(String(event.text ?? "")) }
+    )) as { stdout: string };
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.join("")).toContain("tick-1");
+    expect(result.stdout).toContain("tick-3");
+  });
+
+  it("runs a background job by id and stops it", async () => {
+    const tools = setup();
+    const started = (await run(tools, "job", {
+      action: "start",
+      command: "echo ready; for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.2; done"
+    })) as { id: string; log: string };
+    expect(started.id).toMatch(/^job-/);
+    expect(existsSync(join(root, started.log))).toBe(true);
+
+    let tail = "";
+    const deadline = Date.now() + 4000;
+    while (!tail.includes("ready") && Date.now() < deadline) {
+      await delay(50);
+      const read = (await run(tools, "job", { action: "read", id: started.id })) as { tail: string; status: string };
+      tail = read.tail;
+    }
+    expect(tail).toContain("ready");
+
+    const listed = (await run(tools, "job", { action: "list" })) as { jobs: Array<{ id: string; status: string }> };
+    expect(listed.jobs.map((job) => job.id)).toContain(started.id);
+
+    const stopped = (await run(tools, "job", { action: "stop", id: started.id })) as { stopped: boolean };
+    expect(stopped.stopped).toBe(true);
+    const after = (await run(tools, "job", { action: "read", id: started.id })) as { status: string };
+    expect(after.status).toBe("stopped");
   });
 
   it("stops a command at the requested timeout", async () => {

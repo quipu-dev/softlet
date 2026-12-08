@@ -160,6 +160,9 @@ export function App() {
       if (event.type === "tool" && event.phase === "call") {
         return [...previous, { kind: "tool", phase: "call", name: event.name, arguments: event.arguments, time: Date.now() }];
       }
+      if (event.type === "tool" && event.phase === "output") {
+        return [...previous, { kind: "tool", phase: "output", name: event.name, text: event.text, time: Date.now() }];
+      }
       if (event.type === "tool") {
         return [
           ...previous,

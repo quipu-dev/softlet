@@ -693,15 +693,30 @@ export class AgentEngine {
       toolName: action.toolName
     });
 
+    // Progress arrives while the tool runs. The chain keeps the log order and
+    // lets the step wait for the last chunk before recording the observation.
+    let progressChain = Promise.resolve();
+    const onProgress = (event: JsonObject): void => {
+      progressChain = progressChain
+        .then(() => this.#appendEvent(state, input, "tool_progress", {
+          actionId: action.id,
+          toolName: action.toolName,
+          ...event
+        }))
+        .catch(() => undefined);
+    };
+
     const [observation] = await this.#toolScheduler.execute([
       {
         action,
         state,
         host,
         runtime,
-        policyDecision: decision
+        policyDecision: decision,
+        onProgress
       }
     ]);
+    await progressChain;
     if (observation === undefined) {
       return this.#failState(state, input, "tool_scheduler_returned_no_observation");
     }

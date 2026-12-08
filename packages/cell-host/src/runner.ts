@@ -186,6 +186,14 @@ export class CellRunner {
             session.append("tool/call", { name, arguments: args });
             break;
           }
+          case "tool_progress": {
+            const text = typeof payload.text === "string" ? payload.text : "";
+            if (text === "") break;
+            const actionId = typeof payload.actionId === "string" ? payload.actionId : undefined;
+            const name = actionId === undefined ? "tool" : calls.get(actionId) ?? "tool";
+            emit({ type: "tool", phase: "output", name, text });
+            break;
+          }
           case "observation_recorded": {
             const observation = asRecord(payload.observation);
             const actionId = typeof observation.actionId === "string" ? observation.actionId : undefined;

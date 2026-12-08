@@ -89,6 +89,12 @@ export type ToolExecutorInput = {
   host: HostContext;
   runtime?: RuntimeControl;
   policyDecision?: PolicyDecision;
+  /**
+   * Called as the tool reports progress, in addition to the buffer that ends
+   * up on the observation. A host uses this to stream long-running output
+   * instead of waiting for the whole result.
+   */
+  onProgress?: (event: JsonObject) => void;
 };
 
 /** Result of validating data against a schema. */
@@ -407,7 +413,9 @@ export class ToolExecutor {
       idempotencyKey: input.action.idempotencyKey,
       tool: describeTool(tool),
       reportProgress: (event) => {
-        progressEvents.push(cloneJsonObject(event));
+        const cloned = cloneJsonObject(event);
+        progressEvents.push(cloned);
+        input.onProgress?.(cloned);
       }
     };
   }
