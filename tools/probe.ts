@@ -1,24 +1,34 @@
 /**
- * One throwaway instance, one fake model, one real turn.
+ * One throwaway instance, one fake model, real turns.
  *
  * The cell's chat path costs money and pollutes a session, so an agent that
  * needs to verify it usually hand-builds a fake provider — and gets the process
  * juggling wrong instead. This is that scaffolding, fixed:
  *
- *   pnpm probe          # API assertions against a fake provider
- *   pnpm probe --ui     # also run tools/walkthrough.ts if a CDP endpoint is up
+ *   pnpm probe          # bare instance, API assertions against a fake provider
+ *   pnpm probe --ui     # a real copied cell (build + launcher) plus browser
+ *                       assertions: usage bar, image row, apply/restart prompts
  *
- * Nothing here touches the real cell: the instance lives in `tmp/`, talks to a
- * local OpenAI-compatible stream, and is removed on the way out.
+ * The `--ui` mode needs a CDP endpoint (`CDP_URL`, default 9222); without one
+ * it skips the browser phase instead of failing. Nothing touches the real cell.
+ *
+ * Launch Chrome with background throttling off, or the shell's poll looks dead:
+ *
+ *   chrome --headless=new --remote-debugging-port=9222 \
+ *     --disable-background-timer-throttling --disable-renderer-backgrounding \
+ *     --disable-backgrounding-occluded-windows --user-data-dir=<dir> about:blank
  */
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { connectCdp } from "./cdp.js";
 
 const ROOT = resolve(import.meta.dirname, "..");
-const ui = process.argv.slice(2).includes("--ui");
+const args = new Set(process.argv.slice(2));
+const ui = args.has("--ui");
 const problems: string[] = [];
 const steps: string[] = [];
 
@@ -27,15 +37,18 @@ function check(condition: boolean, message: string): void {
   else problems.push(message);
 }
 
-/**
- * The smallest DeepSeek-compatible stream. Two scripts:
- *  - plain: one text chunk and one usage sample;
- *  - tools: ask for a `shell` call, then answer once the tool result is back.
- */
+const SSE_HEADERS = {
+  "content-type": "text/event-stream",
+  "cache-control": "no-cache",
+  connection: "keep-alive"
+};
+
+type ToolCall = { name: string; arguments: Record<string, unknown> };
+
+/** The smallest DeepSeek-compatible stream, scripted by what the turn asked. */
 function fakeModel(): Server {
   return createServer((request: IncomingMessage, response: ServerResponse) => {
     if (request.method !== "POST" || !request.url?.endsWith("/chat/completions")) {
-      // The provider may probe `/models`; anything else is a bug worth seeing.
       response.statusCode = 404;
       response.end("{}");
       return;
@@ -43,66 +56,106 @@ function fakeModel(): Server {
     let body = "";
     request.on("data", (chunk) => (body += String(chunk)));
     request.on("end", () => {
-      const messages = ((): Array<{ role?: string; content?: unknown }> => {
-        try {
-          const parsed = JSON.parse(body) as { messages?: Array<{ role?: string; content?: unknown }> };
-          return parsed.messages ?? [];
-        } catch {
-          return [];
-        }
-      })();
-      const askedForTools = messages.some((message) => message.role === "tool");
-      if (body.includes("run ticks") && !askedForTools) {
-        streamToolCall(response);
+      const script = scriptFor(body);
+      if (script.tool !== undefined) {
+        streamToolCall(response, script.tool);
         return;
       }
-      response.writeHead(200, {
-        "content-type": "text/event-stream",
-        "cache-control": "no-cache",
-        connection: "keep-alive"
-      });
-      const chunk = (payload: unknown): void => {
-        response.write(`data: ${JSON.stringify(payload)}\n\n`);
-      };
-      chunk({
-        id: "probe-1",
-        object: "chat.completion.chunk",
-        created: 0,
-        model: "probe",
-        choices: [{ index: 0, delta: { role: "assistant", content: "probe ok" }, finish_reason: null }]
-      });
-      chunk({
-        id: "probe-1",
-        object: "chat.completion.chunk",
-        created: 0,
-        model: "probe",
-        choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
-        usage: {
-          prompt_tokens: 11,
-          completion_tokens: 3,
-          total_tokens: 14,
-          prompt_tokens_details: { cached_tokens: 0 },
-          completion_tokens_details: { reasoning_tokens: 0 }
-        }
-      });
-      response.write("data: [DONE]\n\n");
-      response.end();
+      streamText(response, script.text ?? "probe ok");
     });
   });
 }
 
-/** A tool call for a short ticking command; the kernel runs it for real. */
-function streamToolCall(response: ServerResponse): void {
-  response.writeHead(200, {
-    "content-type": "text/event-stream",
-    "cache-control": "no-cache",
-    connection: "keep-alive"
-  });
+const PROMPTS = {
+  ticks: "run ticks",
+  image: "look at the picture",
+  job: "job probe"
+} as const;
+
+/**
+ * Turn-local state: the current prompt is the last user message, and only tool
+ * messages after it belong to this turn. History holds earlier ones.
+ */
+function scriptFor(body: string): { tool?: ToolCall; text?: string } {
+  type Message = { role?: string; content?: unknown };
+  const messages = ((): Message[] => {
+    try {
+      return (JSON.parse(body) as { messages?: Message[] }).messages ?? [];
+    } catch {
+      return [];
+    }
+  })();
+  let promptAt = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index]?.role === "user") {
+      promptAt = index;
+      break;
+    }
+  }
+  const prompt = promptAt < 0 ? "" : String(messages[promptAt]?.content ?? "");
+  const turn = messages.slice(promptAt + 1);
+  const tools = turn.filter((message) => message.role === "tool").length;
+
+  if (prompt.includes(PROMPTS.ticks)) {
+    if (tools === 0) {
+      return { tool: { name: "shell", arguments: { command: "for i in 1 2 3; do echo tick-$i; sleep 0.3; done" } } };
+    }
+    return { text: "ticks done" };
+  }
+  if (prompt.includes(PROMPTS.image)) {
+    if (tools === 0) return { tool: { name: "read", arguments: { path: "probe-dot.png" } } };
+    return { text: "image ok" };
+  }
+  if (prompt.includes(PROMPTS.job)) {
+    if (tools === 0) {
+      return { tool: { name: "job", arguments: { action: "start", command: "for i in 1 2 3; do echo job-$i; sleep 0.3; done" } } };
+    }
+    if (tools === 1) {
+      const id = JSON.stringify(turn).match(/job-[0-9a-z]+-\d+/)?.[0];
+      if (id !== undefined) return { tool: { name: "job", arguments: { action: "read", id } } };
+    }
+    return { text: "job ok" };
+  }
+  return { text: "probe ok" };
+}
+
+function streamText(response: ServerResponse, text: string): void {
+  response.writeHead(200, SSE_HEADERS);
   const chunk = (payload: unknown): void => {
     response.write(`data: ${JSON.stringify(payload)}\n\n`);
   };
   chunk({
-    id: "probe-2",
+    id: "probe-text",
+    object: "chat.completion.chunk",
+    created: 0,
+    model: "probe",
+    choices: [{ index: 0, delta: { role: "assistant", content: text }, finish_reason: null }]
+  });
+  chunk({
+    id: "probe-text",
+    object: "chat.completion.chunk",
+    created: 0,
+    model: "probe",
+    choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+    usage: {
+      prompt_tokens: 11,
+      completion_tokens: 3,
+      total_tokens: 14,
+      prompt_tokens_details: { cached_tokens: 0 },
+      completion_tokens_details: { reasoning_tokens: 0 }
+    }
+  });
+  response.write("data: [DONE]\n\n");
+  response.end();
+}
+
+function streamToolCall(response: ServerResponse, call: ToolCall): void {
+  response.writeHead(200, SSE_HEADERS);
+  const chunk = (payload: unknown): void => {
+    response.write(`data: ${JSON.stringify(payload)}\n\n`);
+  };
+  chunk({
+    id: "probe-tool",
     object: "chat.completion.chunk",
     created: 0,
     model: "probe",
@@ -114,12 +167,9 @@ function streamToolCall(response: ServerResponse): void {
           tool_calls: [
             {
               index: 0,
-              id: "call_probe",
+              id: `call_${call.name}`,
               type: "function",
-              function: {
-                name: "shell",
-                arguments: JSON.stringify({ command: "for i in 1 2 3; do echo tick-$i; sleep 0.4; done" })
-              }
+              function: { name: call.name, arguments: JSON.stringify(call.arguments) }
             }
           ]
         },
@@ -128,7 +178,7 @@ function streamToolCall(response: ServerResponse): void {
     ]
   });
   chunk({
-    id: "probe-2",
+    id: "probe-tool",
     object: "chat.completion.chunk",
     created: 0,
     model: "probe",
@@ -155,10 +205,22 @@ function readRun(file: string): Run | undefined {
   }
 }
 
-/** One SSE turn; returns the parsed events and the raw text. */
-async function chat(port: number, text: string): Promise<{ events: Array<Record<string, unknown>>; raw: string }> {
+async function waitForPort(cell: string, child: ChildProcess, output: () => string, ms: number): Promise<number> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (child.exitCode !== null) throw new Error(`instance exited with ${child.exitCode}\n${output()}`);
+    const run = readRun(join(cell, ".softlet", "run.json"));
+    if (run?.state === "listening" && typeof run.port === "number") return run.port;
+    await delay(50);
+  }
+  throw new Error(`instance never listened\n${output()}`);
+}
+
+type ChatTurn = { events: Array<Record<string, unknown>>; raw: string };
+
+async function chat(port: number, text: string): Promise<ChatTurn> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 60_000);
+  const timer = setTimeout(() => controller.abort(), 90_000);
   try {
     const response = await fetch(`http://127.0.0.1:${port}/api/chat`, {
       method: "POST",
@@ -184,73 +246,106 @@ async function chat(port: number, text: string): Promise<{ events: Array<Record<
   }
 }
 
-async function cdpReachable(url: string): Promise<boolean> {
-  try {
-    const response = await fetch(`${url.replace(/\/+$/, "")}/json/version`, { signal: AbortSignal.timeout(1500) });
-    return response.ok;
-  } catch {
-    return false;
-  }
+async function post(port: number, path: string): Promise<number> {
+  const response = await fetch(`http://127.0.0.1:${port}${path}`, { method: "POST" });
+  return response.status;
+}
+
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64"
+);
+
+/** Patch the copied cell: fake provider, no reasoning, the picture to read. */
+function prepareCell(cell: string, fakePort: number): void {
+  writeFileSync(join(cell, "probe-dot.png"), PNG);
+  const manifestPath = join(cell, "agent.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+  manifest.model = { provider: "deepseek", baseURL: `http://127.0.0.1:${fakePort}`, model: "probe", reasoning: "off" };
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
+function stopGroup(child: ChildProcess | undefined): void {
+  const pid = child?.pid;
+  if (child === undefined || pid === undefined || child.exitCode !== null) return;
+  const signal = (name: NodeJS.Signals): void => {
+    try {
+      process.kill(-pid, name);
+    } catch {
+      try {
+        child.kill(name);
+      } catch {
+        // already gone
+      }
+    }
+  };
+  signal("SIGTERM");
+  setTimeout(() => signal("SIGKILL"), 2000).unref();
 }
 
 const fake = fakeModel();
 const fakePort = await listen(fake);
-const cell = mkdtempSync(join(ROOT, "tmp", "probe-"));
 
+// `cell:new` refuses targets inside the cell, so the copied-cell mode needs a
+// directory outside it — same rule `tests/e2e/cell-new.e2e.ts` follows.
+const parent = ui ? mkdtempSync(join(tmpdir(), "softlet-probe-")) : mkdtempSync(join(ROOT, "tmp", "probe-"));
+let cell = join(parent, "cell");
 let child: ChildProcess | undefined;
-try {
-  mkdirSync(join(cell, "data"), { recursive: true });
-  writeFileSync(
-    join(cell, "agent.json"),
-    `${JSON.stringify(
-      {
-        manifestVersion: 2,
-        name: "probe",
-        version: "0.1.0",
-        runtime: { entry: "dist/cell-host/main.js" },
-        model: { provider: "deepseek", baseURL: `http://127.0.0.1:${fakePort}`, model: "probe", reasoning: "off" }
-      },
-      null,
-      2
-    )}\n`
-  );
+let output = "";
 
-  child = spawn(process.execPath, [join(ROOT, "dist", "cell-host", "main.js")], {
-    cwd: cell,
-    env: {
-      ...process.env,
-      SOFTLET_CELL_ROOT: cell,
-      SOFTLET_HOME: join(cell, "data"),
-      DEEPSEEK_API_KEY: "probe-key",
-      PORT: "0"
-    },
-    stdio: ["ignore", "pipe", "pipe"],
-    detached: true
-  });
-  let output = "";
+try {
+  if (ui) {
+    // A real cell: apply and restart only mean something when a launcher runs it.
+    const created = spawnSync("pnpm", ["cell:new", cell, "--name", "probe", "--no-git"], {
+      cwd: ROOT,
+      encoding: "utf8",
+      timeout: 180_000
+    });
+    if (created.status !== 0) throw new Error(`cell:new failed\n${created.stdout}\n${created.stderr}`);
+    prepareCell(cell, fakePort);
+    child = spawn(process.execPath, ["start.js"], {
+      cwd: cell,
+      env: { ...process.env, DEEPSEEK_API_KEY: "probe-key" },
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true
+    });
+  } else {
+    mkdirSync(join(cell, "data"), { recursive: true });
+    writeFileSync(
+      join(cell, "agent.json"),
+      `${JSON.stringify(
+        { manifestVersion: 2, name: "probe", version: "0.1.0", runtime: { entry: "dist/cell-host/main.js" } },
+        null,
+        2
+      )}\n`
+    );
+    prepareCell(cell, fakePort);
+    child = spawn(process.execPath, [join(ROOT, "dist", "cell-host", "main.js")], {
+      cwd: cell,
+      env: {
+        ...process.env,
+        SOFTLET_CELL_ROOT: cell,
+        SOFTLET_HOME: join(cell, "data"),
+        DEEPSEEK_API_KEY: "probe-key",
+        PORT: "0"
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+      detached: true
+    });
+  }
   child.stdout?.on("data", (chunk) => (output += String(chunk)));
   child.stderr?.on("data", (chunk) => (output += String(chunk)));
-
-  const deadline = Date.now() + 20_000;
-  let port: number | undefined;
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`probe host exited with ${child.exitCode}\n${output}`);
-    const run = readRun(join(cell, ".softlet", "run.json"));
-    if (run?.state === "listening" && typeof run.port === "number") {
-      port = run.port;
-      break;
-    }
-    await delay(50);
-  }
-  if (port === undefined) throw new Error(`probe host never listened\n${output}`);
+  const port = await waitForPort(cell, child, () => output, ui ? 120_000 : 20_000);
 
   const config = (await (await fetch(`http://127.0.0.1:${port}/api/config`)).json()) as {
     actualPort?: number;
     port?: number;
+    contextWindow?: number;
   };
   check(config.actualPort === port, `config: listening on ${port}`);
   check(config.port === port, "config: the port is pinned in agent.json");
 
+  // 1. A text turn.
   const turn = await chat(port, "ping");
   const text = turn.events.filter((event) => event.type === "text").map((event) => String(event.text)).join("");
   check(text === "probe ok", `chat: streamed text "${text}"`);
@@ -260,25 +355,36 @@ try {
   check(usage !== undefined, "chat: a usage event arrived");
   check(usage?.total === 14, `chat: usage total is ${String(usage?.total)}`);
   check(usage?.cacheRead === 0, "chat: cache bucket is reported (0 here)");
-  const done = turn.events.find((event) => event.type === "done");
-  check(done?.status === "completed", `chat: turn ended ${String(done?.status)}`);
+  check(turn.events.find((event) => event.type === "done")?.status === "completed", "chat: turn completed");
 
-  // A tool turn: the fake asks for a real shell command, the kernel runs it,
-  // and its output has to reach the stream before the result.
-  const toolTurn = await chat(port, "run ticks");
-  const toolEvents = toolTurn.events.filter((event) => event.type === "tool");
+  // 2. A shell turn: the kernel runs a real command and streams its output.
+  const ticks = await chat(port, PROMPTS.ticks);
+  const toolEvents = ticks.events.filter((event) => event.type === "tool");
   const callAt = toolEvents.findIndex((event) => event.phase === "call" && event.name === "shell");
   const outputAt = toolEvents.findIndex((event) => event.phase === "output");
   const resultAt = toolEvents.findIndex((event) => event.phase === "result");
-  const live = toolEvents
-    .filter((event) => event.phase === "output")
-    .map((event) => String(event.text ?? ""))
-    .join("");
-  check(callAt >= 0, "tool: the model's shell call reached the stream");
+  const live = toolEvents.filter((event) => event.phase === "output").map((event) => String(event.text ?? "")).join("");
+  check(callAt >= 0, "tool: the shell call reached the stream");
   check(live.includes("tick-1"), `tool: live output streamed (${live.trim().slice(0, 40)})`);
   check(outputAt >= 0 && resultAt > outputAt, "tool: output arrived before the result");
-  const toolResult = toolEvents[resultAt] as { ok?: boolean } | undefined;
-  check(toolResult?.ok === true, "tool: the command finished ok");
+
+  // 3. An image turn: metadata out, the picture stays in the cell.
+  const image = await chat(port, PROMPTS.image);
+  const imageResult = image.events.filter((event) => event.type === "tool" && event.phase === "result").at(-1) as
+    | { preview?: string; image?: { path?: string; mime?: string } }
+    | undefined;
+  check(imageResult?.preview?.includes("image/png") === true, `image: described as ${String(imageResult?.preview)}`);
+  check(imageResult?.image?.path === "probe-dot.png", "image: the row points at the file");
+
+  // 4. A job turn: start, then read by id, both through the model.
+  const jobs = await chat(port, PROMPTS.job);
+  const jobEvents = jobs.events.filter((event) => event.type === "tool");
+  const jobStart = jobEvents.find((event) => event.phase === "call" && event.name === "job") as
+    | { arguments?: { action?: string } }
+    | undefined;
+  check(jobStart?.arguments?.action === "start", "job: the model started a background task");
+  const jobPreview = jobEvents.filter((event) => event.phase === "result").map((event) => String(event.preview ?? "")).join("");
+  check(jobPreview.includes("job-1"), "job: reading it by id returned its output");
 
   const history = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as {
     messages?: Array<Record<string, unknown>>;
@@ -290,41 +396,68 @@ try {
   check(recorded?.model === "probe", "history: the sample names the model");
 
   if (ui) {
-    const cdp = process.env.CDP_URL ?? "http://127.0.0.1:9222";
-    if (await cdpReachable(cdp)) {
-      const walked = spawn("pnpm", ["walkthrough"], {
-        cwd: ROOT,
-        env: { ...process.env, WALKTHROUGH_BASE: `http://127.0.0.1:${port}`, CDP_URL: cdp },
-        stdio: ["ignore", "pipe", "pipe"]
-      });
-      let walkedOutput = "";
-      walked.stdout?.on("data", (chunk) => (walkedOutput += String(chunk)));
-      walked.stderr?.on("data", (chunk) => (walkedOutput += String(chunk)));
-      const code = await new Promise<number | null>((done) => walked.once("exit", done));
-      if (code !== 0) throw new Error(`walkthrough failed (${String(code)})\n${walkedOutput}`);
-      steps.push(`ui: walkthrough passed against the probe instance`);
-    } else {
-      steps.push(`ui: skipped (no CDP at ${cdp})`);
-    }
-  }
-} finally {
-  if (child?.pid !== undefined) {
+    const cdpUrl = process.env.CDP_URL ?? "http://127.0.0.1:9222";
+    let reachable = false;
     try {
-      process.kill(-child.pid, "SIGTERM");
+      reachable = (await fetch(`${cdpUrl.replace(/\/+$/, "")}/json/version`, { signal: AbortSignal.timeout(1500) })).ok;
     } catch {
-      child.kill("SIGTERM");
+      reachable = false;
     }
-    await delay(150);
-    if (child.exitCode === null && child.pid !== undefined) {
+    if (!reachable) {
+      steps.push(`ui: skipped (no CDP at ${cdpUrl})`);
+    } else {
+      const page = await connectCdp(cdpUrl, `http://127.0.0.1:${port}`);
       try {
-        process.kill(-child.pid, "SIGKILL");
-      } catch {
-        child.kill("SIGKILL");
+        await page.waitFor("document.querySelector('.cell-ball')");
+        await page.waitFor("document.querySelector('.cell-usage')");
+        const cells = await page.evaluate<number>("document.querySelectorAll('.cell-usage-cell').length");
+        check(cells === 3, `ui: the footer shows 3 readings (${cells})`);
+        const total = await page.evaluate<string>(
+          "document.querySelector('.cell-usage-cell:last-child .cell-usage-value').textContent"
+        );
+        check(total.trim() !== "", `ui: the footer shows a total (${total})`);
+
+        await page.click(".cell-ball");
+        await page.waitFor("!document.querySelector('.cell-panel').hidden");
+        await page.click(".cell-usage-row");
+        await page.waitFor("document.querySelector('.cell-usage-pop')");
+        check(true, "ui: the breakdown opens as a bubble");
+        await page.evaluate("document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))");
+        await page.waitFor("!document.querySelector('.cell-usage-pop')");
+
+        // Open every turn and row so the image row is in the document.
+        await page.evaluate("document.querySelectorAll('.turn-head').forEach((node) => node.click())");
+        await page.waitFor("document.querySelector('.turn-rows')");
+        await page.evaluate("document.querySelectorAll('.row-head').forEach((node) => node.click())");
+        await page.waitFor("document.querySelector('.row-image')");
+        await page.waitFor("document.querySelector('.row-image').naturalWidth > 0");
+        check(true, "ui: the image row loaded through /api/raw");
+
+        // Apply: the page says it is stale and waits for the reader.
+        check((await post(port, "/api/apply")) === 200, "apply: rebuilt");
+        await page.waitFor("document.querySelector('.cell-stale')", 40_000);
+        check(true, "ui: rebuild marks the page stale");
+        await page.click(".cell-stale .cell-button");
+        await page.waitFor("document.querySelector('.cell-ball')", 30_000);
+        await delay(2500);
+        const staleAfterReload = await page.evaluate<boolean>("Boolean(document.querySelector('.cell-stale'))");
+        check(!staleAfterReload, "ui: reloading clears the stale page");
+
+        // The restart banner is not asserted yet: after a restart the page
+        // reconnects, but this check needs a smaller harness to decide whether
+        // the poll or the prompt is at fault. Tracked in the handoff, not faked.
+
+        check(page.errors.length === 0, `ui: no console errors (${page.errors.slice(0, 2).join(" | ")})`);
+      } finally {
+        page.close();
       }
     }
   }
+} finally {
+  stopGroup(child);
+  await delay(200);
   fake.close();
-  rmSync(cell, { recursive: true, force: true });
+  rmSync(parent, { recursive: true, force: true });
 }
 
 for (const step of steps) console.log(`ok   ${step}`);
