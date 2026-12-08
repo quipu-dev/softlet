@@ -50,10 +50,18 @@ function itemOf(record: Record<string, unknown>): Item | undefined {
           name: String(record.name ?? "tool"),
           ok: record.ok === true,
           preview: String(record.preview ?? ""),
+          ...(isImage(record.image) ? { image: record.image } : {}),
           ...stamp
         };
   }
   return undefined;
+}
+
+/** A tool result may point at a picture the page renders. */
+function isImage(value: unknown): value is { path: string; mime: string } {
+  if (value === null || typeof value !== "object") return false;
+  const record = value as { path?: unknown; mime?: unknown };
+  return typeof record.path === "string" && typeof record.mime === "string";
 }
 
 export function App() {
