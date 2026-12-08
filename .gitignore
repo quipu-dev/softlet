@@ -4,6 +4,7 @@ dist/
 coverage/
 *.tsbuildinfo
 tmp/
+.tmp/
 data/
 
 # local secrets
