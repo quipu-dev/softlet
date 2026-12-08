@@ -41,3 +41,4 @@
 | [0033](0033-scroll-follows-reader.md) | 对话滚动跟随读者，不强制吸底 | 已接受 |
 | [0034](0034-session-title-from-first-message.md) | 会话按首条用户消息取名 | 已接受 |
 | [0035](0035-creation-is-not-acceptance.md) | cell:new 只创建，完整验收进 pnpm verify | 已接受 |
+| [0036](0036-read-files-shell-lists.md) | read 只读文件，目录交给 shell | 已接受 |

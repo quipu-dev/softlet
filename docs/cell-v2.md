@@ -83,6 +83,9 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 `packages/`、`agent.json`、`start.js` 都能读写。相对路径从 cell 根算起，绝对路径原样
 使用，所以一个 cell 可以直接读写另一个 cell 的源码（修复坏掉的细胞）。
 
+`read` 只读文件；列目录用 `shell`。它支持 `offset`/`limit`，单次输出有行/字节上限，截断时附带续读位置。
+`shell` 保留输出尾部，完整输出写临时文件；可传 `timeout` 秒。
+
 `shell` 在 cell 根目录执行，边界是 OS 权限：它可以 `cd ..`、联网、删文件夹。
 
 ## 运行契约

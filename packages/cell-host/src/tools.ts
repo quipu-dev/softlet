@@ -3,9 +3,11 @@
  * absolute paths reach anywhere, because a cell repairs other cells and `shell`
  * could always leave anyway.
  */
-import { exec } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { ToolRegistry, type JsonObject } from "@softlet/kernel";
 
 export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell", "apply"] as const;
@@ -18,8 +20,11 @@ export type CellToolName = (typeof CELL_TOOL_NAMES)[number];
  */
 export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: string[] }> = {
   read: {
-    snippet: "读取文件或列目录；相对路径从 cell 根算起，绝对路径可指向任何位置。",
-    guidelines: ["看过的内容已经在上下文里；只有确实需要、且上下文里没有的文件才再 read。"]
+    snippet: "读取文件内容；大文件用 offset/limit 按行分段。目录用 shell。",
+    guidelines: [
+      "看过的内容已经在上下文里；只有确实需要、且上下文里没有的文件才再 read。",
+      "需要列目录时用 shell（例如 ls），read 只读文件。"
+    ]
   },
   write: {
     snippet: "整文件写入；新建文件、大改用它。",
@@ -30,7 +35,7 @@ export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: s
     guidelines: []
   },
   shell: {
-    snippet: "在 cell 根目录里跑命令，默认 30 秒超时，返回 stdout/stderr/exitCode。",
+    snippet: "在 cell 根目录里跑命令；超过 2000 行或 50KB 保留尾部，完整输出落临时文件；可传 timeout 秒。",
     guidelines: ["命令在 cell 根目录执行；边界是 OS 权限，不是工具。"]
   },
   apply: {
@@ -44,14 +49,16 @@ export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: s
 
 export type ApplyResult = { ok: boolean; revision: number; log: string };
 
-const MAX_READ = 48_000;
+const MAX_READ_LINES = 2000;
+const MAX_READ_BYTES = 50 * 1024;
 const MAX_WRITE = 200_000;
-const MAX_SHELL_OUTPUT = 20_000;
+const MAX_SHELL_LINES = 2000;
+const MAX_SHELL_BYTES = 50 * 1024;
+const DEFAULT_SHELL_TIMEOUT_SECONDS = 30;
+const MAX_SHELL_TIMEOUT_SECONDS = 86_400;
 
 export type CellToolsOptions = {
   cellRoot: string;
-  /** Called after a change that may affect what the browser shows. */
-  onChange?: () => void;
   /** Rebuild the artifacts and bump the revision the page watches. */
   onApply?: () => Promise<ApplyResult>;
 };
@@ -73,12 +80,16 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
 
   registry.register({
     name: "read",
-    description: "读取文件或目录。相对路径从 cell 根算起（packages/、.），绝对路径指向任何地方（包括别的 cell）。",
+    description: "读取文件内容。相对路径从 cell 根算起（packages/、.），绝对路径指向任何地方。大文件用 offset/limit 按行读取；目录请用 shell（例如 ls）。",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["path"],
-      properties: { path: { type: "string" } }
+      properties: {
+        path: { type: "string" },
+        offset: { type: "number", description: "从第几行开始（1-indexed）" },
+        limit: { type: "number", description: "最多读取多少行" }
+      }
     },
     sideEffectLevel: "read",
     requiredScopes: [],
@@ -86,15 +97,8 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
       const { rel, target } = targetOf(args.path);
       if (!existsSync(target)) throw new Error(`not_found: ${rel}`);
       const stat = statSync(target);
-      if (stat.isDirectory()) {
-        const entries = readdirSync(target, { withFileTypes: true })
-          .map((entry) => `${entry.isDirectory() ? "dir " : "file"} ${entry.name}`)
-          .sort();
-        return { path: rel, entries } as unknown as JsonObject;
-      }
-      const text = readFileSync(target, "utf8");
-      const content = text.length > MAX_READ ? `${text.slice(0, MAX_READ)}\n…（已截断，共 ${text.length} 字符）` : text;
-      return { path: rel, content } as unknown as JsonObject;
+      if (stat.isDirectory()) throw new Error(`not_a_file: ${rel} (use shell: ls ${rel})`);
+      return readText(readFileSync(target, "utf8"), numberOf(args.offset), numberOf(args.limit));
     }
   });
 
@@ -115,7 +119,6 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
       if (content.length > MAX_WRITE) throw new Error("content_too_large");
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, content);
-      options.onChange?.();
       return { path: rel, bytes: Buffer.byteLength(content) } as unknown as JsonObject;
     }
   });
@@ -148,37 +151,28 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
       const next = text.slice(0, first) + newString + text.slice(first + oldString.length);
       if (next.length > MAX_WRITE) throw new Error("content_too_large");
       writeFileSync(target, next);
-      options.onChange?.();
       return { path: rel, replaced: 1 } as unknown as JsonObject;
     }
   });
 
   registry.register({
     name: "shell",
-    description: "在 cell 根目录里运行一条 shell 命令，返回 stdout/stderr/exitCode。用于列文件、检查语法、跑构建；它不是沙箱。",
+    description: "在 cell 根目录里运行一条 shell 命令，返回 stdout/stderr/exitCode。输出超过 2000 行或 50KB 时保留尾部，完整输出保存到临时文件；可选 timeout（秒，默认 30）。它不是沙箱。",
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["command"],
-      properties: { command: { type: "string" } }
+      properties: {
+        command: { type: "string" },
+        timeout: { type: "number", description: "超时秒数；省略时 30 秒" }
+      }
     },
     sideEffectLevel: "destructive",
     requiredScopes: [],
     execute: async (args) => {
       const command = typeof args.command === "string" ? args.command.trim() : "";
       if (command === "") throw new Error("command_required");
-      const result = await new Promise<{ code: number; stdout: string; stderr: string }>((done) => {
-        exec(command, { cwd: root, timeout: 30_000, maxBuffer: 1_000_000, shell: "/bin/bash" }, (error, stdout, stderr) => {
-          const code = error === null ? 0 : typeof (error as { code?: unknown }).code === "number" ? (error as { code: number }).code : 1;
-          done({ code, stdout: String(stdout), stderr: String(stderr) });
-        });
-      });
-      options.onChange?.();
-      return {
-        exitCode: result.code,
-        stdout: result.stdout.slice(0, MAX_SHELL_OUTPUT),
-        stderr: result.stderr.slice(0, MAX_SHELL_OUTPUT)
-      } as unknown as JsonObject;
+      return runShell(command, timeoutMsOf(args.timeout));
     }
   });
 
@@ -190,11 +184,200 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     requiredScopes: [],
     execute: async () => {
       if (options.onApply === undefined) throw new Error("apply_unavailable");
-      const result = await options.onApply();
-      if (result.ok) options.onChange?.();
-      return result as unknown as JsonObject;
+      return (await options.onApply()) as unknown as JsonObject;
     }
   });
 
+  /** Run a command with a retained tail and the full output in a spill file when it is cut. */
+  async function runShell(command: string, timeoutMs: number): Promise<JsonObject> {
+    const spillDir = mkdtempSync(join(tmpdir(), "softlet-shell-"));
+    const spillPath = join(spillDir, "output.log");
+    const sink = createWriteStream(spillPath);
+    const stdout = new Tail();
+    const stderr = new Tail();
+    const child = spawn(command, {
+      cwd: root,
+      shell: "/bin/bash",
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+
+    let timedOut = false;
+    let killTimer: NodeJS.Timeout | undefined;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+      killTimer = setTimeout(() => child.kill("SIGKILL"), 1000);
+    }, timeoutMs);
+
+    child.stdout?.on("data", (chunk: Buffer) => {
+      stdout.push(chunk);
+      sink.write(chunk);
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      stderr.push(chunk);
+      sink.write(chunk);
+    });
+
+    try {
+      const { code, signal } = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>(
+        (done, fail) => {
+          child.once("error", fail);
+          child.once("close", (exitCode, exitSignal) => done({ code: exitCode, signal: exitSignal }));
+        }
+      );
+      await new Promise<void>((done) => sink.end(done));
+      const out = stdout.finish();
+      const err = stderr.finish();
+      const truncated = out.truncated || err.truncated;
+      if (!truncated) rmSync(spillDir, { recursive: true, force: true });
+      return {
+        exitCode: timedOut ? 124 : code ?? (signal === null ? 1 : 128),
+        stdout: out.text,
+        stderr: err.text,
+        truncated,
+        ...(timedOut ? { timedOut: true } : {}),
+        ...(truncated ? { fullOutputPath: spillPath } : {})
+      } as unknown as JsonObject;
+    } catch (error) {
+      sink.destroy();
+      rmSync(spillDir, { recursive: true, force: true });
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      if (killTimer !== undefined) clearTimeout(killTimer);
+    }
+  }
+
   return registry;
+}
+
+function numberOf(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : undefined;
+}
+
+function timeoutMsOf(value: unknown): number {
+  if (value === undefined) return DEFAULT_SHELL_TIMEOUT_SECONDS * 1000;
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    value <= 0 ||
+    value > MAX_SHELL_TIMEOUT_SECONDS
+  ) {
+    throw new Error(`invalid_timeout: ${String(value)}`);
+  }
+  return Math.round(value * 1000);
+}
+
+/** The requested line range, cut at the same line/byte limits as the shell tail. */
+function readText(text: string, offset: number | undefined, limit: number | undefined): string {
+  if (text === "") return "";
+  const lines = text.split("\n");
+  const total = text.endsWith("\n") ? lines.length - 1 : lines.length;
+  const start = offset === undefined ? 0 : Math.max(0, offset - 1);
+  if (start >= total) throw new Error(`offset_out_of_range: ${String(offset)} (${total} lines)`);
+  const end = limit === undefined ? total : Math.min(total, start + Math.max(0, limit));
+  const selected = lines.slice(start, end);
+
+  if (selected.length > 0 && byteLength(selected[0] ?? "") > MAX_READ_BYTES) {
+    const line = start + 1;
+    return `${headText(selected[0] ?? "", MAX_READ_BYTES)}\n\n…（第 ${line} 行超过 50KB，只显示前 50KB；用 shell 查看剩余）`;
+  }
+
+  let count = 0;
+  let bytes = 0;
+  for (const [index, line] of selected.entries()) {
+    const size = byteLength(line) + (index === 0 ? 0 : 1);
+    if (count >= MAX_READ_LINES || bytes + size > MAX_READ_BYTES) break;
+    count += 1;
+    bytes += size;
+  }
+
+  if (count === selected.length) {
+    if (start === 0 && end === total) return text;
+    const out = selected.join("\n");
+    return end < total ? `${out}\n\n…（还有 ${total - end} 行，用 offset=${end + 1} 继续）` : out;
+  }
+
+  const out = selected.slice(0, count).join("\n");
+  return `${out}\n\n…（显示第 ${start + 1}-${start + count} 行，共 ${total} 行；用 offset=${start + count + 1} 继续）`;
+}
+
+function byteLength(text: string): number {
+  return Buffer.byteLength(text, "utf8");
+}
+
+/** The longest prefix at or below `maxBytes`, never cutting a surrogate pair. */
+function headText(text: string, maxBytes: number): string {
+  let out = "";
+  let bytes = 0;
+  for (const char of text) {
+    const size = byteLength(char);
+    if (bytes + size > maxBytes) break;
+    out += char;
+    bytes += size;
+  }
+  return out;
+}
+
+/** The last lines of a stream, with the exact full stream spilled elsewhere. */
+class Tail {
+  readonly #decoder = new StringDecoder("utf8");
+  #text = "";
+  #droppedFront = false;
+
+  push(chunk: Buffer): void {
+    this.#text += this.#decoder.write(chunk);
+    if (this.#text.length > 200_000) {
+      this.#text = this.#text.slice(-200_000);
+      this.#droppedFront = true;
+    }
+  }
+
+  finish(): { text: string; truncated: boolean } {
+    this.#text += this.#decoder.end();
+    const lines = this.#text.split("\n");
+    const lineCount = this.#text === "" ? 0 : this.#text.endsWith("\n") ? lines.length - 1 : lines.length;
+    if (!this.#droppedFront && byteLength(this.#text) <= MAX_SHELL_BYTES && lineCount <= MAX_SHELL_LINES) {
+      return { text: this.#text, truncated: false };
+    }
+
+    let partial = "";
+    if (this.#droppedFront) partial = lines.shift() ?? "";
+    const kept: string[] = [];
+    let bytes = 0;
+    let truncated = this.#droppedFront;
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      const line = lines[index] ?? "";
+      const size = byteLength(line) + (kept.length === 0 ? 0 : 1);
+      if (kept.length >= MAX_SHELL_LINES || bytes + size > MAX_SHELL_BYTES) {
+        truncated = true;
+        break;
+      }
+      kept.push(line);
+      bytes += size;
+    }
+    kept.reverse();
+    if (kept.length === 0) {
+      const last = lines.at(-1) ?? partial;
+      return { text: tailText(last, MAX_SHELL_BYTES), truncated: true };
+    }
+    return { text: kept.join("\n"), truncated };
+  }
+}
+
+/** The longest suffix at or below `maxBytes`, never cutting a surrogate pair. */
+function tailText(text: string, maxBytes: number): string {
+  let out = "";
+  let bytes = 0;
+  for (let index = text.length - 1; index >= 0; ) {
+    const code = text.charCodeAt(index);
+    const width = index > 0 && code >= 0xdc00 && code <= 0xdfff && text.charCodeAt(index - 1) >= 0xd800 && text.charCodeAt(index - 1) <= 0xdbff ? 2 : 1;
+    const char = text.slice(index - width + 1, index + 1);
+    const size = byteLength(char);
+    if (bytes + size > maxBytes) break;
+    out = char + out;
+    bytes += size;
+    index -= width;
+  }
+  return out;
 }

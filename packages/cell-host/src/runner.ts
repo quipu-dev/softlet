@@ -28,8 +28,6 @@ export type CellRunResult = {
   output?: string;
   error?: string;
   steps: number;
-  /** True when the turn wrote into the app directory. */
-  changed: boolean;
   /** Full assistant text produced by the run, when any. */
   text?: string;
 };
@@ -130,10 +128,8 @@ export class CellRunner {
       onRecord: persist
     });
 
-    let changed = false;
     const tools = createCellTools({
       cellRoot,
-      onChange: () => (changed = true),
       ...(this.#onApply === undefined ? {} : { onApply: this.#onApply })
     });
     const engine = createAgentEngine({
@@ -259,8 +255,7 @@ export class CellRunner {
       status: result.status,
       ...(output === undefined ? {} : { output, text: output }),
       ...(error === undefined ? {} : { error }),
-      steps: toolSteps,
-      changed
+      steps: toolSteps
     };
   }
 }
@@ -271,8 +266,10 @@ function asRecord(value: unknown): Record<string, unknown> {
 
 function previewOf(observation: Record<string, unknown>): string {
   if (typeof observation.error === "string" && observation.error !== "") return observation.error;
+  const result = observation.result;
+  if (typeof result === "string") return result;
   try {
-    return JSON.stringify(observation.result ?? null);
+    return JSON.stringify(result ?? null);
   } catch {
     return "";
   }

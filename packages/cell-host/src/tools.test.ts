@@ -1,6 +1,6 @@
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CELL_TOOL_NAMES, createCellTools } from "./tools.js";
 
@@ -33,12 +33,52 @@ describe("cell tools", () => {
     for (const tool of tools.describe()) expect(tool.description).not.toContain("app/");
   });
 
-  it("writes and reads relative to the cell root", async () => {
+  it("writes and reads files relative to the cell root", async () => {
     const tools = setup();
     await run(tools, "write", { path: "packages/probe/index.html", content: "<h1>hi</h1>" });
-    const read = (await run(tools, "read", { path: "packages/probe/index.html" })) as { content: string };
-    expect(read.content).toBe("<h1>hi</h1>");
+    const read = (await run(tools, "read", { path: "packages/probe/index.html" })) as string;
+    expect(read).toBe("<h1>hi</h1>");
     expect(readFileSync(join(root, "packages", "probe", "index.html"), "utf8")).toBe("<h1>hi</h1>");
+  });
+
+  it("reads a line range and points at the next offset", async () => {
+    const tools = setup();
+    const lines = Array.from({ length: 100 }, (_, index) => `Line ${index + 1}`).join("\n");
+    writeFileSync(join(root, "packages", "probe", "long.txt"), lines);
+
+    const read = (await run(tools, "read", { path: "packages/probe/long.txt", offset: 41, limit: 20 })) as string;
+    expect(read).toContain("Line 41");
+    expect(read).toContain("Line 60");
+    expect(read).not.toContain("Line 40");
+    expect(read).not.toContain("Line 61");
+    expect(read).toContain("offset=61");
+  });
+
+  it("truncates by line count and points at the continuation", async () => {
+    const tools = setup();
+    const lines = Array.from({ length: 2100 }, (_, index) => `Line ${index + 1}`).join("\n");
+    writeFileSync(join(root, "packages", "probe", "large.txt"), lines);
+
+    const read = (await run(tools, "read", { path: "packages/probe/large.txt" })) as string;
+    expect(read).toContain("Line 1\n");
+    expect(read).toContain("Line 2000");
+    expect(read).not.toContain("Line 2001");
+    expect(read).toContain("offset=2001");
+  });
+
+  it("cuts a single line that exceeds the byte limit", async () => {
+    const tools = setup();
+    writeFileSync(join(root, "packages", "probe", "long-line.txt"), "x".repeat(60_000));
+
+    const read = (await run(tools, "read", { path: "packages/probe/long-line.txt" })) as string;
+    expect(read.startsWith("x".repeat(100))).toBe(true);
+    expect(read).toContain("超过 50KB");
+    expect(Buffer.byteLength(read.split("\n\n")[0] ?? "", "utf8")).toBeLessThanOrEqual(50 * 1024);
+  });
+
+  it("rejects a directory instead of listing it", async () => {
+    const tools = setup();
+    await expect(run(tools, "read", { path: "packages" })).rejects.toThrow("not_a_file");
   });
 
   it("edits exactly one occurrence", async () => {
@@ -53,8 +93,8 @@ describe("cell tools", () => {
   it("lets the model edit the software itself", async () => {
     const tools = setup();
     await run(tools, "write", { path: "packages/kernel/src/index.ts", content: "export const x = 1;\n" });
-    const read = (await run(tools, "read", { path: "packages/kernel/src/index.ts" })) as { content: string };
-    expect(read.content).toContain("export const x = 1;");
+    const read = (await run(tools, "read", { path: "packages/kernel/src/index.ts" })) as string;
+    expect(read).toContain("export const x = 1;");
     await run(tools, "edit", { path: "agent.json", oldString: "{}", newString: '{"name":"x"}' });
     expect(readFileSync(join(root, "agent.json"), "utf8")).toBe('{"name":"x"}\n');
   });
@@ -65,8 +105,8 @@ describe("cell tools", () => {
     try {
       mkdirSync(join(other, "packages"), { recursive: true });
       writeFileSync(join(other, "packages", "index.html"), "<h1>other</h1>");
-      const read = (await run(tools, "read", { path: join(other, "packages", "index.html") })) as { content: string };
-      expect(read.content).toBe("<h1>other</h1>");
+      const read = (await run(tools, "read", { path: join(other, "packages", "index.html") })) as string;
+      expect(read).toBe("<h1>other</h1>");
       await run(tools, "write", { path: join(other, "packages", "index.html"), content: "<h1>repaired</h1>" });
       expect(readFileSync(join(other, "packages", "index.html"), "utf8")).toBe("<h1>repaired</h1>");
       await run(tools, "edit", { path: join(other, "packages", "index.html"), oldString: "repaired", newString: "fixed" });
@@ -80,8 +120,8 @@ describe("cell tools", () => {
     const tools = setup();
     writeFileSync(join(root, "..", "sibling.txt"), "sibling");
     try {
-      const read = (await run(tools, "read", { path: "../sibling.txt" })) as { content: string };
-      expect(read.content).toBe("sibling");
+      const read = (await run(tools, "read", { path: "../sibling.txt" })) as string;
+      expect(read).toBe("sibling");
     } finally {
       rmSync(join(root, "..", "sibling.txt"), { force: true });
     }
@@ -91,9 +131,54 @@ describe("cell tools", () => {
 
   it("runs shell commands from the cell root", async () => {
     const tools = setup();
-    const result = (await run(tools, "shell", { command: "ls -1" })) as { exitCode: number; stdout: string };
+    const result = (await run(tools, "shell", { command: "ls -1" })) as {
+      exitCode: number;
+      stdout: string;
+      stderr: string;
+      truncated: boolean;
+    };
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toContain("packages");
     expect(result.stdout).toContain("agent.json");
+    expect(result.truncated).toBe(false);
+  });
+
+  it("keeps the shell tail and spills the full output", async () => {
+    const tools = setup();
+    const result = (await run(tools, "shell", {
+      command: "for i in $(seq 1 2100); do echo line-$i; done"
+    })) as { stdout: string; truncated: boolean; fullOutputPath?: string };
+    expect(result.truncated).toBe(true);
+    expect(result.stdout).toContain("line-2100");
+    expect(result.stdout).not.toContain("line-1\n");
+    expect(result.fullOutputPath).toBeDefined();
+    const spill = result.fullOutputPath ?? "";
+    const full = readFileSync(spill, "utf8");
+    expect(full).toContain("line-1\n");
+    expect(full).toContain("line-2100");
+    rmSync(dirname(spill), { recursive: true, force: true });
+  });
+
+  it("keeps the tail of one long line", async () => {
+    const tools = setup();
+    const result = (await run(tools, "shell", {
+      command: "head -c 60000 /dev/zero | tr '\\0' x"
+    })) as { stdout: string; truncated: boolean; fullOutputPath?: string };
+    expect(result.truncated).toBe(true);
+    expect(result.stdout.length).toBeGreaterThan(0);
+    expect(result.stdout.endsWith("x")).toBe(true);
+    if (result.fullOutputPath !== undefined) rmSync(dirname(result.fullOutputPath), { recursive: true, force: true });
+  });
+
+  it("stops a command at the requested timeout", async () => {
+    const tools = setup();
+    const started = Date.now();
+    const result = (await run(tools, "shell", { command: "sleep 2", timeout: 0.05 })) as {
+      exitCode: number;
+      timedOut?: boolean;
+    };
+    expect(result.timedOut).toBe(true);
+    expect(result.exitCode).toBe(124);
+    expect(Date.now() - started).toBeLessThan(1500);
   });
 });
