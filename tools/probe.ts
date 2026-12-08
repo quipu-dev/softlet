@@ -530,6 +530,19 @@ try {
         await page.evaluate("document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }))");
         await page.waitFor("!document.querySelector('.cell-usage-pop')");
 
+        // The panel keeps one size across tabs. Its position is computed from
+        // the geometry, so a content-sized panel would drift away from the ball.
+        const panelHeight = await page.evaluate<number>(
+          "document.querySelector('.cell-panel').getBoundingClientRect().height"
+        );
+        for (const tab of ["sessions", "settings", "chat"]) {
+          await page.click(`#cell-tab-${tab}`);
+          const height = await page.evaluate<number>(
+            "document.querySelector('.cell-panel').getBoundingClientRect().height"
+          );
+          check(Math.abs(height - panelHeight) < 1, `ui: the panel keeps its size on the ${tab} tab (${height} vs ${panelHeight})`);
+        }
+
         // Open every turn and row so the image row is in the document.
         await page.evaluate("document.querySelectorAll('.turn-head').forEach((node) => node.click())");
         await page.waitFor("document.querySelector('.turn-rows')");

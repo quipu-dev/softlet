@@ -44,8 +44,9 @@
   position: fixed;
   left: var(--cell-panel-left);
   top: var(--cell-panel-top);
-  width: min(420px, calc(100vw - 24px));
-  max-height: min(640px, calc(100dvh - 120px));
+  width: var(--cell-panel-width);
+  height: var(--cell-panel-height);
+  max-height: calc(100dvh - 24px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -334,6 +335,7 @@
     top: auto;
     bottom: calc(12px + env(safe-area-inset-bottom));
     width: auto;
+    height: 78dvh;
     max-height: 78dvh;
   }
 

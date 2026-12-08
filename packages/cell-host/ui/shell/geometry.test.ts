@@ -53,6 +53,10 @@ describe("floating ball geometry", () => {
     expect(top).toBeGreaterThanOrEqual(metrics.margin);
     expect(top + metrics.panelHeight).toBeLessThanOrEqual(desktop.height - metrics.margin);
     expect(left + metrics.panelWidth + metrics.panelGap).toBeLessThanOrEqual(state.x);
+    // The panel's size is the geometry's, not the tab content's, so the
+    // position above stays true.
+    expect(style["--cell-panel-width"]).toBe(`${metrics.panelWidth}px`);
+    expect(style["--cell-panel-height"]).toBe(`${metrics.panelHeight}px`);
   });
 
   it("recomputes the panel when the viewport shrinks", () => {

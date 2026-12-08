@@ -122,6 +122,11 @@ export function dockStyle(state: DockState, viewport: Viewport): CSSProperties {
     "--cell-ball-x": `${state.x}px`,
     "--cell-ball-y": `${state.y}px`,
     "--cell-panel-left": `${panelLeft}px`,
-    "--cell-panel-top": `${panelTop}px`
+    "--cell-panel-top": `${panelTop}px`,
+    // The panel is a fixed size, not content-sized: the position above is
+    // computed from these numbers, so a short tab would otherwise drift away
+    // from the ball it is docked to.
+    "--cell-panel-width": `${metrics.panelWidth}px`,
+    "--cell-panel-height": `${metrics.panelHeight}px`
   } as CSSProperties;
 }
