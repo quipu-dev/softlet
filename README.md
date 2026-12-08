@@ -37,20 +37,24 @@ directory and no instance manager — the folder is the software.
 ## Making another cell
 
 ```sh
-pnpm cell:new <dir> --name first     # copy this cell: sources, tools, tests, deps
-pnpm cell:check <dir> [--live]       # contract + boot (+ real model turns)
-pnpm cell:detach <dir>               # copy elsewhere, mask this repo, prove it lives
+pnpm cell:new <dir> --name first          # copy this cell: sources, tools, tests, deps
+pnpm cell:new <dir> --name first --smoke  # ... and run the first build and boot now
+pnpm cell:check <dir> [--live]            # contract + boot (+ real model turns)
+pnpm cell:detach <dir>                    # copy elsewhere, mask this repo, prove it lives
 ```
 
 Copies drop version-control internals, `dist/`, `data/` and `.softlet/`, take a new
 name and an ephemeral port, and start a fresh git repository whose initial commit
-is the baseline for outside repair. No lineage is recorded.
+is the baseline for outside repair. No lineage is recorded. `cell:new` checks the
+copy's structure and leaves the first build to `node start.js`; pass `--smoke` to
+build and boot during creation. `cell:check` is the full acceptance.
 
 ## Verify
 
 ```sh
-pnpm verify      # build + typecheck + tests + HTTP smoke
+pnpm verify      # build + typecheck + tests + copy/build e2e + HTTP smoke
 pnpm test        # unit tests only; they run even when the build is broken
+pnpm test:e2e    # copy -> clean build -> boot (needs a working toolchain)
 pnpm walkthrough # CDP browser pass (needs a running cell and headless Chrome)
 ```
 

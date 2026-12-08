@@ -1,16 +1,20 @@
 /**
  * Copy this cell into a new one.
  *
- *   pnpm cell:new <target> [--name name] [--drop a,b] [--no-git]
+ *   pnpm cell:new <target> [--name name] [--drop a,b] [--no-git] [--smoke]
  *
  * The copy carries sources, docs, tools, tests and installed dependencies; it
  * drops version-control internals, artifacts and memory, takes a new name and an
  * ephemeral port, and starts a fresh repository so a broken copy can be read and
  * reverted from outside. No lineage is recorded: the copy is a peer.
+ *
+ * Creating is not accepting: `cell:new` checks the copy's structure (entry,
+ * source packages, dependency links, identity) and leaves the first build to
+ * `node start.js`. `--smoke` asks for the full build-and-boot here instead.
  */
-import { cpSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, lstatSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -36,7 +40,7 @@ data/
 !.env.example
 `;
 
-type Options = { target: string; name: string; drop: string[]; git: boolean };
+type Options = { target: string; name: string; drop: string[]; git: boolean; smoke: boolean };
 
 function fail(message: string): never {
   console.error(`cell:new: ${message}`);
@@ -48,6 +52,7 @@ function parseArgs(argv: string[]): Options {
   let name: string | undefined;
   let drop: string[] = [];
   let git = true;
+  let smoke = false;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -61,6 +66,8 @@ function parseArgs(argv: string[]): Options {
       drop = value.split(",").map((entry) => entry.trim()).filter((entry) => entry !== "");
     } else if (arg === "--no-git") {
       git = false;
+    } else if (arg === "--smoke") {
+      smoke = true;
     } else if (arg.startsWith("--")) {
       fail(`unknown option ${arg}`);
     } else {
@@ -69,14 +76,14 @@ function parseArgs(argv: string[]): Options {
   }
 
   const target = positional[0];
-  if (target === undefined) fail("usage: pnpm cell:new <dir> [--name name] [--drop a,b] [--no-git]");
+  if (target === undefined) fail("usage: pnpm cell:new <dir> [--name name] [--drop a,b] [--no-git] [--smoke]");
   if (positional.length > 1) fail("one target directory at a time");
 
   const resolved = resolve(target);
   if (resolved === ROOT || resolved.startsWith(ROOT + sep)) fail("target must be outside this cell");
   if (existsSync(resolved) && readdirSync(resolved).length > 0) fail(`${resolved} is not empty`);
 
-  return { target: resolved, name: name ?? basename(resolved), drop, git };
+  return { target: resolved, name: name ?? basename(resolved), drop, git, smoke };
 }
 
 const options = parseArgs(process.argv.slice(2));
@@ -125,23 +132,75 @@ function reidentify(): void {
 }
 
 /**
+ * Milliseconds, not a build: prove the copy is shaped like a cell. The first
+ * build and boot belong to `node start.js` (or `--smoke`); `pnpm verify` runs
+ * the full copy → clean build → boot path once as a regression test.
+ */
+function verifyStructure(): void {
+  const required = ["agent.json", "package.json", "start.js", "packages", "node_modules"];
+  const missing = required.filter((entry) => !existsSync(join(options.target, entry)));
+  if (missing.length > 0) throw new Error(`copy is missing ${missing.join(", ")}`);
+
+  const manifest = JSON.parse(readFileSync(join(options.target, "agent.json"), "utf8")) as {
+    manifestVersion?: number;
+    name?: string;
+    runtime?: { entry?: string; port?: number };
+  };
+  if (manifest.manifestVersion !== 2) throw new Error("agent.json: manifestVersion is not 2");
+  if (manifest.name !== options.name) throw new Error(`agent.json: name is ${String(manifest.name)}`);
+  if (typeof manifest.runtime?.entry !== "string" || manifest.runtime.entry === "") {
+    throw new Error("agent.json: runtime.entry is missing");
+  }
+  if (manifest.runtime?.port !== undefined) throw new Error("agent.json: runtime.port was not reset");
+
+  const pkg = JSON.parse(readFileSync(join(options.target, "package.json"), "utf8")) as { name?: string };
+  if (pkg.name !== `cell-${options.name}`) throw new Error(`package.json: name is ${String(pkg.name)}`);
+
+  const packages = readdirSync(join(options.target, "packages"), { withFileTypes: true }).filter(
+    (entry) => entry.isDirectory() && existsSync(join(options.target, "packages", entry.name, "package.json"))
+  );
+  if (packages.length === 0) throw new Error("packages/ has no package");
+
+  for (const entry of packages) {
+    const link = join(options.target, "node_modules", "@softlet", entry.name);
+    let stat;
+    try {
+      stat = lstatSync(link);
+    } catch {
+      throw new Error(`dependency link missing: @softlet/${entry.name}`);
+    }
+    if (!stat.isSymbolicLink()) throw new Error(`dependency is not a link: @softlet/${entry.name}`);
+    const target = readlinkSync(link);
+    if (isAbsolute(target)) throw new Error(`dependency link points outside the cell: @softlet/${entry.name}`);
+    const resolved = resolve(dirname(link), target);
+    if (resolved !== join(options.target, "dist", entry.name)) {
+      throw new Error(`dependency link for @softlet/${entry.name} points at ${target}`);
+    }
+  }
+
+  const kept = DROPPED.filter((entry) => existsSync(join(options.target, entry)));
+  if (kept.length > 0) throw new Error(`copy kept ${kept.join(", ")}`);
+}
+
+/**
  * A fresh repository, not a fork: the copy's history starts here. The initial
  * commit is the baseline an outside repair can diff and revert against.
  */
-function initGit(): void {
+function initGit(): boolean {
   const probe = spawnSync("git", ["--version"], { stdio: "ignore" });
   if (probe.status !== 0) {
     console.warn("cell:new: git not found; the copy is a plain folder");
-    return;
+    return false;
   }
   const identity = ["-c", "user.name=cell", "-c", "user.email=cell@localhost"];
   const run = (argv: string[]): void => {
     const result = spawnSync("git", [...identity, ...argv], { cwd: options.target, stdio: "inherit" });
-    if (result.status !== 0) fail(`git ${argv.join(" ")} failed`);
+    if (result.status !== 0) throw new Error(`git ${argv.join(" ")} failed`);
   };
   run(["init", "-b", "main"]);
   run(["add", "-A"]);
   run(["commit", "-m", `cell ${options.name}`]);
+  return true;
 }
 
 async function smoke(): Promise<void> {
@@ -192,13 +251,16 @@ try {
   copy();
   dropPackageManagerCache();
   reidentify();
-  if (options.git) initGit();
-  else console.log("cell:new: --no-git; the copy is a plain folder");
-  await smoke();
-  console.log(`\ncell ready: ${options.target}`);
-  console.log(`  name: ${options.name}  port: ephemeral (see .softlet/run.json)`);
-  console.log(`  git: ${options.git ? "repository with an initial commit" : "none"}`);
+  verifyStructure();
+  const git = options.git ? initGit() : false;
+  if (!options.git) console.log("cell:new: --no-git; the copy is a plain folder");
+  if (options.smoke) await smoke();
+  else console.log("cell:new: structure ok; `node start.js` does the first build");
+  console.log(`\ncell ${options.smoke ? "ready" : "created"}: ${options.target}`);
+  console.log(`  name: ${options.name}  port: ephemeral (written on first start)`);
+  console.log(`  git: ${git ? "repository with an initial commit" : "none"}`);
   console.log(`  dropped: ${[...dropped].join(", ")}`);
+  console.log(options.smoke ? "  smoke: built and booted" : "  smoke: skipped (pass --smoke to build and boot now)");
   console.log("  no lineage: this copy is a peer");
 } catch (error) {
   rmSync(options.target, { recursive: true, force: true });

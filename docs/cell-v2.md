@@ -120,8 +120,10 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 复制文件夹即可。可以裁剪、可以只取部分源码、可以带或清空 `data/`；不记录来源、不继承权限、不接受升级。
 
 `pnpm cell:new <dir>` 复制当前 cell：带源码、文档、`tools/`、`tests/` 与已装依赖，丢掉
-VCS 元数据、`dist/`、`data/` 与 `.softlet/`，换新名字和临时端口，跑一次 `node start.js`
-证明它能起，最后 `git init` 出一个新仓库并做初始提交。子代与主代是同一个契约下的两个 cell。
+VCS 元数据、`dist/`、`data/` 与 `.softlet/`，换新名字和临时端口，做一次毫秒级结构检查
+（入口、源码包、依赖链接、身份），再 `git init` 出一个新仓库并做初始提交。首次构建和启动
+交给 `node start.js`；`--smoke` 会在创建时完整构建并启动一次。完整验收用
+`pnpm cell:check <dir>`。子代与主代是同一个契约下的两个 cell。
 
 写坏子代之后只有一条修复路径：外部读它的源码改好（或 `git checkout -- <file>` 回到基线），
 再重启。没有内置恢复通道，也没有回滚。

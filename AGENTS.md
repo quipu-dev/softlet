@@ -27,7 +27,8 @@ node start.js --build-only  # 只构建（pnpm build 就是它；cell 在跑时�
 pnpm dev                 # 同一条宿主，从源码跑（tsx），不构建
 pnpm dev:shell           # Vite 开发服务器，代理 /api 到 4319
 pnpm test                # 单元测试；构建坏了也跑得动
-pnpm verify              # build + typecheck + 测试 + HTTP smoke
+pnpm test:e2e            # 复制 → 干净构建 → 启动
+pnpm verify              # build + typecheck + 测试 + e2e + HTTP smoke
 ```
 
 ## 造一个 cell
@@ -36,9 +37,12 @@ pnpm verify              # build + typecheck + 测试 + HTTP smoke
 pnpm cell:new <dir> --name <name>        # 复制自己：源码、文档、tools、tests、依赖
 pnpm cell:new <dir> --name <name> --drop tools,tests
 pnpm cell:new <dir> --name <name> --no-git
+pnpm cell:new <dir> --name <name> --smoke # 创建后立即构建并启动一次
 pnpm cell:check <dir> [--live]           # 契约 + 启动 + 可选真模型
 pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证明能活
 ```
+
+`cell:new` 默认只做结构检查，首次构建和启动交给 `node start.js`。
 
 ## 房子规矩
 
