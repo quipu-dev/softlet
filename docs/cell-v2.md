@@ -31,7 +31,7 @@
 | `runtime.entry` | 是 | 产物里的入口，相对 cell 根，例如 `dist/cell-host/main.js` |
 | `runtime.port` | 否 | 启动端口；缺省时让系统分配，入口绑定后把实际端口写回 manifest |
 | `source` / `out` / `data` | 否 | 路径覆盖，默认 `packages` / `dist` / `data` |
-| `model.*` | 否 | 模型 profile（`provider/baseURL/model/reasoning/temperature/maxOutputTokens`）；不含密钥 |
+| `model.*` | 否 | 模型 profile（`provider/baseURL/model/reasoning/temperature/maxOutputTokens/inputModalities`）；不含密钥 |
 
 没有 `check`、`core.hash`、`lineage`。
 
@@ -98,6 +98,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 页面用 `/api/attachment/<id>` 画它，模型在请求装配时拿到同一串字节。再次读同一个文件得到
 同一个引用，因此历史是「会话日志 + 不可变附件」的函数，前缀缓存不会被改写历史打断。
 纯文本路由（`inputModalities` 不含 `image`）收到稳定的占位文本，历史仍然保留引用。
+读者这一轮贴的图挂在 planner 自己补的那条 user 消息上——历史快照早于本轮落盘，只靠历史会漏掉当轮。
 
 `shell` 保留输出尾部，完整输出写临时文件；可传 `timeout` 秒；运行中输出会陆续推给页面；超时或回合
 被停止时，连同子进程所在的整个进程组一起结束。结果里带 `timedOut`/`timeoutMs`/`aborted`，不用靠
@@ -123,7 +124,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `POST /api/chat` + SSE：对话；
 - `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；
 - `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、密钥状态、`port`（manifest 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）与 `system`（本会话冻结的提示词 hash/时间，以及磁盘是否已改动）；
-- `PUT /api/model`：校验并写回 `agent.json` 的 `model`；下一轮对话生效；
+- `PUT /api/model`：校验并写回 `agent.json` 的 `model`；下一轮对话生效。设置页的「图片输入」写的是 `inputModalities`，缺省视为 `["text", "image"]`；
 - `PUT /api/port`：校验 1…65535 并探测占用（正在用的那个除外），原子写回 `agent.json` 的 `runtime.port`，重启后生效；越界 400，被占用 409；
 - `POST /api/model/test`：用当前 profile 请求 `/models`，只测连接，不写配置；
 - `POST /api/system/reload`：重新渲染系统提示词并替换本会话的快照，返回 `{changed, hash}`；下一轮生效；

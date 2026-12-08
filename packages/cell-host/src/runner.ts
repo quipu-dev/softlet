@@ -165,6 +165,10 @@ export class CellRunner {
       ...(profile.temperature === undefined ? {} : { temperature: profile.temperature }),
       ...(profile.maxOutputTokens === undefined ? {} : { maxOutputTokens: profile.maxOutputTokens }),
       onRecord: persist,
+      // The reader's pictures for this turn: the log projection happened before
+      // the prompt was recorded, so they have to ride on the message the
+      // planner adds itself.
+      promptImages: images,
       // On a resume the history already ends with the prompt and the notice;
       // adding the prompt again would ask the model to start over.
       ...(options.resume === undefined ? {} : { resume: true }),

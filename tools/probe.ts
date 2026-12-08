@@ -76,6 +76,22 @@ const PROMPTS = {
   job: "job probe"
 } as const;
 
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
+/** The current prompt's parts, as they went on the wire. */
+function lastUserParts(body: string): Array<Record<string, unknown>> {
+  try {
+    type Message = { role?: string; content?: unknown };
+    const messages = (JSON.parse(body) as { messages?: Message[] }).messages ?? [];
+    const user = [...messages].reverse().find((message) => message.role === "user");
+    return Array.isArray(user?.content) ? (user.content as Array<Record<string, unknown>>) : [];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Turn-local state: the current prompt is the last user message, and only tool
  * messages after it belong to this turn. History holds earlier ones.
@@ -413,7 +429,16 @@ try {
     const turnWithPicture = await chat(port, "贴了一张图", [uploaded.image.id]);
     const text = turnWithPicture.events.filter((event) => event.type === "text").map((event) => String(event.text)).join("");
     check(text === "probe ok", "upload: the turn ran with the picture attached");
-    check((requests.at(-1) ?? "").includes("data:image/webp;base64,"), "upload: the model received the picture");
+    // The turn's own message, not an earlier one: the prompt has to carry the
+    // picture the reader attached, or the model reads the caption blind.
+    const sent = lastUserParts(requests.at(-1) ?? "");
+    const sentUrl = sent.map((part) => asRecord(part.image_url).url).find((url) => typeof url === "string");
+    check(
+      sent.some((part) => part.type === "text" && part.text === "贴了一张图") &&
+        typeof sentUrl === "string" &&
+        sentUrl.startsWith("data:image/webp;base64,"),
+      "upload: the prompt itself carries the picture, not only the history"
+    );
     const historyWithPicture = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as {
       messages?: Array<Record<string, unknown>>;
     };

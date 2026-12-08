@@ -16,6 +16,8 @@ export type Health = {
 
 export type ModelProvider = "deepseek";
 export type ReasoningMode = "auto" | "on" | "off";
+/** What a model accepts besides text. Omitted means the host assumes images work. */
+export type ModelInputModality = "text" | "image";
 
 export type ModelProfile = {
   provider: ModelProvider;
@@ -26,6 +28,8 @@ export type ModelProfile = {
   maxOutputTokens?: number;
   /** Declared context capacity; the provider never reports it. */
   contextWindow?: number;
+  /** Inputs the model accepts; a text-only route gets image placeholders. */
+  inputModalities?: ModelInputModality[];
 };
 
 export type ModelTestResult = {

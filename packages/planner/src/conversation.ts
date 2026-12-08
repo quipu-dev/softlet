@@ -49,6 +49,22 @@ export type MessageOptions = {
   resolveImage?: ImageResolver;
 };
 
+/** One user turn: the exact string when text-only, parts when it carries pictures. */
+function userMessage(
+  text: string,
+  images: readonly ImageRef[] | undefined,
+  options: MessageOptions
+): ModelMessage {
+  // Text-only turns keep the exact string shape they always had: changing it
+  // would change the request prefix for every existing session.
+  if (images === undefined || images.length === 0) return { role: "user", content: text };
+  const parts: Array<{ type: "text"; text: string } | RequestFilePart> = [];
+  // A picture pasted without a caption has no empty text part in front of it.
+  if (text !== "") parts.push({ type: "text", text });
+  for (const ref of images) parts.push(filePart(ref, options) ?? { type: "text", text: omittedImageText(ref) });
+  return { role: "user", content: parts };
+}
+
 export type ConversationMessage =
   | { role: "user"; text: string; images?: ImageRef[] }
   | { role: "assistant"; text?: string; reasoning?: string; toolCalls?: ConversationToolCall[]; model?: string }
@@ -82,18 +98,7 @@ export function toModelMessages(
   const out: ModelMessage[] = [];
   for (const message of messages) {
     if (message.role === "user") {
-      // Text-only turns keep the exact string shape they always had: changing
-      // it would change the request prefix for every existing session.
-      if (message.images === undefined || message.images.length === 0) {
-        out.push({ role: "user", content: message.text });
-        continue;
-      }
-      const parts: Array<{ type: "text"; text: string } | RequestFilePart> = [{ type: "text", text: message.text }];
-      for (const ref of message.images) {
-        const file = filePart(ref, options);
-        parts.push(file ?? { type: "text", text: omittedImageText(ref) });
-      }
-      out.push({ role: "user", content: parts });
+      out.push(userMessage(message.text, message.images, options));
       continue;
     }
     if (message.role === "tool") {
@@ -173,6 +178,12 @@ export type ConversationPlannerOptions = {
   vision?: boolean;
   /** Host-provided bytes for one durable image reference. */
   resolveImage?: ImageResolver;
+  /**
+   * Pictures the reader attached to *this* prompt. They are not in `history`
+   * yet — the host projects the log before it appends the turn — so the planner
+   * puts them on the user message it adds itself.
+   */
+  promptImages?: ImageRef[];
   /**
    * Continue an interrupted turn. The log already ends with the prompt and the
    * half-written answer, so the planner must not add another user message; the
@@ -283,7 +294,7 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
     onUsage?: (usage: TokenUsage) => void
   ): Promise<Action | Action[]> {
     if (!userAdded) {
-      messages.push({ role: "user", content: context.task.input });
+      messages.push(userMessage(context.task.input, options.promptImages, options));
       userAdded = true;
     }
     appendToolResults(context);
@@ -539,6 +550,7 @@ export type DeepSeekConversationPlannerOptions = {
   onRecord?: (record: ConversationRecord) => void;
   vision?: boolean;
   resolveImage?: ImageResolver;
+  promptImages?: ImageRef[];
   resume?: boolean;
 };
 
@@ -558,6 +570,7 @@ export function createDeepSeekConversationPlanner(options: DeepSeekConversationP
     ...(options.onRecord === undefined ? {} : { onRecord: options.onRecord }),
     ...(options.vision === undefined ? {} : { vision: options.vision }),
     ...(options.resolveImage === undefined ? {} : { resolveImage: options.resolveImage }),
+    ...(options.promptImages === undefined ? {} : { promptImages: options.promptImages }),
     ...(options.resume === undefined ? {} : { resume: options.resume })
   });
 }

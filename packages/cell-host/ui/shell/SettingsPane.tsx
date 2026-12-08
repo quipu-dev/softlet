@@ -152,6 +152,8 @@ export function SettingsPane({
   const portChanged = Number(portDraft) !== config?.port;
 
   const profile = draft;
+  /** Omitted means the runtime assumes images work; the switch shows that. */
+  const acceptsImages = profile?.inputModalities?.includes("image") ?? true;
   return (
     <div className="cell-settings">
       <div className="cell-settings-body">
@@ -193,6 +195,37 @@ export function SettingsPane({
                     </button>
                   ))}
                 </div>
+              </div>
+
+              {/* A route that cannot see images must say so: otherwise the
+                  picture is sent anyway and the model claims it never arrived. */}
+              <div className="cell-field">
+                <span>图片输入</span>
+                <div className="cell-segmented" role="radiogroup" aria-label="图片输入">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={!acceptsImages}
+                    data-active={!acceptsImages}
+                    onClick={() => update({ inputModalities: ["text"] })}
+                  >
+                    只收文字
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={acceptsImages}
+                    data-active={acceptsImages}
+                    onClick={() => update({ inputModalities: ["text", "image"] })}
+                  >
+                    接收图片
+                  </button>
+                </div>
+                <p className="cell-note">
+                  {acceptsImages
+                    ? "图片原样发给模型。若它其实看不见图，会当成没收到。"
+                    : "图片会被替换成一句占位说明再发给模型，模型能如实回答看不到。"}
+                </p>
               </div>
 
               <details className="cell-advanced">
