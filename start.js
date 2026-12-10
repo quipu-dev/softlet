@@ -20,6 +20,7 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  readlinkSync,
   readdirSync,
   renameSync,
   rmSync,
@@ -338,6 +339,31 @@ async function choosePort() {
   }
 }
 
+/**
+ * A run.json outlives crashes, and a pid only means something while the process
+ * that wrote it still exists. After a reboot, a namespace change or a reused
+ * number the pid can point at an unrelated process, so liveness alone is not
+ * enough: on Linux the process must also look like this cell's host. EPERM
+ * means the pid is alive but not ours — a cell this launcher started runs as
+ * the same user, so that number was reused.
+ */
+function isCellProcess(pid) {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  if (process.platform !== "linux") return true;
+  try {
+    if (resolve(readlinkSync(`/proc/${pid}/cwd`)) !== CELL) return false;
+    const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+    // `pnpm dev` runs the same host from source, so both spellings count.
+    return cmdline.includes(resolve(CELL, manifest.runtime.entry)) || cmdline.includes("cell-host");
+  } catch {
+    return false;
+  }
+}
+
 function runningPid() {
   if (!existsSync(RUN_FILE)) return undefined;
   let state;
@@ -347,16 +373,11 @@ function runningPid() {
     return undefined;
   }
   if (state?.state !== "starting" && state?.state !== "listening") return undefined;
-  if (typeof state.pid !== "number") return undefined;
-  try {
-    process.kill(state.pid, 0);
-    return state.pid;
-  } catch (error) {
-    if (error?.code === "EPERM") return state.pid;
-    // The file outlived the process (`kill -9`, a crash): take the cell over.
-    console.log(`start: taking over a stale run.json (pid ${state.pid} is gone)`);
-    return undefined;
-  }
+  if (typeof state.pid !== "number" || state.pid <= 0) return undefined;
+  if (isCellProcess(state.pid)) return state.pid;
+  // The file outlived the process (`kill -9`, a crash, a reboot): take the cell over.
+  console.log(`start: taking over a stale run.json (pid ${state.pid} is gone or belongs to another process)`);
+  return undefined;
 }
 
 function writeRun(state) {
@@ -395,6 +416,9 @@ function run(port) {
       env: {
         ...process.env,
         SOFTLET_CELL_ROOT: CELL,
+        // Only the launcher's child owns `.softlet/run.json`; a host started by
+        // hand or by `pnpm dev` must not overwrite the launcher's run state.
+        SOFTLET_LAUNCHER: "1",
         // 0 asks the software for an ephemeral port; explicit ports are honoured.
         PORT: String(port)
       },

@@ -985,19 +985,34 @@ server.listen(port, "127.0.0.1", () => {
     }
   }
   // The launcher reports `starting`; the running cell reports its real address.
-  // Fields it does not own (the restart counter) are carried over.
-  const runFile = join(CELL_ROOT, ".softlet", "run.json");
-  let previous: Record<string, unknown> = {};
-  try {
-    previous = JSON.parse(readFileSync(runFile, "utf8")) as Record<string, unknown>;
-  } catch {
-    previous = {};
+  // A host started by hand (or by `pnpm dev`) has no launcher owning that file,
+  // so it stays out of it: writing there would replace the address the launcher
+  // is about to check, and a killed test instance could block the next start.
+  if (process.env.SOFTLET_LAUNCHER === "1") {
+    const runFile = join(CELL_ROOT, ".softlet", "run.json");
+    let previous: Record<string, unknown> = {};
+    try {
+      previous = JSON.parse(readFileSync(runFile, "utf8")) as Record<string, unknown>;
+    } catch {
+      previous = {};
+    }
+    mkdirSync(join(CELL_ROOT, ".softlet"), { recursive: true });
+    // Carrying a previous generation's exit fields into a live one makes the file
+    // say both "listening" and "exited"; the terminal facts belong to a run that
+    // has ended, so a new run drops them.
+    const state: Record<string, unknown> = {
+      ...previous,
+      state: "listening",
+      pid: process.pid,
+      port: actual,
+      startedAt: new Date().toISOString()
+    };
+    delete state.endedAt;
+    delete state.exitCode;
+    delete state.signal;
+    delete state.error;
+    writeFileSync(runFile, `${JSON.stringify(state, null, 2)}\n`);
   }
-  mkdirSync(join(CELL_ROOT, ".softlet"), { recursive: true });
-  writeFileSync(
-    runFile,
-    `${JSON.stringify({ ...previous, state: "listening", pid: process.pid, port: actual, startedAt: new Date().toISOString() }, null, 2)}\n`
-  );
   console.log(`cell ${manifest.name} on http://127.0.0.1:${actual}`);
   const modelProblem = modelUnavailable();
   if (modelProblem !== undefined) console.warn(`model: ${modelProblem}; chat is disabled`);
