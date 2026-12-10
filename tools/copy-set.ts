@@ -7,8 +7,10 @@
  * machine's state into another and, for a path that is itself a repository,
  * put a gitlink in the child's first commit.
  *
- * Installed dependencies are the one deliberate exception: a cell carries its
- * `node_modules` so it boots without an install (ADR-0026).
+ * Installed dependencies are the caller's decision, not the set's: `keep`
+ * names top-level entries to carry anyway. `cell:detach` keeps `node_modules`
+ * so the detached copy boots as-is; `cell:new` installs from the lockfile
+ * instead of copying a second physical copy of the store (ADR-0051).
  *
  * The set is top-level and comes from one `git ls-files` pass, so an ignore
  * rule anywhere in the stack (`.gitignore`, `.git/info/exclude`, the global

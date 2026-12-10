@@ -56,3 +56,4 @@
 | [0048](0048-local-config.md) | 端口与模型是本地配置，agent.json 只放身份 | 已接受 |
 | [0049](0049-per-session-turns.md) | 回合按 session 并发，重启恢复全部打开回合 | 已接受 |
 | [0050](0050-api-contract.md) | 接口契约是事实，不是平台协议 | 已接受 |
+| [0051](0051-create-copies-declarations.md) | 创建只复制声明，依赖由使用者安装 | 已接受 |

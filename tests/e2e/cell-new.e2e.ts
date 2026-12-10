@@ -5,7 +5,7 @@
  * first build.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -55,7 +55,7 @@ async function stop(child: ChildProcess): Promise<void> {
 
 describe("cell:new", () => {
   it(
-    "creates without building, then the copy builds and boots on first start",
+    "creates without dependencies, then an install and the first start bring it up",
     async () => {
       const parent = mkdtempSync(join(tmpdir(), "softlet-cell-new-"));
       scratch.push(parent);
@@ -69,13 +69,24 @@ describe("cell:new", () => {
       if (created.error !== undefined) throw created.error;
       expect(created.status, `${created.stdout}\n${created.stderr}`).toBe(0);
       expect(created.stdout).toContain("structure ok");
-      expect(created.stdout).not.toContain("smoke testing");
 
-      // Creating is not accepting: no artifact, no run trace, but the links a
-      // first start needs are already in place.
+      // Creating is not accepting: no artifact, no run trace, no dependencies.
       expect(existsSync(join(target, "dist"))).toBe(false);
       expect(existsSync(join(target, ".softlet"))).toBe(false);
-      expect(lstatSync(join(target, "node_modules", "@softlet", "kernel")).isSymbolicLink()).toBe(true);
+      expect(existsSync(join(target, "node_modules"))).toBe(false);
+
+      // The launcher names the step it does not perform.
+      const early = spawnSync(process.execPath, ["start.js"], { cwd: target, encoding: "utf8", timeout: 60_000 });
+      expect(early.status).not.toBe(0);
+      expect(`${early.stdout}${early.stderr}`).toContain("pnpm install");
+
+      // The caller installs from the lockfile, exactly as after a clone.
+      const installed = spawnSync("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"], {
+        cwd: target,
+        encoding: "utf8",
+        timeout: 180_000
+      });
+      expect(installed.status, `${installed.stdout}\n${installed.stderr}`).toBe(0);
 
       const child = spawn(process.execPath, ["start.js"], {
         cwd: target,

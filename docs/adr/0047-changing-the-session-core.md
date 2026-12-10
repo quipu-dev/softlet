@@ -22,7 +22,7 @@ agent 在自己运行的宿主里改会话流程（`runner.ts`、`conversation.t
 4. **动手前先提交一个"最后已知可用"**，并在改投影层之前 `cp -a data data.bak`（git 回滚代码不回滚数据）。
 5. **改核心流程的那一轮不夹带无关改动**，否则回滚会带上它们。
 6. **每一步都要能回答"如果 agent 现在失联，用户能不能一条命令回到可用状态"**：`git checkout -- packages && node start.js`。agent 无法从内部修自己，外部终端是唯一修复通道（ADR-0025）。
-7. 需要隔离验证时用副 cell：`pnpm cell:new /tmp/<name> --name <name> --smoke`，在副本里跑通再移植 diff 回来。
+7. 需要隔离验证时用副 cell：`pnpm cell:new /tmp/<name> --name <name>`，在副本里 `pnpm install` 后跑通（`node start.js`）再移植 diff 回来。
 
 ## 后果
 

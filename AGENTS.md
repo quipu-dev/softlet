@@ -37,16 +37,15 @@ pnpm verify              # build + typecheck + 源码 typecheck + 测试 + e2e +
 ## 造一个 cell
 
 ```sh
-pnpm cell:new <dir> --name <name>        # 复制 git 视图（已跟踪 + 未跟踪未忽略）+ 依赖
+pnpm cell:new <dir> --name <name>        # 复制 git 视图（已跟踪 + 未跟踪未忽略），不带依赖
 pnpm cell:new <dir> --name <name> --drop tools,tests
 pnpm cell:new <dir> --name <name> --include .env.example  # 被忽略但确实要带走
 pnpm cell:new <dir> --name <name> --no-git
-pnpm cell:new <dir> --name <name> --smoke # 创建后立即构建并启动一次
 pnpm cell:check <dir> [--live]           # 契约 + 启动 + 可选真模型
 pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证明能活
 ```
 
-`cell:new` 默认只做结构检查，首次构建和启动交给 `node start.js`。
+`cell:new` 只做结构检查；`pnpm install`、首次构建和启动由使用者在子代里执行（缺依赖时 `node start.js` 会报错）。
 
 ## 房子规矩
 

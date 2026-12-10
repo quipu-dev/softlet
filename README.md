@@ -37,17 +37,16 @@ directory and no instance manager — the folder is the software.
 ## Making another cell
 
 ```sh
-pnpm cell:new <dir> --name first          # copy this cell: sources, tools, tests, deps
-pnpm cell:new <dir> --name first --smoke  # ... and run the first build and boot now
+pnpm cell:new <dir> --name first          # copy this cell's git view; install its deps there
 pnpm cell:check <dir> [--live]            # contract + boot (+ real model turns)
 pnpm cell:detach <dir>                    # copy elsewhere, mask this repo, prove it lives
 ```
 
-Copies drop version-control internals, `dist/`, `data/` and `.softlet/`, take a new
-name and an ephemeral port, and start a fresh git repository whose initial commit
-is the baseline for outside repair. No lineage is recorded. `cell:new` checks the
-copy's structure and leaves the first build to `node start.js`; pass `--smoke` to
-build and boot during creation. `cell:check` is the full acceptance.
+Copies drop version-control internals, `dist/`, `data/`, `.softlet/` and
+`node_modules/`, take a new name and an ephemeral port, and start a fresh git
+repository whose initial commit is the baseline for outside repair. The copy is
+what `git clone` would hand over: run `pnpm install` in it, then `node start.js`
+does the first build. No lineage is recorded. `cell:check` is the full acceptance.
 
 ## Verify
 
