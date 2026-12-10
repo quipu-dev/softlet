@@ -127,14 +127,17 @@ export function historyItems(records: SessionRecord[]): HistoryItem[] {
       batch = batchIds(record.data.toolCalls);
     }
     // The results are written together first, then the messages that name them:
-    // pair them in order, preferring the same tool name.
+    // pair them in order, preferring the same tool name. A record that already
+    // carries an id keeps it — the id space of `tool/*` and of the message
+    // stream is not the same, and mixing the two is what makes every row in a
+    // batch miss its result.
     if (record.type === "message/tool") {
       const id = typeof record.data.toolCallId === "string" ? record.data.toolCallId : "";
       const name = typeof record.data.name === "string" ? record.data.name : "";
       if (id === "") continue;
       const at = unnamed.findIndex((result) => result.name === name);
       const named = at === -1 ? unnamed.shift() : unnamed.splice(at, 1)[0];
-      if (named !== undefined) named.toolCallId = id;
+      if (named !== undefined && named.toolCallId === undefined) named.toolCallId = id;
       continue;
     }
     const item = historyItem(record);
@@ -143,9 +146,13 @@ export function historyItems(records: SessionRecord[]): HistoryItem[] {
     // the message stream: the assistant message lists its calls in dispatch
     // order. Without it a batch could only be paired by position, and one call
     // cut off mid-run would shift every later row onto the wrong command.
-    if (item.phase === "call" && item.toolCallId === undefined) {
+    if (item.phase === "call") {
+      // The cursor advances per call record, so a batch that is only partly
+      // written by the old code still lines up.
       const id = batch.shift();
-      if (id !== undefined) item.toolCallId = id;
+      if (id !== undefined && item.toolCallId === undefined) item.toolCallId = id;
+      items.push(item);
+      continue;
     }
     if (item.phase === "result") unnamed.push(item);
     items.push(item);
