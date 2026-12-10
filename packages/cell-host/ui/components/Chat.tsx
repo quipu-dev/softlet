@@ -9,7 +9,8 @@ export function Chat(props: {
   sessionId: string;
   items: Item[];
   streaming: boolean;
-  running: boolean;
+  /** The host's per-session flag; `undefined` until the page has sampled it. */
+  running?: boolean;
   active: boolean;
   onSend: (text: string, images?: ToolImage[]) => Promise<void>;
   onStop: () => void;
@@ -26,8 +27,14 @@ export function Chat(props: {
   const [pending, setPending] = useState<ToolImage[]>([]);
   const [attaching, setAttaching] = useState(false);
   const [attachError, setAttachError] = useState<string | undefined>(undefined);
-  const turns = groupTurns(props.items, props.streaming);
-  const busy = props.streaming || props.running;
+  /**
+   * A turn is live while this page is streaming it, or while the host says it
+   * is still running. That flag also answers before the host has been asked:
+   * a page that has not sampled `/health` yet must not claim the turn ended.
+   */
+  const live = props.streaming || props.running !== false;
+  const turns = groupTurns(props.items, live);
+  const busy = live;
 
   const jumpToBottom = useCallback((): void => {
     const element = messages.current;

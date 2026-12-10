@@ -83,7 +83,8 @@ export type CellShellProps = {
     sessionId: string;
     items: Item[];
     streaming: boolean;
-    running: boolean;
+    /** The host's per-session flag; `undefined` until the page has sampled it. */
+    running?: boolean;
     onSend: (text: string) => Promise<void>;
     onStop: () => void;
     /** Continue the stopped turn instead of starting a new one. */

@@ -33,6 +33,23 @@ function imageList(value: unknown): Array<Record<string, unknown>> | undefined {
 
 export type HistoryItem = Record<string, unknown>;
 
+/** A draft of one streaming answer, and whether its text is in `items` yet. */
+type Draft = { text: HistoryItem; thinking?: HistoryItem; placed: boolean };
+
+/**
+ * A draft becomes a bubble only once it has text: a step that has streamed
+ * nothing but reasoning is a thinking row, not an empty answer. Keeping the
+ * empty one would show a bubble (and its "interrupted here" mark) under every
+ * thinking block of a turn that is still running.
+ */
+function placeDraft(items: HistoryItem[], draft: Draft): void {
+  if (draft.placed || String(draft.text.text) === "") return;
+  const after = draft.thinking === undefined ? -1 : items.indexOf(draft.thinking);
+  if (after === -1) items.push(draft.text);
+  else items.splice(after + 1, 0, draft.text);
+  draft.placed = true;
+}
+
 export function historyItems(records: SessionRecord[]): HistoryItem[] {
   const finished = new Set<string>();
   for (const record of records) {
@@ -42,7 +59,7 @@ export function historyItems(records: SessionRecord[]): HistoryItem[] {
   }
 
   const items: HistoryItem[] = [];
-  const drafts = new Map<string, { text: HistoryItem; thinking?: HistoryItem }>();
+  const drafts = new Map<string, Draft>();
   /** After a `turn/resume`, the drafts it produces are a continuation. */
   let resumed = false;
   /** Ids of the last assistant message's calls, waiting for their `tool/call`. */
@@ -68,14 +85,15 @@ export function historyItems(records: SessionRecord[]): HistoryItem[] {
       const held = drafts.get(key);
 
       if (held === undefined) {
-        const next: { text: HistoryItem; thinking?: HistoryItem } = {
-          text: { kind: "assistant", text, time: record.time, draft: true, ...(resumed ? { resumed: true } : {}) }
+        const next: Draft = {
+          text: { kind: "assistant", text, time: record.time, draft: true, ...(resumed ? { resumed: true } : {}) },
+          placed: false
         };
         if (thinking !== "") {
           next.thinking = { kind: "thinking", text: thinking, time: record.time, draft: true };
           items.push(next.thinking);
         }
-        items.push(next.text);
+        placeDraft(items, next);
         drafts.set(key, next);
         continue;
       }
@@ -87,12 +105,16 @@ export function historyItems(records: SessionRecord[]): HistoryItem[] {
       if (thinking !== "") {
         if (held.thinking === undefined) {
           held.thinking = { kind: "thinking", text: thinking, time: record.time, draft: true };
-          items.splice(items.indexOf(held.text), 0, held.thinking);
+          // Thinking goes above the text it belongs to, whether or not that
+          // text has said anything yet.
+          if (held.placed) items.splice(items.indexOf(held.text), 0, held.thinking);
+          else items.push(held.thinking);
         } else {
           held.thinking.text = `${String(held.thinking.text)}${thinking}`;
           held.thinking.time = record.time;
         }
       }
+      placeDraft(items, held);
       continue;
     }
 

@@ -117,4 +117,37 @@ describe("history projection", () => {
     ]);
     expect(items.every((item) => item.toolCallId === undefined)).toBe(true);
   });
+
+  it("does not turn a thinking-only draft into an empty answer bubble", () => {
+    // Every model step starts as reasoning with no text yet; an empty bubble
+    // here would show up under each thinking block and carry the "interrupted"
+    // mark whenever the page thinks the turn is over.
+    const items = historyItems([
+      record("turn/start", { turnId: "t1", text: "改点东西" }, 1),
+      record("turn/user", { text: "改点东西" }, 2),
+      record("assistant/partial", { draftId: "run:0", text: "", thinking: "先看看结构" }, 3),
+      record("assistant/partial", { draftId: "run:0", text: "", thinking: "，再动手" }, 4)
+    ]);
+    expect(items.map((item) => item.kind)).toEqual(["user", "thinking"]);
+    expect(items[1]).toMatchObject({ text: "先看看结构，再动手", draft: true });
+  });
+
+  it("adds the bubble once the draft has text, below its thinking", () => {
+    const items = historyItems([
+      record("assistant/partial", { draftId: "run:0", text: "", thinking: "想一想" }, 1),
+      record("assistant/partial", { draftId: "run:0", text: "答案是", thinking: "" }, 2)
+    ]);
+    expect(items.map((item) => item.kind)).toEqual(["thinking", "assistant"]);
+    expect(items[1]).toMatchObject({ text: "答案是", draft: true });
+  });
+
+  it("keeps the bubble before a thinking chunk that arrives later", () => {
+    const items = historyItems([
+      record("assistant/partial", { draftId: "run:0", text: "先说话", thinking: "" }, 1),
+      record("assistant/partial", { draftId: "run:0", text: "", thinking: "又想了一下" }, 2)
+    ]);
+    expect(items.map((item) => item.kind)).toEqual(["thinking", "assistant"]);
+    expect(items[0]).toMatchObject({ text: "又想了一下" });
+    expect(items[1]).toMatchObject({ text: "先说话" });
+  });
 });

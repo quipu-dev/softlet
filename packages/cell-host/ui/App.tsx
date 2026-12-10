@@ -106,7 +106,13 @@ export function App() {
   const [items, setItems] = useState<Item[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [connected, setConnected] = useState(true);
-  const [running, setRunning] = useState(false);
+  /**
+   * The host's per-session `running` flag. `undefined` means this page has not
+   * sampled `/health` yet, which is not the same as "no turn is running": after
+   * a reload the turn may well still be going, and the transcript must not
+   * close it before the host has been asked.
+   */
+  const [running, setRunning] = useState<boolean | undefined>(undefined);
   /** The open page is old; the reader decides when to reload. */
   const [stale, setStale] = useState<StaleReason | undefined>(undefined);
   /** When the reader asked for a restart, so the shell can say it is in flight. */
@@ -186,16 +192,16 @@ export function App() {
 
   // A turn outlives the page: after a reload, follow the run until it ends.
   useEffect(() => {
-    if (!running || streaming) return;
+    if (running !== true || streaming) return;
     const timer = setInterval(() => void loadHistory(), 700);
     return () => clearInterval(timer);
   }, [running, streaming, loadHistory]);
 
   // A follower's last poll can land just before the turn's final records; when
   // the host stops running, take one more look and pick up the new title.
-  const wasRunning = useRef(false);
+  const wasRunning = useRef<boolean | undefined>(undefined);
   useEffect(() => {
-    if (wasRunning.current && !running) {
+    if (wasRunning.current === true && running === false) {
       void refreshSessions();
       void loadHistory();
     }
