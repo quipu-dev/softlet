@@ -126,12 +126,14 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 纯文本路由（`inputModalities` 不含 `image`）收到稳定的占位文本，历史仍然保留引用。
 读者这一轮贴的图挂在 planner 自己补的那条 user 消息上——历史快照早于本轮落盘，只靠历史会漏掉当轮。
 
-`shell` 保留输出尾部，完整输出写临时文件；可传 `timeout` 秒；运行中输出会陆续推给页面；超时或回合
-被停止时，连同子进程所在的整个进程组一起结束。结果里带 `timedOut`/`timeoutMs`/`aborted`，不用靠
-退出码猜。
+`shell` 从第一个字节起就是一个后台任务，只是还在前台预算里时不进名册：默认等 60 秒，命令没结束
+就提升为可见任务并返回 `{background, jobId, tail, ...}`；传 `timeout` 秒表示硬上限，到点结束、
+不转后台。运行中输出会陆续推给页面；回合被停止时，未提升的命令连同整个进程组一起结束。结果里带
+`timedOut`/`timeoutMs`/`aborted`/`background`，不用靠退出码猜。
 
-`job` 把长命令放到后台：`start` 返回 id，`list`/`read`/`stop` 按 id 操作，完整日志在
-`.softlet/jobs/`。任务是宿主的子进程，宿主退出时一起消失。
+`job` 操作宿主级任务：`start` 返回 id，`list`/`read`/`wait`/`stop` 按 id 操作，完整日志在
+`.softlet/jobs/`。任务归宿主，跨回合存在；宿主退出或重启时结束。`wait` 最多等 120 秒（上限 600），
+到点返回仍在运行，模型不必用 `sleep` 轮询。
 
 `shell` 和 `job` 都在 cell 根目录执行，边界是 OS 权限：它们可以 `cd ..`、联网、删文件夹。
 
@@ -150,6 +152,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `GET /api/contract`：这个 cell 的接口事实（协议版本、端点、事件、游标、限制、错误码）；它属于这个软件，不是平台协议；
 - `POST /api/chat` + SSE：对话；body 可带 `session`，缺省落到当前 session；同一 session 已有回合时 409 `session_busy`，不同 session 可以同时运行；
 - `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；history 带 `hasMore`/`nextCursor`，默认返回完整日志，不静默截断；
+- `GET /api/jobs`：宿主级后台任务名册与 `foregroundSeconds`（shell 转后台的预算）；`GET /api/jobs/output?id=&offset=` 读日志尾部或指定偏移；`POST /api/jobs/stop`、`POST /api/jobs/clear` 停止与清空已结束任务；
 - `GET /api/catalog`：`models.json` 的 provider/model 目录、每个 provider 的密钥状态（不含值）与机器默认；
 - `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、`modelSource`、密钥状态（`status/name/source`）、机器默认、`error`、`port`（`config.json` 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）与 `system`（本会话冻结的提示词 hash/时间，以及磁盘是否已改动）；
 - `PUT /api/model`：校验并写回 `config.json` 的完整 `model` pin；下一轮对话生效。设置页的「图片输入」写的是 `inputModalities`，缺省视为 `["text", "image"]`；

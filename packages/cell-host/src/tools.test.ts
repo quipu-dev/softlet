@@ -3,16 +3,25 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CELL_TOOL_NAMES, createCellTools } from "./tools.js";
+import { JobService } from "./jobs.js";
 import { createAttachmentStore } from "./attachments.js";
 
 let root: string;
+let jobs: JobService;
 
-function setup() {
+function setup(options: { shellForegroundMs?: number } = {}) {
   root = mkdtempSync(join(tmpdir(), "cell-tools-"));
   mkdirSync(join(root, "packages", "kernel", "src"), { recursive: true });
   mkdirSync(join(root, "packages", "probe"), { recursive: true });
   writeFileSync(join(root, "agent.json"), "{}\n");
-  return createCellTools({ cellRoot: root, attachments: createAttachmentStore(join(root, "data")) });
+  jobs = new JobService({ root });
+  return createCellTools({
+    cellRoot: root,
+    jobs,
+    sessionId: "test",
+    ...(options.shellForegroundMs === undefined ? {} : { shellForegroundMs: options.shellForegroundMs }),
+    attachments: createAttachmentStore(join(root, "data"))
+  });
 }
 
 async function run(registry: ReturnType<typeof createCellTools>, name: string, args: Record<string, unknown>) {
@@ -35,7 +44,10 @@ async function runWith(
 
 const delay = (ms: number): Promise<void> => new Promise((wait) => setTimeout(wait, ms));
 
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(async () => {
+  await jobs.shutdown();
+  rmSync(root, { recursive: true, force: true });
+});
 
 describe("cell tools", () => {
   it("offers exactly the tools the prompt declares", () => {
@@ -269,6 +281,61 @@ describe("cell tools", () => {
     expect(stopped.stopped).toBe(true);
     const after = (await run(tools, "job", { action: "read", id: started.id })) as { status: string };
     expect(after.status).toBe("stopped");
+  });
+
+  it("promotes a slow shell to a background job and waits for it", async () => {
+    const tools = setup({ shellForegroundMs: 120 });
+    const promoted = (await run(tools, "shell", { command: "sleep 0.4; echo done" })) as {
+      background?: boolean;
+      jobId?: string;
+      tail?: string;
+    };
+    expect(promoted.background).toBe(true);
+    expect(promoted.jobId).toMatch(/^job-/);
+
+    const waited = (await run(tools, "job", {
+      action: "wait",
+      id: promoted.jobId,
+      timeoutSeconds: 3
+    })) as { settled: boolean; status: string; tail: string; exitCode: number };
+    expect(waited.settled).toBe(true);
+    expect(waited.status).toBe("exited");
+    expect(waited.exitCode).toBe(0);
+    expect(waited.tail).toContain("done");
+  });
+
+  it("keeps a job across tool instances (it belongs to the host, not the run)", async () => {
+    const tools = setup();
+    const started = (await run(tools, "job", {
+      action: "start",
+      command: "sleep 0.4; echo later"
+    })) as { id: string };
+
+    const nextTurn = createCellTools({
+      cellRoot: root,
+      jobs,
+      sessionId: "test",
+      attachments: createAttachmentStore(join(root, "data"))
+    });
+    const read = (await run(nextTurn, "job", { action: "read", id: started.id })) as { status: string };
+    expect(read.status).toBe("running");
+    await run(nextTurn, "job", { action: "stop", id: started.id });
+  });
+
+  it("reports a running job when wait hits its own deadline", async () => {
+    const tools = setup();
+    const started = (await run(tools, "job", {
+      action: "start",
+      command: "sleep 2"
+    })) as { id: string };
+    const waited = (await run(tools, "job", {
+      action: "wait",
+      id: started.id,
+      timeoutSeconds: 1
+    })) as { settled: boolean; status: string };
+    expect(waited.settled).toBe(false);
+    expect(waited.status).toBe("running");
+    await run(tools, "job", { action: "stop", id: started.id });
   });
 
   it("stops a command at the requested timeout", async () => {

@@ -391,3 +391,37 @@
 .cell-ball[data-status="offline"]::after {
   animation: pulse 1.6s ease-in-out infinite;
 }
+
+/* The jobs tab badge: running tasks only, so it never means "finished". */
+.cell-tab-count {
+  display: inline-block;
+  min-width: 16px;
+  height: 16px;
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  vertical-align: 1px;
+}
+
+/* The ball keeps the count visible while the panel is closed. */
+.cell-ball-jobs {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border: 2px solid var(--card);
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: 10px;
+  line-height: 13px;
+  text-align: center;
+  pointer-events: none;
+}

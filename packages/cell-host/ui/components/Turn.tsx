@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { toolTitle, turnLabel, type ProcessRow, type Turn } from "../transcript.js";
+import { backgroundReceiptOf, toolTitle, turnLabel, type ProcessRow, type Turn } from "../transcript.js";
 import { CopyButton } from "./CopyButton.js";
 import { Markdown } from "./Markdown.js";
 import { Row } from "./Row.js";
@@ -10,12 +10,15 @@ const GLYPH = { running: "◌", ok: "✓", failed: "✗" } as const;
 export function TurnView({
   turn,
   resumable,
-  onResume
+  onResume,
+  onOpenJob
 }: {
   turn: Turn;
   /** The last turn was stopped and can still be continued. */
   resumable?: boolean;
   onResume?: () => void;
+  /** Open a background job in the jobs tab. */
+  onOpenJob?: (id: string) => void;
 }) {
   const [open, setOpen] = useState(turn.running);
   const wasRunning = useRef(turn.running);
@@ -66,7 +69,7 @@ export function TurnView({
           {open ? (
             <div className="turn-rows">
               {turn.rows.map((row, index) => (
-                <ProcessRowView key={index} row={row} />
+                <ProcessRowView key={index} row={row} onOpenJob={onOpenJob} />
               ))}
             </div>
           ) : null}
@@ -111,7 +114,7 @@ export function TurnView({
   );
 }
 
-function ProcessRowView({ row }: { row: ProcessRow }) {
+function ProcessRowView({ row, onOpenJob }: { row: ProcessRow; onOpenJob?: (id: string) => void }) {
   const [open, setOpen] = useState(false);
 
   if (row.kind === "notice") return <p className="msg notice">{row.text}</p>;
@@ -126,7 +129,9 @@ function ProcessRowView({ row }: { row: ProcessRow }) {
   }
 
   const status = row.ok === undefined ? "running" : row.ok ? "ok" : "failed";
+  const receipt = backgroundReceiptOf(row.preview);
   return (
+    <>
     <Row
       icon={GLYPH[status]}
       tone="tool"
@@ -171,5 +176,17 @@ function ProcessRowView({ row }: { row: ProcessRow }) {
         </div>
       )}
     </Row>
+    {receipt === undefined ? null : (
+      <div className="row-background">
+        <span>已转到后台</span>
+        <code>{receipt.jobId}</code>
+        {onOpenJob === undefined ? null : (
+          <button type="button" onClick={() => onOpenJob(receipt.jobId)}>
+            查看
+          </button>
+        )}
+      </div>
+    )}
+    </>
   );
 }

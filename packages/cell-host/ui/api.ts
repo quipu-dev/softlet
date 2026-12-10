@@ -127,6 +127,39 @@ export type SessionSummary = {
   running?: boolean;
 };
 
+export type JobStatus = "running" | "stopping" | "exited" | "stopped" | "failed";
+export type JobOrigin = "job" | "shell";
+
+/** One host-owned background process, as the page sees it. */
+export type JobSummary = {
+  id: string;
+  command: string;
+  origin: JobOrigin;
+  sessionId: string;
+  turnId?: string;
+  status: JobStatus;
+  pid: number | null;
+  startedAt: number;
+  endedAt?: number;
+  exitCode?: number;
+  signal?: string | null;
+  bytes: number;
+};
+
+export type JobsSnapshot = {
+  /** How long a shell may hold the turn before it becomes a job here. */
+  foregroundSeconds: number;
+  jobs: JobSummary[];
+};
+
+export type JobOutput = {
+  offset: number;
+  next: number;
+  bytes: number;
+  text: string;
+  truncated: boolean;
+};
+
 /** A picture stored in the cell, addressed by content. */
 export type ToolImage =
   | { id: string; mediaType: string; width?: number; height?: number }
@@ -282,6 +315,25 @@ export async function attachImage(data: Blob, name?: string): Promise<ToolImage>
     await fetch(`/api/attach${query}`, { method: "POST", body: data })
   );
   return body.image;
+}
+
+export async function getJobs(): Promise<JobsSnapshot> {
+  return getJson<JobsSnapshot>("/api/jobs");
+}
+
+/** A suffix of one job's log. Without `offset`, the tail (last 64KB). */
+export async function getJobOutput(id: string, offset?: number): Promise<JobOutput> {
+  const query = new URLSearchParams({ id });
+  if (offset !== undefined) query.set("offset", String(offset));
+  return getJson<JobOutput>(`/api/jobs/output?${query.toString()}`);
+}
+
+export async function stopJob(id: string): Promise<{ id: string; stopped: boolean; status: JobStatus }> {
+  return postJson<{ id: string; stopped: boolean; status: JobStatus }>("/api/jobs/stop", { id });
+}
+
+export async function clearJobs(): Promise<{ cleared: number }> {
+  return postJson<{ cleared: number }>("/api/jobs/clear");
 }
 
 /** Stream one turn; `onEvent` sees each SSE frame before the request ends. */

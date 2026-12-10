@@ -25,6 +25,7 @@ import {
 } from "@softlet/session";
 import { parseModelProfile } from "@softlet/planner";
 import { historyItems } from "./history.js";
+import { JobService, type JobSummary } from "./jobs.js";
 import { listModels, parsePort, readManifest, type CellManifest } from "./models.js";
 import {
   clearConfigModel,
@@ -50,7 +51,7 @@ import { credentialName, resolveCredential, type Credential } from "./credential
 import { CellRunner, type CellProfile } from "./runner.js";
 import { danglingCalls, INTERRUPTED_RESULT, isOpen, isResumable, lastTurn, MAX_AUTO_RESUME, type TurnState } from "./turn.js";
 import { buildContract } from "./contract.js";
-import { CELL_TOOL_NAMES, type ApplyResult } from "./tools.js";
+import { CELL_TOOL_NAMES, SHELL_FOREGROUND_SECONDS, type ApplyResult } from "./tools.js";
 import { createAttachmentStore } from "./attachments.js";
 import { buildSystemPrompt } from "./prompt.js";
 import { frozenPrompt, hashPrompt, reloadPrompt } from "./prompt-snapshot.js";
@@ -75,6 +76,8 @@ const shellRoot =
 const dataDir = process.env.SOFTLET_HOME ?? join(CELL_ROOT, manifest.data ?? "data");
 /** Pictures the model has seen live here, immutably; `data/` is the cell's memory. */
 const attachments = createAttachmentStore(dataDir);
+/** Processes outlive turns and belong to the host, not to one run. */
+const jobs = new JobService({ root: CELL_ROOT });
 const port = Number(process.env.PORT ?? localConfig.port ?? 0);
 
 /**
@@ -107,6 +110,24 @@ function sessionOf(id: unknown): SessionFile {
     if (error instanceof SessionFormatMismatch) throw new HttpError(409, error.message);
     throw new HttpError(404, "session_not_found");
   }
+}
+
+/** The page's copy of a job: no internal `visible` flag. */
+function jobView(job: JobSummary): Record<string, unknown> {
+  return {
+    id: job.id,
+    command: job.command,
+    origin: job.origin,
+    sessionId: job.sessionId,
+    status: job.status,
+    pid: job.pid,
+    startedAt: job.startedAt,
+    bytes: job.bytes,
+    ...(job.turnId === undefined ? {} : { turnId: job.turnId }),
+    ...(job.endedAt === undefined ? {} : { endedAt: job.endedAt }),
+    ...(job.exitCode === undefined ? {} : { exitCode: job.exitCode }),
+    ...(job.signal === undefined ? {} : { signal: job.signal })
+  };
 }
 
 /** The port actually bound; 0 until `listen` reports it. */
@@ -203,10 +224,10 @@ function applyBuild(): Promise<ApplyResult> {
   return next;
 }
 
-let runner = new CellRunner({ name: manifest.name, apiKey, profile, onApply: applyBuild, attachments });
+let runner = new CellRunner({ name: manifest.name, apiKey, profile, jobs, onApply: applyBuild, attachments });
 
 function rebuildRunner(): void {
-  runner = new CellRunner({ name: manifest.name, apiKey, profile, onApply: applyBuild, attachments });
+  runner = new CellRunner({ name: manifest.name, apiKey, profile, jobs, onApply: applyBuild, attachments });
 }
 
 /**
@@ -905,6 +926,47 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     return;
   }
 
+  if (req.method === "GET" && url.pathname === "/api/jobs") {
+    send(res, 200, {
+      foregroundSeconds: SHELL_FOREGROUND_SECONDS,
+      jobs: jobs.list().map(jobView)
+    });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/jobs/output") {
+    const id = url.searchParams.get("id") ?? "";
+    if (id === "") throw new HttpError(400, "id_required");
+    const raw = url.searchParams.get("offset");
+    const offset = raw === null ? undefined : Number(raw);
+    if (offset !== undefined && (!Number.isInteger(offset) || offset < 0)) {
+      throw new HttpError(400, "invalid_offset");
+    }
+    try {
+      send(res, 200, jobs.output(id, offset));
+    } catch {
+      throw new HttpError(404, "job_not_found");
+    }
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/jobs/stop") {
+    const body = await readJson(req);
+    const id = typeof body?.id === "string" ? body.id : "";
+    if (id === "") throw new HttpError(400, "id_required");
+    try {
+      send(res, 200, jobs.stop(id));
+    } catch {
+      throw new HttpError(404, "job_not_found");
+    }
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/jobs/clear") {
+    send(res, 200, { cleared: jobs.clearFinished() });
+    return;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/chat") {
     await chat(req, res);
     return;
@@ -947,6 +1009,8 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     } catch (error) {
       console.warn(`[cell] could not write restart marker: ${error instanceof Error ? error.message : String(error)}`);
     }
+    // Background processes belong to this generation; a restart ends them.
+    await jobs.shutdown();
     send(res, 200, { ok: true, note: "restarting; the launcher rebuilds and comes back" });
     setTimeout(() => process.exit(RESTART_EXIT), 50);
     return;
@@ -1027,8 +1091,10 @@ server.listen(port, "127.0.0.1", () => {
 });
 
 function shutdown(): void {
-  server.close(() => process.exit(0));
-  setTimeout(() => process.exit(0), 2000).unref();
+  // Stop the processes this generation owns before the server goes away; the
+  // deadline keeps a stubborn child from blocking the exit.
+  void jobs.shutdown().finally(() => server.close(() => process.exit(0)));
+  setTimeout(() => process.exit(0), 3000).unref();
 }
 
 process.on("SIGINT", shutdown);

@@ -109,6 +109,29 @@ export function thinkingSummary(text: string, running: boolean): string {
   return source.replaceAll("**", "").trim();
 }
 
+/** A shell result that left a process running: the model got this as its tool result. */
+export type BackgroundReceipt = { jobId: string; pid?: number; tail?: string };
+
+/**
+ * Tool results are JSON strings. A receipt is recognised by its `background`
+ * flag; parsing only happens when that flag is present, so large ordinary
+ * results never pay for a JSON.parse on every render.
+ */
+export function backgroundReceiptOf(preview: string | undefined): BackgroundReceipt | undefined {
+  if (preview === undefined || !preview.includes('"background":true')) return undefined;
+  try {
+    const value = JSON.parse(preview) as { background?: unknown; jobId?: unknown; pid?: unknown; tail?: unknown };
+    if (value.background !== true || typeof value.jobId !== "string" || value.jobId === "") return undefined;
+    return {
+      jobId: value.jobId,
+      ...(typeof value.pid === "number" ? { pid: value.pid } : {}),
+      ...(typeof value.tail === "string" ? { tail: value.tail } : {})
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export function toolTitle(name: string): string {
   return TOOL_TITLES[name] ?? name;
 }

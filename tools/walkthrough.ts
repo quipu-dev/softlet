@@ -117,6 +117,13 @@ steps.push(
 );
 await shot("03-settings");
 
+await evaluate("document.querySelector('#cell-tab-jobs').click()");
+await waitFor("!document.querySelector('#cell-pane-jobs').hidden");
+steps.push(
+  `jobs: ${await evaluate<string>("document.querySelector('#cell-pane-jobs').textContent.trim().slice(0, 80)")}`
+);
+await shot("04-jobs");
+
 // Clicking outside must not close the floating layer; only the x does.
 await evaluate("document.querySelector('.stage').click()");
 await waitFor("!document.querySelector('.cell-panel').hidden");

@@ -49,7 +49,8 @@ export function SettingsPane({
   onSavePort,
   onTest,
   onRestart,
-  onReloadSystem
+  onReloadSystem,
+  runningJobs
 }: {
   config?: Config;
   catalog?: Catalog;
@@ -61,6 +62,8 @@ export function SettingsPane({
   onSavePort: (port: number) => Promise<number>;
   onTest: (profile: ModelProfile) => Promise<ModelTestResult>;
   onRestart: () => Promise<void>;
+  /** Running background tasks that a restart would end. */
+  runningJobs?: number;
   onReloadSystem: () => Promise<{ changed: boolean }>;
 }) {
   const [draft, setDraft] = useState<ModelProfile | undefined>(config?.profile);
@@ -586,7 +589,12 @@ export function SettingsPane({
           <button type="button" className="cell-button" onClick={() => void restart()}>
             重启并重建
           </button>
-          <p className="cell-note">启动器重建产物并自己起下一代；完成后浮层顶部会提示刷新。</p>
+          <p className="cell-note">
+            启动器重建产物并自己起下一代；完成后浮层顶部会提示刷新。
+            {runningJobs !== undefined && runningJobs > 0
+              ? ` 重启会结束 ${runningJobs} 个正在运行的后台任务。`
+              : ""}
+          </p>
         </section>
       </div>
 

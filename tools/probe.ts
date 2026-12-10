@@ -140,7 +140,7 @@ function scriptFor(body: string): { tool?: ToolCall; text?: string; delayMs?: nu
     }
     if (tools === 1) {
       const id = JSON.stringify(turn).match(/job-[0-9a-z]+-\d+/)?.[0];
-      if (id !== undefined) return { tool: { name: "job", arguments: { action: "read", id } } };
+      if (id !== undefined) return { tool: { name: "job", arguments: { action: "wait", id, timeoutSeconds: 5 } } };
     }
     return { text: "job ok" };
   }
@@ -380,6 +380,14 @@ try {
       timeout: 180_000
     });
     if (created.status !== 0) throw new Error(`cell:new failed\n${created.stdout}\n${created.stderr}`);
+    // A copy carries the lockfile, not `node_modules`; the UI mode needs a
+    // launcher that can actually build and start the copied cell.
+    const installed = spawnSync("pnpm", ["install", "--offline", "--frozen-lockfile"], {
+      cwd: cell,
+      encoding: "utf8",
+      timeout: 180_000
+    });
+    if (installed.status !== 0) throw new Error(`pnpm install failed\n${installed.stdout}\n${installed.stderr}`);
     prepareCell(cell, fakePort);
     child = spawn(process.execPath, ["start.js"], {
       cwd: cell,
@@ -596,7 +604,22 @@ try {
     | undefined;
   check(jobStart?.arguments?.action === "start", "job: the model started a background task");
   const jobPreview = jobEvents.filter((event) => event.phase === "result").map((event) => String(event.preview ?? "")).join("");
-  check(jobPreview.includes("job-1"), "job: reading it by id returned its output");
+  check(jobPreview.includes("job-1"), "job: waiting for it by id returned its output");
+
+  const roster = (await (await fetch(`http://127.0.0.1:${port}/api/jobs`)).json()) as {
+    foregroundSeconds?: number;
+    jobs?: Array<{ id: string; sessionId: string; status: string }>;
+  };
+  check(roster.foregroundSeconds === 60, "jobs: the foreground budget is published");
+  const listed = roster.jobs?.[0];
+  check(listed !== undefined && listed.sessionId.startsWith("sess-"), "jobs: the roster carries its session");
+  const jobOutput = listed === undefined
+    ? undefined
+    : ((await (await fetch(`http://127.0.0.1:${port}/api/jobs/output?id=${encodeURIComponent(listed.id)}`)).json()) as {
+        text?: string;
+        bytes?: number;
+      });
+  check(jobOutput?.text?.includes("job-") === true, "jobs: the log is readable from the page");
 
   const history = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as {
     messages?: Array<Record<string, unknown>>;
@@ -699,13 +722,23 @@ try {
         const panelHeight = await page.evaluate<number>(
           "document.querySelector('.cell-panel').getBoundingClientRect().height"
         );
-        for (const tab of ["sessions", "settings", "chat"]) {
+        for (const tab of ["sessions", "jobs", "settings", "chat"]) {
           await page.click(`#cell-tab-${tab}`);
           const height = await page.evaluate<number>(
             "document.querySelector('.cell-panel').getBoundingClientRect().height"
           );
           check(Math.abs(height - panelHeight) < 1, `ui: the panel keeps its size on the ${tab} tab (${height} vs ${panelHeight})`);
         }
+
+        await page.click("#cell-tab-jobs");
+        await page.waitFor("document.querySelector('.job')");
+        const jobText = await page.evaluate<string>("document.querySelector('.job').textContent");
+        check(jobText.includes("job-"), "ui: the jobs tab lists the background task");
+        await page.click(".job-main");
+        await page.waitFor("document.querySelector('.job-log')");
+        await page.waitFor("document.querySelector('.job-log').textContent.includes('job-')");
+        check(true, "ui: the expanded job shows its log tail");
+        await page.click("#cell-tab-chat");
 
         // Open every turn and row so the image row is in the document.
         await page.evaluate("document.querySelectorAll('.turn-head').forEach((node) => node.click())");

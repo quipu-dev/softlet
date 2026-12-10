@@ -25,6 +25,7 @@ import { ensureSessionTitle } from "./title.js";
 import { ensurePrompt } from "./prompt-snapshot.js";
 import { INTERRUPTED_RESULT } from "./turn.js";
 import type { AttachmentStore } from "./attachments.js";
+import type { JobService } from "./jobs.js";
 
 export type CellProfile = ModelProfile;
 
@@ -46,17 +47,20 @@ export class CellRunner {
   readonly #profile: CellProfile;
   readonly #onApply?: () => Promise<ApplyResult>;
   readonly #attachments?: AttachmentStore;
+  readonly #jobs: JobService;
 
   constructor(options: {
     name: string;
     apiKey?: string;
     profile: CellProfile;
+    jobs: JobService;
     onApply?: () => Promise<ApplyResult>;
     attachments?: AttachmentStore;
   }) {
     this.#name = options.name;
     this.#apiKey = options.apiKey;
     this.#profile = options.profile;
+    this.#jobs = options.jobs;
     this.#onApply = options.onApply;
     this.#attachments = options.attachments;
   }
@@ -194,6 +198,9 @@ export class CellRunner {
 
     const tools = createCellTools({
       cellRoot,
+      jobs: this.#jobs,
+      sessionId: options.session.id,
+      ...(options.turnId === undefined ? {} : { turnId: options.turnId }),
       ...(this.#onApply === undefined ? {} : { onApply: this.#onApply }),
       ...(this.#attachments === undefined ? {} : { attachments: this.#attachments })
     });

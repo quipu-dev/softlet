@@ -5,11 +5,13 @@ import type {
   Config,
   Defaults,
   Item,
+  JobSummary,
   ModelProfile,
   ModelTestResult,
   SessionSummary
 } from "../api.js";
 import { Chat } from "../components/Chat.js";
+import { Jobs } from "../components/Jobs.js";
 import { Sessions } from "../components/Sessions.js";
 import { FloatingBall } from "./FloatingBall.js";
 import { Overlay, type ShellTab } from "./Overlay.js";
@@ -47,7 +49,7 @@ function readOpen(): boolean {
 function readTab(): ShellTab {
   try {
     const value = sessionStorage.getItem(STORAGE.tab);
-    return value === "sessions" || value === "settings" ? value : "chat";
+    return value === "sessions" || value === "jobs" || value === "settings" ? value : "chat";
   } catch {
     return "chat";
   }
@@ -97,6 +99,13 @@ export type CellShellProps = {
     onNew: () => Promise<void>;
     onDelete: (id: string) => Promise<void>;
   };
+  jobs: {
+    jobs: JobSummary[];
+    /** Shell foreground budget, shown in the empty state. */
+    foregroundSeconds: number;
+    onStop: (id: string) => Promise<void>;
+    onClear: () => Promise<void>;
+  };
   /** The one thing the host has to say, shown by the ball and the panel. */
   status: HostStatus;
   /** Re-read `/api/config` when the settings tab opens. */
@@ -116,6 +125,7 @@ export function CellShell(props: CellShellProps) {
   const [open, setOpen] = useState(readOpen);
   const [tab, setTab] = useState<ShellTab>(readTab);
   const [theme, setTheme] = useState<Theme>(readTheme);
+  const [focusJob, setFocusJob] = useState<string | undefined>(undefined);
   const [mounted, setMounted] = useState(false);
   const viewport = useViewport();
   const dock = useDock(useCallback(() => setOpen((current) => !current), []));
@@ -146,12 +156,20 @@ export function CellShell(props: CellShellProps) {
     setTab("chat");
   };
 
+  /** A transcript row asked to see its job: show the tab and expand that row. */
+  const openJob = (id: string): void => {
+    setFocusJob(id);
+    setTab("jobs");
+  };
+
+  const runningJobs = props.jobs.jobs.filter((job) => job.status === "running" || job.status === "stopping").length;
+
   if (!mounted) return null;
 
   const panelStyle = dockStyle(dock.state, viewport);
   return createPortal(
     <div className="cell-layer" style={panelStyle}>
-      <FloatingBall open={open} dock={dock} status={props.status} />
+      <FloatingBall open={open} dock={dock} status={props.status} runningJobs={runningJobs} />
       <Overlay
         open={open}
         tab={tab}
@@ -173,6 +191,7 @@ export function CellShell(props: CellShellProps) {
             onSend={props.chat.onSend}
             onStop={props.chat.onStop}
             onResume={props.chat.onResume}
+            onOpenJob={openJob}
           />
         }
         sessions={
@@ -184,6 +203,18 @@ export function CellShell(props: CellShellProps) {
             onDelete={props.sessions.onDelete}
           />
         }
+        jobs={
+          <Jobs
+            jobs={props.jobs.jobs}
+            active={open && tab === "jobs"}
+            foregroundSeconds={props.jobs.foregroundSeconds}
+            {...(focusJob === undefined ? {} : { focusId: focusJob })}
+            onFocusConsumed={() => setFocusJob(undefined)}
+            onStop={props.jobs.onStop}
+            onClear={props.jobs.onClear}
+          />
+        }
+        jobsRunning={runningJobs}
         settings={
           <SettingsPane
             config={props.config}
@@ -197,6 +228,7 @@ export function CellShell(props: CellShellProps) {
             onTest={props.onTestModel}
             onRestart={props.onRestart}
             onReloadSystem={props.onReloadSystem}
+            runningJobs={runningJobs}
           />
         }
         usage={<UsageBar items={props.chat.items} contextWindow={props.config?.contextWindow} />}

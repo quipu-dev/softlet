@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Item } from "./api.js";
 import {
+  backgroundReceiptOf,
   formatDuration,
   groupTurns,
   latestCompletedParagraphFirstLine,
@@ -200,5 +201,19 @@ describe("duration", () => {
     expect(formatDuration(850)).toBe("850ms");
     expect(formatDuration(1234)).toBe("1.2s");
     expect(formatDuration(65_000)).toBe("1m5s");
+  });
+});
+
+describe("background receipts", () => {
+  it("recognises a shell result that left a job running", () => {
+    const receipt = backgroundReceiptOf('{"background":true,"jobId":"job-abc-1","pid":42,"tail":"x"}');
+    expect(receipt).toEqual({ jobId: "job-abc-1", pid: 42, tail: "x" });
+  });
+
+  it("ignores ordinary results and malformed receipts", () => {
+    expect(backgroundReceiptOf('{"exitCode":0,"stdout":"ok"}')).toBeUndefined();
+    expect(backgroundReceiptOf('{"background":true}')).toBeUndefined();
+    expect(backgroundReceiptOf('{"background":true,"jobId":')).toBeUndefined();
+    expect(backgroundReceiptOf(undefined)).toBeUndefined();
   });
 });
