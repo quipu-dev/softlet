@@ -222,6 +222,7 @@ async function startCell(): Promise<{ child: ChildProcess; port: number }> {
     env: {
       ...process.env,
       SOFTLET_CREDENTIALS: join(CELL, ".no-credentials"),
+      SOFTLET_CONFIG_HOME: join(CELL, ".no-config-home"),
       DEEPSEEK_API_KEY: key ?? ""
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -262,7 +263,12 @@ function runOnce(): Promise<{ code: number | null; stderr: string }> {
   return new Promise((done) => {
     const runChild = spawn(process.execPath, ["start.js"], {
       cwd: CELL,
-      env: { ...process.env, SOFTLET_CREDENTIALS: join(CELL, ".no-credentials"), DEEPSEEK_API_KEY: "" },
+      env: {
+        ...process.env,
+        SOFTLET_CREDENTIALS: join(CELL, ".no-credentials"),
+        SOFTLET_CONFIG_HOME: join(CELL, ".no-config-home"),
+        DEEPSEEK_API_KEY: ""
+      },
       stdio: ["ignore", "ignore", "pipe"]
     });
     let stderr = "";

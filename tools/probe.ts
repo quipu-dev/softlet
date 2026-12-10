@@ -332,7 +332,13 @@ function prepareCell(cell: string, fakePort: number): void {
   writeFileSync(join(cell, "probe-dot.png"), PNG);
   // The model profile is local config, not part of the cell's identity.
   const config = {
-    model: { provider: "deepseek", baseURL: `http://127.0.0.1:${fakePort}`, model: "probe", reasoning: "off" }
+    model: {
+      provider: "probe",
+      baseURL: `http://127.0.0.1:${fakePort}`,
+      model: "probe",
+      reasoning: "off",
+      apiKeyEnv: "DEEPSEEK_API_KEY"
+    }
   };
   writeFileSync(join(cell, "config.json"), `${JSON.stringify(config, null, 2)}\n`);
 }
@@ -377,7 +383,11 @@ try {
     prepareCell(cell, fakePort);
     child = spawn(process.execPath, ["start.js"], {
       cwd: cell,
-      env: { ...process.env, DEEPSEEK_API_KEY: "probe-key" },
+      env: {
+        ...process.env,
+        SOFTLET_CONFIG_HOME: join(parent, "config-home"),
+        DEEPSEEK_API_KEY: "probe-key"
+      },
       stdio: ["ignore", "pipe", "pipe"],
       detached: true
     });
@@ -398,6 +408,7 @@ try {
         ...process.env,
         SOFTLET_CELL_ROOT: cell,
         SOFTLET_HOME: join(cell, "data"),
+        SOFTLET_CONFIG_HOME: join(cell, ".config-home"),
         DEEPSEEK_API_KEY: "probe-key",
         PORT: "0"
       },
@@ -623,6 +634,7 @@ try {
         ...process.env,
         SOFTLET_CELL_ROOT: cell,
         SOFTLET_HOME: join(cell, "data"),
+        SOFTLET_CONFIG_HOME: join(cell, ".config-home"),
         DEEPSEEK_API_KEY: "probe-key",
         PORT: "0"
       },

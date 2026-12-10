@@ -1,8 +1,14 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_MODEL_PROFILE } from "@softlet/planner";
-import { readConfig, resolveProfile, writeConfigModel, writeConfigPort } from "./config.js";
+import { DEFAULT_MODEL_PROFILE, type ModelProfile } from "@softlet/planner";
+import {
+  clearConfigModel,
+  readConfig,
+  resolveCellProfile,
+  writeConfigModel,
+  writeConfigPort
+} from "./config.js";
 
 const scratch = join(process.cwd(), "tmp");
 const directories: string[] = [];
@@ -20,6 +26,18 @@ function temporaryConfig(): string {
   directories.push(directory);
   return join(directory, "config.json");
 }
+
+const machineProfile: ModelProfile = {
+  provider: "tencent-tokenhub",
+  baseURL: "https://tokenhub.example/plan/v3",
+  model: "deepseek-v4.1-flash",
+  reasoning: "on",
+  reasoningEffort: "low",
+  apiKeyEnv: "TENCENT_TOKENHUB_API_KEY",
+  contextWindow: 1_000_000,
+  maxOutputTokens: 64_000,
+  inputModalities: ["text", "image"]
+};
 
 describe("local config", () => {
   it("treats a missing file as the defaults", () => {
@@ -40,38 +58,71 @@ describe("local config", () => {
     expect(readConfig(file)).toEqual({});
   });
 
-  it("merges a partial profile over the defaults", () => {
-    expect(resolveProfile({ model: { model: "deepseek-chat" } })).toEqual({
-      ...DEFAULT_MODEL_PROFILE,
-      model: "deepseek-chat"
+  it("uses the code default when no cell pin and no machine default exist", () => {
+    expect(resolveCellProfile({})).toEqual({ profile: DEFAULT_MODEL_PROFILE, source: "code" });
+  });
+
+  it("follows the machine default when the cell pins nothing", () => {
+    expect(resolveCellProfile({}, { profile: machineProfile })).toEqual({
+      profile: machineProfile,
+      source: "machine"
     });
   });
 
-  it("falls back to the defaults when the profile is invalid", () => {
-    vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    expect(resolveProfile({ model: { model: "" } })).toEqual(DEFAULT_MODEL_PROFILE);
+  it("surfaces an invalid machine default instead of falling back to official", () => {
+    expect(resolveCellProfile({}, { error: "settings.json: defaultModel 缺失" })).toEqual({
+      profile: DEFAULT_MODEL_PROFILE,
+      source: "code",
+      error: "settings.json: defaultModel 缺失"
+    });
   });
 
-  it("writes the profile without dropping the port", () => {
+  it("treats a complete cell profile as a pin over the machine default", () => {
+    const pin = { ...machineProfile, model: "deepseek-v4-pro", reasoning: "off" as const, reasoningEffort: undefined };
+    expect(resolveCellProfile({ model: pin }, { profile: machineProfile })).toEqual({
+      profile: {
+        provider: "tencent-tokenhub",
+        baseURL: "https://tokenhub.example/plan/v3",
+        model: "deepseek-v4-pro",
+        reasoning: "off",
+        apiKeyEnv: "TENCENT_TOKENHUB_API_KEY",
+        contextWindow: 1_000_000,
+        maxOutputTokens: 64_000,
+        inputModalities: ["text", "image"]
+      },
+      source: "cell"
+    });
+  });
+
+  it("rejects an incomplete pin rather than merging it with a default route", () => {
+    const resolved = resolveCellProfile({ model: { model: "deepseek-chat" } });
+    expect(resolved.source).toBe("code");
+    expect(resolved.error).toContain("完整 profile");
+  });
+
+  it("writes the profile without dropping the port or unknown fields", () => {
     const file = temporaryConfig();
-    writeFileSync(file, `${JSON.stringify({ port: 4319 }, null, 2)}\n`);
+    writeFileSync(file, `${JSON.stringify({ port: 4319, note: "local" }, null, 2)}\n`);
 
     writeConfigModel(file, {
-      provider: "deepseek",
+      provider: "tencent-tokenhub",
       baseURL: "https://api.example.com/",
       model: "deepseek-chat",
       reasoning: "on",
+      apiKeyEnv: "TENCENT_TOKENHUB_API_KEY",
       temperature: 0.7,
       maxOutputTokens: 1024
     });
 
     expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({
       port: 4319,
+      note: "local",
       model: {
-        provider: "deepseek",
+        provider: "tencent-tokenhub",
         baseURL: "https://api.example.com/",
         model: "deepseek-chat",
         reasoning: "on",
+        apiKeyEnv: "TENCENT_TOKENHUB_API_KEY",
         temperature: 0.7,
         maxOutputTokens: 1024
       }
@@ -88,6 +139,19 @@ describe("local config", () => {
       model: { model: "deepseek-chat" },
       port: 4319
     });
+  });
+
+  it("clears the pin but keeps the port", () => {
+    const file = temporaryConfig();
+    writeFileSync(
+      file,
+      `${JSON.stringify({ port: 4319, model: machineProfile, note: "local" }, null, 2)}\n`
+    );
+
+    clearConfigModel(file);
+
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ port: 4319, note: "local" });
+    expect(resolveCellProfile(readConfig(file), { profile: machineProfile }).source).toBe("machine");
   });
 
   it("creates the file on first pin", () => {

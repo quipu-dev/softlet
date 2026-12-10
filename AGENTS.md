@@ -12,7 +12,7 @@
 - `dist/`：产物根，一个包一个目录；`dist/cell-host/shell/` 是外壳。
 - `data/`：记忆。会话 JSONL 与 `attachments/`（图片附件），明文，可以清空；进 `.gitignore`。
 - `agent.json`：清单（`manifestVersion: 2`），入口 `dist/cell-host/main.js`。
-- `config.json`：本地配置（端口、模型 profile），gitignored；`agent.json` 只放身份与入口契约。
+- `config.json`：本地配置（端口、可选的完整模型 pin），gitignored；`agent.json` 只放身份与入口契约。
 - `start.js`：依赖检查 → 重建过期产物 → 执行入口。
 - `.softlet/`：`run.json`（pid、端口、状态）与 `run.log`（启动器与入口的 stdout/stderr）。可删。
 - `docs/`：`cell-v2.md` 是契约，`adr/` 是决策记录。
@@ -51,7 +51,8 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 
 - 界面分两层。用户说「页面」默认指 `App.tsx` 的 `.stage` 正文，不是浮层里的第四个 tab；只有用户说「浮层 / 面板 / tab」时才去 `ui/shell/`。
 - `App.tsx` 的 `.stage` 要能随时被整个换掉：里面不放 harness 的自述（名字、版本、使用说明、欢迎屏），那些属于设置页；空着的正文才是可改的正文。
-- 端口与模型在 `config.json`（gitignored），`agent.json` 只放身份与入口契约；保存设置不会脏工作树。
+- 端口在 `config.json`（gitignored），`agent.json` 只放身份与入口契约；保存设置不会脏工作树。
+- 模型默认值在文件夹外：`<home>/.config/softlet/models.json`（服务与模型目录）与 `settings.json`（默认 provider/model/thinkingLevel）。cell 的 `config.json` 只放**完整** pin；没有 `model` 就跟随本机默认，半截的 pin 视为错误。
 - 写进去就是当前状态：改 `packages/` 直接生效，写错了再改。
 - 改完 `packages/` 用 `apply` 生效（对话里让 agent 调，或 `POST /api/apply`）；它重建产物并把构建日志返回。页面不自动刷新，只在界面里提示「界面已更新」，由使用者点刷新。
 - 回合是持久的：`turn/start` / `turn/end` 写在会话记录里。`POST /api/restart` 之后，被上一代进程打断的回合会被补一条 `turn/interrupt` 并**自动续跑**（同一回合最多 2 次）；`POST /api/stop` 是**暂停**，不自动续跑，页面给「继续」，也可以 `POST /api/sessions/resume`。
@@ -60,5 +61,6 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 - 没有文件监听：什么时候生效由 agent 决定，不是文件一动就重载。
 - 回合归宿主：页面关掉不会中止正在跑的回合，重开后靠轮询续看；停止是 `POST /api/stop`。每个 session 最多一个回合，不同 session 可以同时跑；重启/崩溃后所有未完成回合都自动续跑，用户停掉的除外。
 - 改 `dist/` 会在下次启动时被源码重建覆盖。
-- 密钥只在文件夹外：环境变量 `DEEPSEEK_API_KEY`，或 `<home>/.config/softlet/credentials.env`。
+- 密钥只在文件夹外：环境变量，或 `<home>/.config/softlet/credentials.env`。profile 用 `apiKeyEnv` 指名变量；指名后取不到就是缺失，**不回落**到 `DEEPSEEK_API_KEY`。
+- 开子 cell 时不要复制父代的 `config.json`，也不要给子代写 `model`；让它跟随本机默认（见 `machines/`），否则子代可能被悄悄 pin 到官方端点。
 - 子代是 peer：`cell:new` 复制出独立的一份，身份由它自己的 `agent.json` 决定，初始提交是它的基线。修复在外部完成——读源码改好，或 `git checkout -- <file>` 回到基线。

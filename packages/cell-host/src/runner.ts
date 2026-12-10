@@ -162,6 +162,7 @@ export class CellRunner {
       baseURL: profile.baseURL,
       model: profile.model,
       reasoning: profile.reasoning,
+      ...(profile.reasoningEffort === undefined ? {} : { reasoningEffort: profile.reasoningEffort }),
       system,
       history,
       ...(profile.temperature === undefined ? {} : { temperature: profile.temperature }),

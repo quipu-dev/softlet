@@ -127,6 +127,7 @@ try {
   const key = live ? readKey() : undefined;
   server = spawnIn(env, {
     SOFTLET_CREDENTIALS: join(cell, "no-credentials"),
+    SOFTLET_CONFIG_HOME: join(cell, "no-config-home"),
     ...(key === undefined ? {} : { DEEPSEEK_API_KEY: key })
   });
   let output = "";

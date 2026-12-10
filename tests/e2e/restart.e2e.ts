@@ -161,7 +161,11 @@ describe("restart", () => {
       const cell = makeCell(SERVING_ENTRY, port);
       const child = spawn(process.execPath, ["start.js"], {
         cwd: cell,
-        env: { ...process.env, DEEPSEEK_API_KEY: "" },
+        env: {
+          ...process.env,
+          SOFTLET_CONFIG_HOME: join(cell, "no-config-home"),
+          DEEPSEEK_API_KEY: ""
+        },
         stdio: ["ignore", "pipe", "pipe"],
         detached: true
       });
@@ -211,7 +215,11 @@ describe("restart", () => {
       const cell = makeCell(LOOPING_ENTRY, port);
       const child = spawn(process.execPath, ["start.js"], {
         cwd: cell,
-        env: { ...process.env, DEEPSEEK_API_KEY: "" },
+        env: {
+          ...process.env,
+          SOFTLET_CONFIG_HOME: join(cell, "no-config-home"),
+          DEEPSEEK_API_KEY: ""
+        },
         stdio: ["ignore", "pipe", "pipe"],
         detached: true
       });

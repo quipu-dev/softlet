@@ -1,14 +1,31 @@
-/** Provider-neutral model selection shared by hosts and cells. */
-export type ModelProvider = "deepseek";
+/**
+ * Provider-neutral model selection shared by hosts and cells.
+ *
+ * `provider` names an entry in the machine's `models.json`; the wire adapter is
+ * the same DeepSeek-compatible one for every entry today. Keeping the id in the
+ * profile is what lets a cell pin "which service" without knowing which SDK
+ * speaks to it.
+ */
+export type ModelProvider = string;
 
 /** Tri-state reasoning switch; `auto` leaves the provider default untouched. */
 export type ReasoningMode = "auto" | "on" | "off";
+
+/** DeepSeek-compatible thinking strength, passed as `reasoning_effort`. */
+export type ReasoningEffort = "low" | "medium" | "high" | "max";
 
 export type ModelProfile = {
   provider: ModelProvider;
   baseURL: string;
   model: string;
   reasoning: ReasoningMode;
+  /**
+   * Named environment variable (or `credentials.env` key) that holds the key.
+   * The value never enters a profile or a tracked file.
+   */
+  apiKeyEnv?: string;
+  /** Only meaningful when reasoning is on or auto. */
+  reasoningEffort?: ReasoningEffort;
   temperature?: number;
   maxOutputTokens?: number;
   /**
@@ -28,7 +45,7 @@ export type ModelProfile = {
 export type ModelInputModality = "text" | "image";
 
 export const DEFAULT_MODEL_PROFILE: ModelProfile = {
-  provider: "deepseek",
+  provider: "official",
   baseURL: "https://api.deepseek.com",
   model: "deepseek-flash",
   reasoning: "auto"
@@ -53,6 +70,16 @@ function numberInRange(value: unknown, min: number, max: number, label: string, 
   return value;
 }
 
+/** A provider id is a catalog key: lower-case words joined by hyphens. */
+export function isProviderId(value: string): boolean {
+  return /^[a-z0-9][a-z0-9-]{0,63}$/.test(value);
+}
+
+/** A credential name is an environment-variable-shaped identifier. */
+export function isCredentialName(value: string): boolean {
+  return /^[A-Z][A-Z0-9_]{0,127}$/.test(value);
+}
+
 /**
  * Validate a complete profile. Partial bodies are merged with the current
  * profile by the caller; missing required fields are errors here.
@@ -61,8 +88,8 @@ export function parseModelProfile(value: unknown): ProfileParseResult {
   const record = asRecord(value);
   const errors: string[] = [];
 
-  const provider = record.provider ?? "deepseek";
-  if (provider !== "deepseek") errors.push(`不支持的 provider：${String(provider)}`);
+  const provider = typeof record.provider === "string" ? record.provider.trim() : "official";
+  if (!isProviderId(provider)) errors.push("provider 必须是小写字母、数字和连字符，且以字母或数字开头");
 
   const baseURL = typeof record.baseURL === "string" ? record.baseURL.trim().replace(/\/+$/, "") : "";
   if (baseURL === "") {
@@ -83,6 +110,24 @@ export function parseModelProfile(value: unknown): ProfileParseResult {
   const reasoning = record.reasoning ?? "auto";
   if (reasoning !== "auto" && reasoning !== "on" && reasoning !== "off") {
     errors.push("reasoning 必须是 auto / on / off");
+  }
+
+  const reasoningEffort = record.reasoningEffort;
+  if (
+    reasoningEffort !== undefined &&
+    reasoningEffort !== "low" &&
+    reasoningEffort !== "medium" &&
+    reasoningEffort !== "high" &&
+    reasoningEffort !== "max"
+  ) {
+    errors.push("reasoningEffort 必须是 low / medium / high / max");
+  }
+
+  const apiKeyEnv = record.apiKeyEnv;
+  if (apiKeyEnv !== undefined) {
+    if (typeof apiKeyEnv !== "string" || !isCredentialName(apiKeyEnv.trim())) {
+      errors.push("apiKeyEnv 必须是形如 TENCENT_TOKENHUB_API_KEY 的变量名");
+    }
   }
 
   const temperature = numberInRange(record.temperature, 0, 2, "temperature", errors);
@@ -108,10 +153,12 @@ export function parseModelProfile(value: unknown): ProfileParseResult {
   return {
     ok: true,
     profile: {
-      provider: "deepseek",
+      provider,
       baseURL,
       model,
       reasoning: reasoning as ReasoningMode,
+      ...(typeof apiKeyEnv === "string" ? { apiKeyEnv: apiKeyEnv.trim() } : {}),
+      ...(reasoningEffort === undefined ? {} : { reasoningEffort: reasoningEffort as ReasoningEffort }),
       ...(temperature === undefined ? {} : { temperature }),
       ...(maxOutputTokens === undefined ? {} : { maxOutputTokens: Math.round(maxOutputTokens) }),
       ...(contextWindow === undefined ? {} : { contextWindow: Math.round(contextWindow) }),

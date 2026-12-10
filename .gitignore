@@ -11,6 +11,9 @@ data/
 # local config (port, model) — not part of the software
 /config.json
 
+# local machine resources (models.json / settings.json live outside the cell)
+/machines/
+
 # local secrets
 .env
 .env.*

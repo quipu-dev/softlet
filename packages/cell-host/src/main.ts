@@ -11,14 +11,33 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createServer as createNetServer } from "node:net";
 import { promisify } from "node:util";
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createSession, currentSession, deleteSession, listSessions, openSession, selectSession, type SessionFile } from "@softlet/session";
 import { parseModelProfile } from "@softlet/planner";
 import { historyItems } from "./history.js";
 import { listModels, parsePort, readManifest, type CellManifest } from "./models.js";
-import { configPath, readConfig, resolveProfile, writeConfigModel, writeConfigPort, type CellConfig } from "./config.js";
+import {
+  clearConfigModel,
+  configPath,
+  readConfig,
+  resolveCellProfile,
+  writeConfigModel,
+  writeConfigPort,
+  type CellConfig,
+  type ProfileSource
+} from "./config.js";
+import {
+  checkSelection,
+  configHome,
+  readCatalog,
+  readMachineDefault,
+  readSettings,
+  writeMachineSettings,
+  type MachineDefault,
+  type ThinkingLevel
+} from "./machine.js";
+import { credentialName, resolveCredential, type Credential } from "./credentials.js";
 import { CellRunner, type CellProfile } from "./runner.js";
 import { isOpen, isResumable, lastTurn, MAX_AUTO_RESUME, type TurnState } from "./turn.js";
 import { buildContract } from "./contract.js";
@@ -85,9 +104,16 @@ async function portIsFree(port: number): Promise<boolean> {
   });
 }
 
-let profile: CellProfile = resolveProfile(localConfig);
-
-const apiKey = readApiKey();
+const configHomePath = configHome();
+let machine: MachineDefault = readMachineDefault(configHomePath);
+let resolution = resolveCellProfile(localConfig, machine);
+let profile: CellProfile = resolution.profile;
+/** Where the active profile came from; `code` means the built-in official route. */
+let modelSource: ProfileSource = resolution.source;
+/** Present when the machine default or the cell pin cannot be used. */
+let profileError: string | undefined = resolution.error;
+let credential: Credential = resolveCredential(profile, configHomePath);
+let apiKey = credential.value;
 const run = promisify(execFile);
 /** Bumped after a successful rebuild; the page watches it and reloads. */
 let revision = 0;
@@ -167,13 +193,58 @@ function rebuildRunner(): void {
 }
 
 /**
+ * Re-read the key for the active profile. Running this before every turn is
+ * what makes an exported variable or a freshly written `credentials.env`
+ * visible without a restart; a saved profile only takes effect this way too.
+ */
+function refreshCredential(): void {
+  if (profileError !== undefined) {
+    // Never show the official key as "configured" when the selected profile is
+    // unusable: the host is not going to use it.
+    credential = { status: "missing", source: "none", message: profileError };
+    apiKey = undefined;
+    rebuildRunner();
+    return;
+  }
+  credential = resolveCredential(profile, configHomePath);
+  apiKey = credential.value;
+  rebuildRunner();
+}
+
+/** Re-read the cell pin and the machine default, then the key. */
+function refreshModel(): void {
+  localConfig = readConfig(localConfigPath);
+  machine = readMachineDefault(configHomePath);
+  resolution = resolveCellProfile(localConfig, machine);
+  profile = resolution.profile;
+  modelSource = resolution.source;
+  profileError = resolution.error;
+  refreshCredential();
+}
+
+/** Chat is possible only when the profile resolved and its named key exists. */
+function modelReady(): boolean {
+  return profileError === undefined && apiKey !== undefined;
+}
+
+/** The human-readable reason chat is off, or undefined when it is on. */
+function modelUnavailable(): string | undefined {
+  if (profileError !== undefined) return profileError;
+  if (apiKey === undefined) {
+    return credential.message ?? (credential.name === undefined ? "模型 profile 不可用" : `缺少密钥 ${credential.name}`);
+  }
+  return undefined;
+}
+
+/**
  * Continue an interrupted turn, without a reader attached. Events are still
  * recorded in the session, so a page that polls `/api/history` sees the run.
  *
  * Every open turn gets its own task; one failure must not stop the others.
  */
 async function resumeTurn(file: SessionFile, turn: TurnState): Promise<void> {
-  if (turns.has(file.id) || !runner.ready) return;
+  refreshCredential();
+  if (turns.has(file.id) || !modelReady()) return;
   const controller = new AbortController();
   turns.set(file.id, { controller, turnId: turn.turnId, startedAt: Date.now() });
   try {
@@ -252,10 +323,11 @@ async function reclaimInterruptedTurns(): Promise<void> {
       );
       continue;
     }
-    if (!runner.ready) {
+    refreshCredential();
+    if (!modelReady()) {
       file.append(
         "message/notice",
-        { text: "自动续跑跳过：没有配置 API key。" },
+        { text: `自动续跑跳过：${modelUnavailable() ?? "模型不可用"}` },
         { eventId: `${turn.turnId}:resume-no-key` }
       );
       continue;
@@ -367,24 +439,6 @@ function serveFile(file: string | undefined, res: ServerResponse): void {
   createReadStream(file).pipe(res);
 }
 
-function readApiKey(): string | undefined {
-  if (typeof process.env.DEEPSEEK_API_KEY === "string" && process.env.DEEPSEEK_API_KEY !== "") {
-    return process.env.DEEPSEEK_API_KEY;
-  }
-  const file = process.env.SOFTLET_CREDENTIALS ?? join(homedir(), ".config", "softlet", "credentials.env");
-  if (!existsSync(file)) return undefined;
-  for (const raw of readFileSync(file, "utf8").split("\n")) {
-    const line = raw.trim();
-    if (line === "" || line.startsWith("#")) continue;
-    const index = line.indexOf("=");
-    if (index <= 0) continue;
-    if (line.slice(0, index).trim() !== "DEEPSEEK_API_KEY") continue;
-    const value = line.slice(index + 1).trim();
-    if (value !== "") return value;
-  }
-  return undefined;
-}
-
 /** Which prompt this session froze, and whether the files moved since. */
 function systemInfo(): { hash?: string; frozenAt?: number; stale: boolean } {
   const frozen = frozenPrompt(session);
@@ -398,7 +452,9 @@ function systemInfo(): { hash?: string; frozenAt?: number; stale: boolean } {
 }
 
 async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
-  if (!runner.ready) throw new HttpError(503, "no_api_key");
+  refreshCredential();
+  const unavailable = modelUnavailable();
+  if (unavailable !== undefined) throw new HttpError(503, unavailable);
 
   const body = await readJson(req);
   const target = sessionOf(body?.session);
@@ -458,13 +514,21 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (req.method !== "GET" && req.method !== "HEAD") assertSameOrigin(req);
 
   if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/api/health")) {
+    refreshCredential();
+    const ready = modelReady();
     send(res, 200, {
       ok: true,
       cell: manifest.name,
       version: manifest.version ?? "0.1.0",
-      planner: runner.ready ? "ai" : "none",
-      model: runner.ready ? profile.model : undefined,
-      key: apiKey === undefined ? "missing" : "configured",
+      planner: ready ? "ai" : "none",
+      model: ready ? profile.model : undefined,
+      ...(profileError === undefined
+        ? { provider: profile.provider, baseURL: profile.baseURL }
+        : {}),
+      modelSource,
+      key: credential.status,
+      keyName: credential.name,
+      ...(profileError === undefined ? {} : { error: profileError }),
       tools: [...CELL_TOOL_NAMES],
       revision,
       bootId,
@@ -482,25 +546,84 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   }
 
   if (req.method === "GET" && url.pathname === "/api/contract") {
+    refreshCredential();
     send(
       res,
       200,
       buildContract({
         name: manifest.name,
         version: manifest.version ?? "0.1.0",
-        ...(runner.ready ? { model: profile.model } : {}),
+        ...(modelReady() ? { model: profile.model } : {}),
         tools: [...CELL_TOOL_NAMES]
       })
     );
     return;
   }
 
+  if (req.method === "GET" && url.pathname === "/api/catalog") {
+    const catalog = readCatalog(configHomePath);
+    const settingsRead = readSettings(configHomePath);
+    const errors = [...catalog.errors, ...(settingsRead.error === undefined ? [] : [settingsRead.error])];
+    send(res, 200, {
+      providers: catalog.providers.map((provider) => {
+        const key = resolveCredential(
+          { baseURL: provider.baseURL, apiKeyEnv: provider.apiKeyEnv },
+          configHomePath
+        );
+        return {
+          id: provider.id,
+          ...(provider.name === undefined ? {} : { name: provider.name }),
+          baseURL: provider.baseURL,
+          apiKeyEnv: provider.apiKeyEnv,
+          key: {
+            status: key.status,
+            source: key.source,
+            ...(key.name === undefined ? {} : { name: key.name })
+          },
+          models: provider.models
+        };
+      }),
+      ...(settingsRead.settings === undefined
+        ? {}
+        : {
+            default: {
+              provider: settingsRead.settings.defaultProvider,
+              model: settingsRead.settings.defaultModel,
+              ...(settingsRead.settings.defaultThinkingLevel === undefined
+                ? {}
+                : { thinkingLevel: settingsRead.settings.defaultThinkingLevel })
+            }
+          }),
+      ...(errors.length === 0 ? {} : { error: errors.join("；") })
+    });
+    return;
+  }
+
   if (req.method === "GET" && url.pathname === "/api/config") {
+    refreshCredential();
     send(res, 200, {
       name: manifest.name,
       version: manifest.version ?? "0.1.0",
       profile,
-      key: apiKey === undefined ? "missing" : "configured",
+      modelSource,
+      key: {
+        status: credential.status,
+        source: credential.source,
+        ...(credential.name === undefined ? {} : { name: credential.name }),
+        ...(credential.message === undefined ? {} : { message: credential.message })
+      },
+      ...(machine.settings === undefined
+        ? {}
+        : {
+            defaults: {
+              provider: machine.settings.defaultProvider,
+              model: machine.settings.defaultModel,
+              ...(machine.settings.defaultThinkingLevel === undefined
+                ? {}
+                : { thinkingLevel: machine.settings.defaultThinkingLevel })
+            }
+          }),
+      ...(profileError === undefined ? {} : { error: profileError }),
       port: localConfig.port,
       actualPort,
       // Declared, not discovered: the provider never reports capacity.
@@ -533,15 +656,71 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = await readJson(req);
     const parsed = parseModelProfile(body?.profile);
     if (!parsed.ok) throw new HttpError(400, parsed.errors.join("；"));
+    if (credentialName(parsed.profile) === undefined) {
+      throw new HttpError(400, "非官方端点必须提供 apiKeyEnv（密钥变量名）");
+    }
     try {
       writeConfigModel(localConfigPath, parsed.profile);
     } catch (error) {
       throw new HttpError(500, `无法写入 config.json：${error instanceof Error ? error.message : String(error)}`);
     }
-    localConfig = readConfig(localConfigPath);
-    profile = parsed.profile;
-    rebuildRunner();
-    send(res, 200, { profile });
+    refreshModel();
+    send(res, 200, {
+      profile,
+      modelSource,
+      key: { status: credential.status, source: credential.source, name: credential.name },
+      ...(profileError === undefined ? {} : { error: profileError })
+    });
+    return;
+  }
+
+  if (req.method === "DELETE" && url.pathname === "/api/model") {
+    try {
+      clearConfigModel(localConfigPath);
+    } catch (error) {
+      throw new HttpError(500, `无法写入 config.json：${error instanceof Error ? error.message : String(error)}`);
+    }
+    refreshModel();
+    send(res, 200, {
+      profile,
+      modelSource,
+      key: { status: credential.status, source: credential.source, name: credential.name },
+      ...(profileError === undefined ? {} : { error: profileError })
+    });
+    return;
+  }
+
+  if (req.method === "PUT" && url.pathname === "/api/defaults") {
+    const body = await readJson(req);
+    const catalog = readCatalog(configHomePath);
+    const level = body?.thinkingLevel as ThinkingLevel | undefined;
+    const checked = checkSelection(catalog, {
+      provider: body?.provider,
+      model: body?.model,
+      ...(level === undefined ? {} : { thinkingLevel: level })
+    });
+    if (!checked.ok) throw new HttpError(400, checked.errors.join("；"));
+    try {
+      writeMachineSettings(configHomePath, {
+        provider: checked.provider.id,
+        model: checked.model.id,
+        ...(level === undefined ? {} : { thinkingLevel: level })
+      });
+    } catch (error) {
+      throw new HttpError(500, `无法写入 settings.json：${error instanceof Error ? error.message : String(error)}`);
+    }
+    refreshModel();
+    send(res, 200, {
+      defaults: {
+        provider: checked.provider.id,
+        model: checked.model.id,
+        ...(level === undefined ? {} : { thinkingLevel: level })
+      },
+      profile,
+      modelSource,
+      key: { status: credential.status, source: credential.source, name: credential.name },
+      ...(profileError === undefined ? {} : { error: profileError })
+    });
     return;
   }
 
@@ -549,14 +728,26 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const body = await readJson(req);
     const parsed = parseModelProfile(body?.profile ?? profile);
     if (!parsed.ok) throw new HttpError(400, parsed.errors.join("；"));
-    if (apiKey === undefined) {
-      send(res, 200, { ok: false, models: [], error: "no_api_key" });
+    const testCredential = resolveCredential(parsed.profile, configHomePath);
+    if (testCredential.value === undefined) {
+      send(res, 200, {
+        ok: false,
+        models: [],
+        error: "no_api_key",
+        ...(testCredential.name === undefined ? {} : { keyName: testCredential.name }),
+        ...(testCredential.message === undefined ? {} : { message: testCredential.message })
+      });
       return;
     }
     const started = Date.now();
     try {
-      const models = await listModels(parsed.profile.baseURL, apiKey);
-      send(res, 200, { ok: true, models, latencyMs: Date.now() - started });
+      const models = await listModels(parsed.profile.baseURL, testCredential.value);
+      send(res, 200, {
+        ok: true,
+        models,
+        latencyMs: Date.now() - started,
+        ...(testCredential.name === undefined ? {} : { keyName: testCredential.name })
+      });
     } catch (error) {
       send(res, 200, {
         ok: false,
@@ -780,7 +971,9 @@ server.listen(port, "127.0.0.1", () => {
     `${JSON.stringify({ ...previous, state: "listening", pid: process.pid, port: actual, startedAt: new Date().toISOString() }, null, 2)}\n`
   );
   console.log(`cell ${manifest.name} on http://127.0.0.1:${actual}`);
-  if (!runner.ready) console.warn("model: no API key; chat is disabled until DEEPSEEK_API_KEY is set");
+  const modelProblem = modelUnavailable();
+  if (modelProblem !== undefined) console.warn(`model: ${modelProblem}; chat is disabled`);
+  else console.log(`model: ${profile.provider}/${profile.model} (${modelSource})`);
   // A turn the previous process did not finish is closed with a reason here,
   // and continued when it was cut off rather than stopped.
   setTimeout(() => {

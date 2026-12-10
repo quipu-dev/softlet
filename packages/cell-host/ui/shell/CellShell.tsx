@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
+  Catalog,
   Config,
+  Defaults,
   Item,
   ModelProfile,
   ModelTestResult,
@@ -76,6 +78,7 @@ function useViewport(): Viewport {
 
 export type CellShellProps = {
   config?: Config;
+  catalog?: Catalog;
   chat: {
     sessionId: string;
     items: Item[];
@@ -101,6 +104,8 @@ export type CellShellProps = {
   onReloadSystem: () => Promise<{ changed: boolean }>;
   onReload: () => void;
   onSaveModel: (profile: ModelProfile) => Promise<ModelProfile>;
+  onFollowDefault: () => Promise<ModelProfile>;
+  onSaveDefaults: (defaults: Defaults) => Promise<void>;
   onSavePort: (port: number) => Promise<number>;
   onTestModel: (profile: ModelProfile) => Promise<ModelTestResult>;
   onRestart: () => Promise<void>;
@@ -181,9 +186,12 @@ export function CellShell(props: CellShellProps) {
         settings={
           <SettingsPane
             config={props.config}
+            catalog={props.catalog}
             theme={theme}
             onTheme={setTheme}
             onSave={props.onSaveModel}
+            onFollowDefault={props.onFollowDefault}
+            onSaveDefaults={props.onSaveDefaults}
             onSavePort={props.onSavePort}
             onTest={props.onTestModel}
             onRestart={props.onRestart}

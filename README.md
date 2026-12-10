@@ -25,10 +25,12 @@ directory and no instance manager — the folder is the software.
   turn. Clicking outside the floating layer does not dismiss it; the `×` does.
 - **会话**: several sessions per cell, switchable and deletable. Sessions are
   memory, not software state — switching never changes the sources.
-- **设置**: the third tab edits the DeepSeek model profile (model, thinking,
-  base URL, temperature, max output tokens), tests the connection, switches the
-  theme, and offers *退出并重建* for the loop of editing `packages/`. The
-  profile lives in `config.json`; the key stays outside the folder.
+- **设置**: the third tab picks a provider/model from the machine catalog,
+  edits the profile (thinking strength, base URL, temperature, max output
+  tokens), tests the connection, switches the theme, and offers *退出并重建*
+  for the loop of editing `packages/`. Defaults live outside the folder in
+  `~/.config/softlet/models.json` + `settings.json`; `config.json` only holds a
+  complete pin. The key stays outside the folder.
 - **编辑**: the tools (`read`, `write`, `edit`, `shell`, `apply`) work on the
   whole cell. Writes land immediately; there is no candidate, no approval, no
   rollback. `apply` rebuilds the artifacts and the page offers a refresh — the
@@ -38,6 +40,7 @@ directory and no instance manager — the folder is the software.
 
 ```sh
 pnpm cell:new <dir> --name first          # copy this cell's git view; install its deps there
+# the child has no model pin, so it follows this machine's ~/.config/softlet defaults
 pnpm cell:check <dir> [--live]            # contract + boot (+ real model turns)
 pnpm cell:detach <dir>                    # copy elsewhere, mask this repo, prove it lives
 ```

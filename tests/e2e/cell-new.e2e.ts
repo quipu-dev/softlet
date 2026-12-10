@@ -93,6 +93,7 @@ describe("cell:new", () => {
         env: {
           ...process.env,
           SOFTLET_CREDENTIALS: join(target, ".no-credentials"),
+          SOFTLET_CONFIG_HOME: join(target, ".no-config-home"),
           DEEPSEEK_API_KEY: ""
         },
         stdio: ["ignore", "pipe", "pipe"],

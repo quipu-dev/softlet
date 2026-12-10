@@ -16,7 +16,7 @@ import {
   type ToolDescription
 } from "@softlet/kernel";
 import { currentRunSignal } from "./signal.js";
-import type { ReasoningMode } from "./profile.js";
+import type { ReasoningEffort, ReasoningMode } from "./profile.js";
 
 export type ConversationToolCall = { id: string; name: string; arguments: JsonObject };
 
@@ -167,6 +167,7 @@ export type ConversationPlannerOptions = {
   system: string;
   history: readonly ConversationMessage[];
   reasoning?: ReasoningMode;
+  reasoningEffort?: ReasoningEffort;
   temperature?: number;
   maxOutputTokens?: number;
   maxRetries?: number;
@@ -346,7 +347,18 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
         abortSignal: currentRunSignal(),
         ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
         ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
-        ...(thinking === undefined ? {} : { providerOptions: { deepseek: { thinking: { type: thinking } } } })
+        ...(thinking === undefined && options.reasoningEffort === undefined
+          ? {}
+          : {
+              providerOptions: {
+                deepseek: {
+                  ...(thinking === undefined ? {} : { thinking: { type: thinking } }),
+                  ...(options.reasoningEffort === undefined || thinking === "disabled"
+                    ? {}
+                    : { reasoningEffort: options.reasoningEffort })
+                }
+              }
+            })
       });
 
       for await (const part of result.fullStream) {
@@ -545,6 +557,7 @@ export type DeepSeekConversationPlannerOptions = {
   system: string;
   history: readonly ConversationMessage[];
   reasoning?: ReasoningMode;
+  reasoningEffort?: ReasoningEffort;
   temperature?: number;
   maxOutputTokens?: number;
   onRecord?: (record: ConversationRecord) => void;
@@ -565,6 +578,7 @@ export function createDeepSeekConversationPlanner(options: DeepSeekConversationP
     system: options.system,
     history: options.history,
     ...(options.reasoning === undefined ? {} : { reasoning: options.reasoning }),
+    ...(options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort }),
     ...(options.temperature === undefined ? {} : { temperature: options.temperature }),
     ...(options.maxOutputTokens === undefined ? {} : { maxOutputTokens: options.maxOutputTokens }),
     ...(options.onRecord === undefined ? {} : { onRecord: options.onRecord }),

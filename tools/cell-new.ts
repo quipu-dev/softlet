@@ -29,7 +29,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  * memory. Only the first path segment counts — a `dist/` inside `node_modules`
  * is that dependency's source, not a build artifact.
  */
-const DROPPED = [".git", ".tmp", "tmp", "coverage", "dist", ".softlet", "data"];
+const DROPPED = [".git", ".tmp", "tmp", "coverage", "dist", ".softlet", "data", "machines"];
 
 const IGNORE = `node_modules/
 dist/
@@ -41,6 +41,9 @@ tmp/
 .tmp/
 data/
 /config.json
+
+# local machine resources
+/machines/
 
 # local secrets
 .env

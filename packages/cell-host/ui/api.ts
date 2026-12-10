@@ -6,7 +6,12 @@ export type Health = {
   version: string;
   planner: string;
   model?: string;
+  provider?: string;
+  baseURL?: string;
+  modelSource?: "cell" | "machine" | "code";
   key: "configured" | "missing";
+  keyName?: string;
+  error?: string;
   tools: string[];
   revision?: number;
   /** The current session has an active turn. */
@@ -18,8 +23,11 @@ export type Health = {
   bootId?: string;
 };
 
-export type ModelProvider = "deepseek";
+export type ModelProvider = string;
 export type ReasoningMode = "auto" | "on" | "off";
+export type ReasoningEffort = "low" | "medium" | "high" | "max";
+/** The level `settings.json` accepts; `on` is a per-cell override, not a default. */
+export type ThinkingLevel = "auto" | "off" | "low" | "medium" | "high" | "max";
 /** What a model accepts besides text. Omitted means the host assumes images work. */
 export type ModelInputModality = "text" | "image";
 
@@ -28,6 +36,9 @@ export type ModelProfile = {
   baseURL: string;
   model: string;
   reasoning: ReasoningMode;
+  /** Variable name, never the value. */
+  apiKeyEnv?: string;
+  reasoningEffort?: ReasoningEffort;
   temperature?: number;
   maxOutputTokens?: number;
   /** Declared context capacity; the provider never reports it. */
@@ -36,18 +47,61 @@ export type ModelProfile = {
   inputModalities?: ModelInputModality[];
 };
 
+export type KeyState = {
+  status: "configured" | "missing";
+  source: "env" | "file" | "none";
+  name?: string;
+  message?: string;
+};
+
+export type Defaults = {
+  provider: string;
+  model: string;
+  thinkingLevel?: ThinkingLevel;
+};
+
+export type CatalogModel = {
+  id: string;
+  name?: string;
+  reasoning?: boolean;
+  inputModalities?: ModelInputModality[];
+  contextWindow?: number;
+  maxOutputTokens?: number;
+};
+
+export type CatalogProvider = {
+  id: string;
+  name?: string;
+  baseURL: string;
+  apiKeyEnv: string;
+  key: { status: "configured" | "missing"; source: "env" | "file" | "none"; name?: string };
+  models: CatalogModel[];
+};
+
+export type Catalog = {
+  providers: CatalogProvider[];
+  default?: Defaults;
+  error?: string;
+};
+
 export type ModelTestResult = {
   ok: boolean;
   models: string[];
   latencyMs?: number;
   error?: string;
+  keyName?: string;
+  message?: string;
 };
 
 export type Config = {
   name: string;
   version: string;
   profile: ModelProfile;
-  key: "configured" | "missing";
+  modelSource: "cell" | "machine" | "code";
+  key: KeyState;
+  defaults?: Defaults;
+  /** Present when the machine default or the cell pin cannot be used. */
+  error?: string;
   /** The port pinned in `agent.json`, when one is. */
   port?: number;
   /** Port this process is listening on right now. */
@@ -176,6 +230,20 @@ export async function putJson<T>(url: string, body?: unknown): Promise<T> {
 
 export async function saveModel(profile: ModelProfile): Promise<{ profile: ModelProfile }> {
   return putJson<{ profile: ModelProfile }>("/api/model", { profile });
+}
+
+/** Drop the cell pin so this cell follows the machine default again. */
+export async function followDefault(): Promise<{ profile: ModelProfile; modelSource: string }> {
+  return requestJson<{ profile: ModelProfile; modelSource: string }>("DELETE", "/api/model");
+}
+
+/** Write the machine default; affects cells that do not pin a profile. */
+export async function saveDefaults(defaults: Defaults): Promise<{ defaults: Defaults }> {
+  return putJson<{ defaults: Defaults }>("/api/defaults", defaults);
+}
+
+export async function getCatalog(): Promise<Catalog> {
+  return getJson<Catalog>("/api/catalog");
 }
 
 /** Pin the port `agent.json` starts on; it takes effect on the next restart. */

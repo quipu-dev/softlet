@@ -1,14 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  followDefault as followDefaultRequest,
+  getCatalog,
   getJson,
   postJson,
   reloadSystem as reloadSystemRequest,
+  saveDefaults as saveDefaultsRequest,
   saveModel as saveModelRequest,
   savePort as savePortRequest,
   streamChat,
   testModel as testModelRequest,
+  type Catalog,
   type ChatEvent,
   type Config,
+  type Defaults,
   type Item,
   type ModelProfile,
   type ModelTestResult,
@@ -87,6 +92,7 @@ function isImage(value: unknown): value is ToolImage {
 
 export function App() {
   const [config, setConfig] = useState<Config | undefined>(undefined);
+  const [catalog, setCatalog] = useState<Catalog | undefined>(undefined);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [current, setCurrent] = useState("");
   const [items, setItems] = useState<Item[]>([]);
@@ -106,7 +112,12 @@ export function App() {
   }, []);
 
   const refreshConfig = useCallback(async () => {
-    setConfig(await getJson<Config>("/api/config").catch(() => undefined));
+    const [next, nextCatalog] = await Promise.all([
+      getJson<Config>("/api/config").catch(() => undefined),
+      getCatalog().catch(() => undefined)
+    ]);
+    setConfig(next);
+    if (nextCatalog !== undefined) setCatalog(nextCatalog);
   }, []);
 
   const loadHistory = useCallback(async () => {
@@ -292,8 +303,19 @@ export function App() {
 
   const saveModel = async (profile: ModelProfile): Promise<ModelProfile> => {
     const body = await saveModelRequest(profile);
-    setConfig((current) => (current === undefined ? current : { ...current, profile: body.profile }));
+    await refreshConfig();
     return body.profile;
+  };
+
+  const followDefault = async (): Promise<ModelProfile> => {
+    const body = await followDefaultRequest();
+    await refreshConfig();
+    return body.profile;
+  };
+
+  const saveDefaults = async (defaults: Defaults): Promise<void> => {
+    await saveDefaultsRequest(defaults);
+    await refreshConfig();
   };
 
   const testModel = (profile: ModelProfile): Promise<ModelTestResult> => testModelRequest(profile);
@@ -327,6 +349,7 @@ export function App() {
 
       <CellShell
         config={config}
+        catalog={catalog}
         chat={{
           sessionId: current,
           items,
@@ -348,6 +371,8 @@ export function App() {
         onReloadSystem={reloadSystem}
         onReload={() => window.location.reload()}
         onSaveModel={saveModel}
+        onFollowDefault={followDefault}
+        onSaveDefaults={saveDefaults}
         onSavePort={savePort}
         onTestModel={testModel}
         onRestart={restart}

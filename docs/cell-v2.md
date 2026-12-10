@@ -38,16 +38,25 @@
 
 ## 本地配置
 
-端口与模型 profile 是这台机器上的选择，不是软件的一部分，存在根目录的 `config.json`（gitignored）：
+端口与模型是这台机器上的选择，不是软件的一部分。模型分三层，只有最后一层在 cell 里：
 
-| 字段 | 含义 |
+| 位置 | 内容 |
 |---|---|
-| `port` | 启动端口；缺省时让系统分配，入口绑定后把实际端口写回 |
-| `model.*` | 模型 profile（`provider/baseURL/model/reasoning/temperature/maxOutputTokens/inputModalities`）；不含密钥 |
+| `<home>/.config/softlet/models.json` | 服务目录：`providers.*` 的 `baseURL`、`apiKeyEnv`、`models` 元数据；不含密钥 |
+| `<home>/.config/softlet/settings.json` | 机器默认：`defaultProvider` / `defaultModel` / `defaultThinkingLevel` |
+| `<cell>/config.json`（gitignored） | `port`；可选的**完整** `model` pin |
 
-解析顺序是「代码默认值 ← `config.json`」；文件缺失或损坏时用默认值并打一行日志。写回只有三条
-路径（首启临时端口的 pin、`PUT /api/port`、`PUT /api/model`），都是原子写，`agent.json` 运行期
-只读。删掉 `config.json` 等于回到默认：模型用默认 profile，端口重新分配。
+解析顺序是「代码默认（官方）← 机器默认 ← cell 的 `config.json.model`」。没有 `model` 的 cell 跟随
+机器默认；有 `model` 就是 pin，必须带 `baseURL` 和 `model`（非官方还要 `apiKeyEnv`），半截的 profile
+视为错误，不拿默认值去补。`settings.json` 存在但选不到 provider/model 时 fail closed：聊天禁用，
+`/health.error` 与 `/api/config.error` 报出原因，**不回落**到官方端点。
+
+密钥只按 profile 的 `apiKeyEnv` 取：先看同名环境变量，再看 `<home>/.config/softlet/credentials.env`；
+指名后取不到就是缺失。只有官方端点且没写 `apiKeyEnv` 时，才用旧的 `DEEPSEEK_API_KEY`。
+
+写回路径（都是原子写，`agent.json` 运行期只读）：首启端口 pin、`PUT /api/port`、`PUT /api/model`
+（写 pin）、`DELETE /api/model`（删 pin，恢复跟随）、`PUT /api/defaults`（写 `settings.json`）。
+删掉 `config.json` 等于跟随机器默认；删掉 `settings.json` 等于回到代码默认（官方）。
 
 旧 cell 的 `agent.json` 里可能还留着 `runtime.port` / `model`（ADR-0032 / 0038 的旧形状）：
 它们不再被读取，启动时打一行警告。迁移就是把这两个字段搬进 `config.json` 并从 `agent.json` 删掉。
@@ -137,14 +146,17 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 
 软件可以选择提供，也可以不提供：
 
-- `GET /health`：还活着吗，以及名字、模型、密钥状态、`revision`、`running`（当前 session）、`runningSessions`、`turns` 与 `bootId`（每次进程启动不同，页面据此判定“换了一代”）；
+- `GET /health`：还活着吗，以及名字、模型、`provider`、`baseURL`、`modelSource`（cell/machine/code）、密钥状态与变量名、`revision`、`running`（当前 session）、`runningSessions`、`turns` 与 `bootId`（每次进程启动不同，页面据此判定“换了一代”）；
 - `GET /api/contract`：这个 cell 的接口事实（协议版本、端点、事件、游标、限制、错误码）；它属于这个软件，不是平台协议；
 - `POST /api/chat` + SSE：对话；body 可带 `session`，缺省落到当前 session；同一 session 已有回合时 409 `session_busy`，不同 session 可以同时运行；
 - `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；history 带 `hasMore`/`nextCursor`，默认返回完整日志，不静默截断；
-- `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、密钥状态、`port`（manifest 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）与 `system`（本会话冻结的提示词 hash/时间，以及磁盘是否已改动），其中 `port` 是 `config.json` 里 pin 的值；
-- `PUT /api/model`：校验并写回 `config.json` 的 `model`；下一轮对话生效。设置页的「图片输入」写的是 `inputModalities`，缺省视为 `["text", "image"]`；
+- `GET /api/catalog`：`models.json` 的 provider/model 目录、每个 provider 的密钥状态（不含值）与机器默认；
+- `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、`modelSource`、密钥状态（`status/name/source`）、机器默认、`error`、`port`（`config.json` 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）与 `system`（本会话冻结的提示词 hash/时间，以及磁盘是否已改动）；
+- `PUT /api/model`：校验并写回 `config.json` 的完整 `model` pin；下一轮对话生效。设置页的「图片输入」写的是 `inputModalities`，缺省视为 `["text", "image"]`；
+- `DELETE /api/model`：删掉 pin，恢复跟随机器默认；
+- `PUT /api/defaults`：校验并写回 `<home>/.config/softlet/settings.json` 的 provider/model/thinkingLevel；影响所有未 pin 的 cell；
 - `PUT /api/port`：校验 1…65535 并探测占用（正在用的那个除外），原子写回 `config.json` 的 `port`，重启后生效；越界 400，被占用 409；
-- `POST /api/model/test`：用当前 profile 请求 `/models`，只测连接，不写配置；
+- `POST /api/model/test`：用请求里的 profile 解析同名密钥并请求 `/models`，只测连接，不写配置；端点不返回模型列表时仍算连通；
 - `POST /api/system/reload`：重新渲染系统提示词并替换本会话的快照，返回 `{changed, hash}`；下一轮生效；
 - `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；构建串行排队，运行中的回合继续使用旧产物，新产物由下一次启动加载；页面靠 `/health.revision` 判断要不要提示刷新；
 - `POST /api/stop`：停止指定（缺省当前）session 的回合；该 session 没有回合在跑时返回 409；

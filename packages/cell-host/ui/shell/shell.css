@@ -148,7 +148,8 @@
 .cell-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 .cell-field > span { color: var(--muted); font-size: 12px; }
 
-.cell-field input {
+.cell-field input,
+.cell-field select {
   width: 100%;
   height: 32px;
   padding: 5px 8px;
@@ -159,7 +160,8 @@
   font: inherit;
 }
 
-.cell-field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.cell-field input:focus-visible,
+.cell-field select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .cell-segmented { display: flex; gap: 4px; }
 
@@ -201,6 +203,9 @@
 .cell-advanced summary:hover { color: var(--fg); }
 
 .cell-note { margin: 0; color: var(--muted); font-size: 12px; }
+.cell-note[data-tone="warn"] { color: var(--warn); }
+
+.cell-inline-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .cell-note-warn { color: var(--warn); }
 
 .cell-settings-actions {

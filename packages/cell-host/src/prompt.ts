@@ -28,7 +28,8 @@ const UNIVERSAL_RULES = [
   "写进去就是当前状态。写错了再改，工具报错会出现在下一轮上下文里。",
   "用中文回答，简短说明做了什么，不要复述工具参数。",
   "失败是反馈：读错误、再决定下一步；不要为了「确认」反复读同一个文件。",
-  "密钥只存在于环境变量或 <home>/.config/softlet/credentials.env，永远不要写进文件夹。"
+  "密钥只存在于环境变量或 <home>/.config/softlet/credentials.env，永远不要写进文件夹。",
+  "模型默认值在 <home>/.config/softlet（models.json + settings.json）；cell 的 config.json 只放完整 pin，没有 model 就跟随本机。"
 ];
 
 const DOCS = [

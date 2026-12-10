@@ -1,9 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type {
+  Catalog,
+  CatalogModel,
+  CatalogProvider,
   Config,
+  Defaults,
   ModelProfile,
   ModelTestResult,
-  ReasoningMode
+  ReasoningEffort,
+  ReasoningMode,
+  ThinkingLevel
 } from "../api.js";
 
 type Theme = "dark" | "light";
@@ -15,20 +21,43 @@ const REASONING_LABELS: Record<ReasoningMode, string> = {
   off: "关闭"
 };
 
+const EFFORT_LABELS: Record<ReasoningEffort, string> = {
+  low: "低",
+  medium: "中",
+  high: "高",
+  max: "最高"
+};
+
+const SOURCE_LABELS: Record<Config["modelSource"], string> = {
+  cell: "本 cell 固定",
+  machine: "跟随本机默认",
+  code: "代码默认（官方端点）"
+};
+
+function keySourceLabel(source: "env" | "file" | "none"): string {
+  return source === "env" ? "环境变量" : source === "file" ? "credentials.env" : "未找到";
+}
+
 export function SettingsPane({
   config,
+  catalog,
   theme,
   onTheme,
   onSave,
+  onFollowDefault,
+  onSaveDefaults,
   onSavePort,
   onTest,
   onRestart,
   onReloadSystem
 }: {
   config?: Config;
+  catalog?: Catalog;
   theme: Theme;
   onTheme: (theme: Theme) => void;
   onSave: (profile: ModelProfile) => Promise<ModelProfile>;
+  onFollowDefault: () => Promise<ModelProfile>;
+  onSaveDefaults: (defaults: Defaults) => Promise<void>;
   onSavePort: (port: number) => Promise<number>;
   onTest: (profile: ModelProfile) => Promise<ModelTestResult>;
   onRestart: () => Promise<void>;
@@ -41,7 +70,7 @@ export function SettingsPane({
   const [savingPort, setSavingPort] = useState(false);
   const [portDraft, setPortDraft] = useState("");
   const [notice, setNotice] = useState<Notice | undefined>(undefined);
-  const [models, setModels] = useState<string[]>([]);
+  const [testedModels, setTestedModels] = useState<string[]>([]);
 
   useEffect(() => {
     if (config === undefined) return;
@@ -63,10 +92,53 @@ export function SettingsPane({
     return () => clearTimeout(timer);
   }, [notice]);
 
+  const providers = catalog?.providers ?? [];
+  const activeProvider = draft === undefined ? undefined : providers.find((entry) => entry.id === draft.provider);
+  const activeModel = activeProvider?.models.find((entry) => entry.id === draft?.model);
+  const supportsReasoning = activeModel?.reasoning !== false;
+
+  const modelOptions = useMemo(() => {
+    const fromCatalog = activeProvider?.models.map((entry) => entry.id) ?? [];
+    return Array.from(new Set([...fromCatalog, ...testedModels]));
+  }, [activeProvider, testedModels]);
+
   const update = (patch: Partial<ModelProfile>): void => {
     setDraft((current) => (current === undefined ? current : { ...current, ...patch }));
     setDirty(true);
     setNotice(undefined);
+  };
+
+  /** Apply a catalog model's metadata; the profile stays editable afterwards. */
+  const modelPatch = (provider: CatalogProvider, model: CatalogModel): Partial<ModelProfile> => ({
+    provider: provider.id,
+    baseURL: provider.baseURL,
+    apiKeyEnv: provider.apiKeyEnv,
+    model: model.id,
+    contextWindow: model.contextWindow,
+    maxOutputTokens: model.maxOutputTokens,
+    inputModalities: model.inputModalities ?? ["text", "image"],
+    ...(model.reasoning === false
+      ? { reasoning: "auto", reasoningEffort: undefined }
+      : {})
+  });
+
+  const chooseProvider = (id: string): void => {
+    const provider = providers.find((entry) => entry.id === id);
+    if (provider === undefined) {
+      update({ provider: id });
+      return;
+    }
+    const model = provider.models.find((entry) => entry.id === draft?.model) ?? provider.models[0];
+    update(model === undefined ? { provider: id, baseURL: provider.baseURL, apiKeyEnv: provider.apiKeyEnv } : modelPatch(provider, model));
+  };
+
+  const chooseModel = (id: string): void => {
+    const model = activeProvider?.models.find((entry) => entry.id === id);
+    if (activeProvider !== undefined && model !== undefined) {
+      update(modelPatch(activeProvider, model));
+      return;
+    }
+    update({ model: id });
   };
 
   const save = async (): Promise<void> => {
@@ -91,15 +163,21 @@ export function SettingsPane({
     setNotice({ text: "测试连接中…", tone: "muted" });
     try {
       const result = await onTest(draft);
-      if (result.models.length > 0) setModels(result.models);
+      if (result.models.length > 0) setTestedModels(result.models);
       setNotice(
         result.ok
           ? {
-              text: `连接正常${result.latencyMs === undefined ? "" : `（${result.latencyMs}ms）`}`,
+              text:
+                result.models.length === 0
+                  ? `连接正常${result.latencyMs === undefined ? "" : `（${result.latencyMs}ms）`}；端点未返回模型列表`
+                  : `连接正常${result.latencyMs === undefined ? "" : `（${result.latencyMs}ms）`}`,
               tone: "ok"
             }
           : {
-              text: `连接失败：${result.error === "no_api_key" ? "未配置密钥" : result.error ?? "未知错误"}`,
+              text:
+                result.error === "no_api_key"
+                  ? `缺少密钥${result.keyName === undefined ? "" : ` ${result.keyName}`}`
+                  : `连接失败：${result.error ?? "未知错误"}`,
               tone: "warn"
             }
       );
@@ -107,6 +185,37 @@ export function SettingsPane({
       setNotice({ text: `连接失败：${messageOf(error)}`, tone: "warn" });
     } finally {
       setTesting(false);
+    }
+  };
+
+  const followDefault = async (): Promise<void> => {
+    if (!window.confirm("恢复跟随本机默认？本 cell 的固定模型会被删除。")) return;
+    setNotice({ text: "恢复中…", tone: "muted" });
+    try {
+      const next = await onFollowDefault();
+      setDraft(next);
+      setDirty(false);
+      setNotice({ text: "已恢复跟随本机默认", tone: "ok" });
+    } catch (error) {
+      setNotice({ text: messageOf(error), tone: "warn" });
+    }
+  };
+
+  const setAsDefault = async (): Promise<void> => {
+    if (draft === undefined) return;
+    if (activeProvider === undefined || activeModel === undefined) {
+      setNotice({ text: "只有 models.json 里的服务/模型能设为本机默认", tone: "warn" });
+      return;
+    }
+    const thinkingLevel: ThinkingLevel =
+      draft.reasoning === "off" ? "off" : draft.reasoningEffort ?? "auto";
+    if (!window.confirm("把这组服务/模型/思考强度设为本机默认？会影响所有未固定的 cell。")) return;
+    setNotice({ text: "写入本机默认…", tone: "muted" });
+    try {
+      await onSaveDefaults({ provider: draft.provider, model: draft.model, thinkingLevel });
+      setNotice({ text: "已设为本机默认", tone: "ok" });
+    } catch (error) {
+      setNotice({ text: messageOf(error), tone: "warn" });
     }
   };
 
@@ -154,6 +263,11 @@ export function SettingsPane({
   const profile = draft;
   /** Omitted means the runtime assumes images work; the switch shows that. */
   const acceptsImages = profile?.inputModalities?.includes("image") ?? true;
+  const defaults = config?.defaults;
+  const keyStale =
+    profile?.apiKeyEnv !== undefined &&
+    config?.key.name !== undefined &&
+    profile.apiKeyEnv !== config.key.name;
   return (
     <div className="cell-settings">
       <div className="cell-settings-body">
@@ -163,21 +277,69 @@ export function SettingsPane({
             <p className="cell-note">读取配置…</p>
           ) : (
             <>
+              {config?.error === undefined ? null : (
+                <p className="cell-note cell-note-warn">模型不可用：{config.error}</p>
+              )}
+
+              <p className="cell-note" data-tone={config?.modelSource === "code" ? "warn" : undefined}>
+                {config === undefined ? "" : SOURCE_LABELS[config.modelSource]}
+                {defaults === undefined
+                  ? "；没有本机默认，使用代码默认"
+                  : `；本机默认：${defaults.provider} / ${defaults.model}${
+                      defaults.thinkingLevel === undefined ? "" : ` / ${defaults.thinkingLevel}`
+                    }`}
+              </p>
+
               <label className="cell-field">
+                <span>服务</span>
+                <select
+                  aria-label="服务"
+                  value={profile.provider}
+                  onChange={(event) => chooseProvider(event.target.value)}
+                >
+                  {providers.map((provider) => (
+                    <option key={provider.id} value={provider.id}>
+                      {provider.name ?? provider.id}
+                      {provider.key.status === "missing" ? "（缺密钥）" : ""}
+                    </option>
+                  ))}
+                  {providers.some((provider) => provider.id === profile.provider) ? null : (
+                    <option value={profile.provider}>{profile.provider}（自定义）</option>
+                  )}
+                </select>
+                {providers.length === 0 ? (
+                  <span className="cell-note">
+                    没有读到 models.json；可在高级参数里手填地址和密钥变量名。
+                  </span>
+                ) : null}
+                {catalog?.error === undefined ? null : (
+                  <span className="cell-note cell-note-warn">模型目录：{catalog.error}</span>
+                )}
+              </label>
+
+              <label className="cell-field">
+                <span>模型</span>
                 <input
                   aria-label="模型"
                   list="cell-model-options"
                   maxLength={128}
                   placeholder="deepseek-flash"
                   value={profile.model}
-                  onChange={(event) => update({ model: event.target.value })}
+                  onChange={(event) => chooseModel(event.target.value)}
                 />
                 <datalist id="cell-model-options">
-                  {models.map((id) => (
+                  {modelOptions.map((id) => (
                     <option key={id} value={id} />
                   ))}
                 </datalist>
               </label>
+
+              <p className={config?.key.status === "missing" ? "cell-note cell-note-warn" : "cell-note"}>
+                {config?.key.status === "configured"
+                  ? `密钥 ${config.key.name ?? ""} · ${keySourceLabel(config.key.source)} · 已配置`
+                  : config?.key.message ?? "缺少密钥；写入 ~/.config/softlet/credentials.env"}
+                {keyStale ? "（保存后按新的变量名解析）" : ""}
+              </p>
 
               <div className="cell-field">
                 <span>思考</span>
@@ -189,13 +351,45 @@ export function SettingsPane({
                       role="radio"
                       aria-checked={profile.reasoning === value}
                       data-active={profile.reasoning === value}
-                      onClick={() => update({ reasoning: value })}
+                      disabled={!supportsReasoning}
+                      onClick={() =>
+                        update({
+                          reasoning: value,
+                          ...(value === "off" ? { reasoningEffort: undefined } : {})
+                        })
+                      }
                     >
                       {REASONING_LABELS[value]}
                     </button>
                   ))}
                 </div>
+                {supportsReasoning ? null : <span className="cell-note">这个模型声明不支持思考。</span>}
               </div>
+
+              {supportsReasoning && profile.reasoning !== "off" ? (
+                <label className="cell-field">
+                  <span>思考强度</span>
+                  <select
+                    aria-label="思考强度"
+                    value={profile.reasoningEffort ?? ""}
+                    onChange={(event) =>
+                      update({
+                        reasoningEffort:
+                          event.target.value === ""
+                            ? undefined
+                            : (event.target.value as ReasoningEffort)
+                      })
+                    }
+                  >
+                    <option value="">默认</option>
+                    {(Object.keys(EFFORT_LABELS) as ReasoningEffort[]).map((value) => (
+                      <option key={value} value={value}>
+                        {EFFORT_LABELS[value]}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
 
               {/* A route that cannot see images must say so: otherwise the
                   picture is sent anyway and the model claims it never arrived. */}
@@ -237,6 +431,17 @@ export function SettingsPane({
                     type="url"
                     value={profile.baseURL}
                     onChange={(event) => update({ baseURL: event.target.value })}
+                  />
+                </label>
+                <label className="cell-field">
+                  <span>密钥变量名</span>
+                  <input
+                    aria-label="密钥变量名"
+                    placeholder="TENCENT_TOKENHUB_API_KEY"
+                    value={profile.apiKeyEnv ?? ""}
+                    onChange={(event) =>
+                      update({ apiKeyEnv: event.target.value === "" ? undefined : event.target.value })
+                    }
                   />
                 </label>
                 <label className="cell-field">
@@ -295,9 +500,17 @@ export function SettingsPane({
                 <p className="cell-note">服务商不报告上下文容量，填了底栏才显示占用率。</p>
               </details>
 
-              {config?.key === "missing" ? (
-                <p className="cell-note cell-note-warn">未配置密钥，保存后仍无法对话。</p>
-              ) : null}
+              <div className="cell-inline-actions">
+                <button type="button" className="cell-button" onClick={() => void followDefault()}>
+                  恢复跟随本机
+                </button>
+                <button type="button" className="cell-button" onClick={() => void setAsDefault()}>
+                  设为本机默认…
+                </button>
+              </div>
+              <p className="cell-note">
+                本机默认只写服务/模型/思考强度；地址与密钥变量以 models.json 为准。
+              </p>
             </>
           )}
         </section>

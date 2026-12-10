@@ -18,6 +18,7 @@ const child: ChildProcess = spawn(process.execPath, ["start.js"], {
   env: {
     ...process.env,
     SOFTLET_HOME: home,
+    SOFTLET_CONFIG_HOME: home,
     SOFTLET_CREDENTIALS: join(home, "no-credentials"),
     DEEPSEEK_API_KEY: ""
   },
@@ -37,12 +38,28 @@ try {
   const config = (await (await fetch(`${base}/api/config`)).json()) as {
     name?: string;
     profile?: { model?: string; baseURL?: string; reasoning?: string };
-    key?: string;
+    key?: { status?: string; source?: string };
   };
   if (typeof config.name !== "string") throw new Error("config has no name");
   if (typeof config.profile?.model !== "string") throw new Error("config has no model profile");
   if (typeof config.profile?.baseURL !== "string") throw new Error("config has no model base URL");
-  if (config.key !== "missing" && config.key !== "configured") throw new Error("config has an invalid key state");
+  if (config.key?.status !== "missing" && config.key?.status !== "configured") {
+    throw new Error("config has an invalid key state");
+  }
+
+  const catalog = (await (await fetch(`${base}/api/catalog`)).json()) as { providers?: unknown[] };
+  if (!Array.isArray(catalog.providers)) throw new Error("catalog has no providers array");
+
+  // No pin: following the machine default (none here) is a no-op that must work.
+  const follow = await fetch(`${base}/api/model`, { method: "DELETE" });
+  if (!follow.ok) throw new Error(`follow default failed: ${follow.status}`);
+  // No models.json in the isolated home: writing a default must be refused.
+  const defaults = await fetch(`${base}/api/defaults`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ provider: "official", model: "deepseek-flash" })
+  });
+  if (defaults.status !== 400) throw new Error(`defaults without a catalog should be 400, got ${defaults.status}`);
 
   const contract = (await (await fetch(`${base}/api/contract`)).json()) as {
     protocol?: number;

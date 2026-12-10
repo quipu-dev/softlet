@@ -22,7 +22,7 @@ export type ContractInput = {
 };
 
 export type Endpoint = {
-  method: "GET" | "POST" | "PUT";
+  method: "GET" | "POST" | "PUT" | "DELETE";
   path: string;
   request?: string;
   response: string;
@@ -34,11 +34,14 @@ export type EventDescription = {
 };
 
 const ENDPOINTS: readonly Endpoint[] = [
-  { method: "GET", path: "/health", response: "ok, cell, version, planner, model, key, tools, revision, bootId, running, runningSessions, turns" },
+  { method: "GET", path: "/health", response: "ok, cell, version, planner, model, provider, baseURL, modelSource, key, keyName, error?, tools, revision, bootId, running, runningSessions, turns" },
   { method: "GET", path: "/api/contract", response: "protocol, cell, tools, concurrency, endpoints, events, history, limits, errors" },
-  { method: "GET", path: "/api/config", response: "name, version, profile, key, port, actualPort, contextWindow, revision, system" },
+  { method: "GET", path: "/api/catalog", response: "providers, default?, error?" },
+  { method: "GET", path: "/api/config", response: "name, version, profile, modelSource, key, defaults?, error?, port, actualPort, contextWindow, revision, system" },
   { method: "PUT", path: "/api/port", request: "port", response: "port" },
-  { method: "PUT", path: "/api/model", request: "profile", response: "profile" },
+  { method: "PUT", path: "/api/model", request: "profile", response: "profile, modelSource, key, error?" },
+  { method: "DELETE", path: "/api/model", response: "profile, modelSource, key, error?" },
+  { method: "PUT", path: "/api/defaults", request: "provider, model, thinkingLevel?", response: "defaults, profile, modelSource, key, error?" },
   { method: "POST", path: "/api/model/test", request: "profile?", response: "ok, models, latencyMs, error" },
   { method: "GET", path: "/api/attachment/:id", response: "image bytes" },
   { method: "POST", path: "/api/attach", request: "image bytes", response: "image" },

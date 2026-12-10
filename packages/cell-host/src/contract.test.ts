@@ -33,6 +33,9 @@ describe("cell contract", () => {
     expect(paths).toContain("POST /api/stop");
     expect(paths).toContain("POST /api/sessions/resume");
     expect(paths).toContain("POST /api/apply");
+    expect(paths).toContain("GET /api/catalog");
+    expect(paths).toContain("DELETE /api/model");
+    expect(paths).toContain("PUT /api/defaults");
   });
 
   it("publishes event shapes, limits and error codes as facts", () => {
