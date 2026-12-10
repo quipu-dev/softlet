@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionRecord } from "@softlet/session";
-import { isOpen, isResumable, lastTurn } from "./turn.js";
+import { danglingCalls, isOpen, isResumable, lastTurn } from "./turn.js";
 
 let seq = 0;
 function record(type: string, data: Record<string, unknown>): SessionRecord {
@@ -53,5 +53,38 @@ describe("turn state", () => {
   it("reports nothing for a log without turns", () => {
     expect(lastTurn([record("message/user", { text: "旧会话" })])).toBeUndefined();
     expect(isResumable(undefined)).toBe(false);
+  });
+});
+
+describe("dangling calls", () => {
+  it("names the calls whose result never landed", () => {
+    const calls = danglingCalls([
+      record("turn/start", { turnId: "t1", text: "重启一下" }),
+      record("tool/call", { toolCallId: "a1", name: "shell", arguments: { command: "curl restart" } }),
+      record("tool/call", { toolCallId: "a2", name: "read", arguments: { path: "x" } }),
+      record("tool/result", { toolCallId: "a2", name: "read", ok: true, preview: "" })
+    ]);
+    expect(calls).toEqual([{ toolCallId: "a1", name: "shell" }]);
+  });
+
+  it("matches id-less records in order, and forgets the previous turn", () => {
+    const calls = danglingCalls([
+      record("tool/call", { name: "shell", arguments: { command: "旧回合" } }),
+      record("turn/start", { turnId: "t2", text: "新的" }),
+      record("tool/call", { name: "shell", arguments: { command: "一" } }),
+      record("tool/call", { name: "shell", arguments: { command: "二" } }),
+      record("tool/result", { name: "shell", ok: true, preview: "" })
+    ]);
+    expect(calls).toEqual([{ name: "shell" }]);
+  });
+
+  it("reports nothing once every call has a result", () => {
+    expect(
+      danglingCalls([
+        record("turn/start", { turnId: "t1", text: "一" }),
+        record("tool/call", { toolCallId: "a1", name: "shell", arguments: {} }),
+        record("tool/result", { toolCallId: "a1", name: "shell", ok: true, preview: "" })
+      ])
+    ).toEqual([]);
   });
 });

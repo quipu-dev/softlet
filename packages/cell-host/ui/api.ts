@@ -149,14 +149,16 @@ export type Item =
       resumed?: boolean;
     }
   | { kind: "thinking"; text: string; time?: number }
-  | { kind: "tool"; phase: "call"; name: string; arguments: unknown; time?: number }
-  | { kind: "tool"; phase: "output"; name: string; text: string; time?: number }
+  | { kind: "tool"; phase: "call"; name: string; arguments: unknown; toolCallId?: string; time?: number }
+  | { kind: "tool"; phase: "output"; name: string; text: string; toolCallId?: string; time?: number }
   | {
       kind: "tool";
       phase: "result";
       name: string;
       ok: boolean;
       preview: string;
+      /** The call this result answers; absent in sessions written before it was kept. */
+      toolCallId?: string;
       /** A picture the row renders from the attachment store. */
       image?: ToolImage;
       /** Where the picture came from, shown as a caption only. */
@@ -169,14 +171,15 @@ export type Item =
 export type ChatEvent =
   | { type: "text"; text: string }
   | { type: "thinking"; text: string }
-  | { type: "tool"; phase: "call"; name: string; arguments: unknown }
-  | { type: "tool"; phase: "output"; name: string; text: string }
+  | { type: "tool"; phase: "call"; name: string; arguments: unknown; toolCallId?: string }
+  | { type: "tool"; phase: "output"; name: string; text: string; toolCallId?: string }
   | {
       type: "tool";
       phase: "result";
       name: string;
       ok: boolean;
       preview: string;
+      toolCallId?: string;
       image?: ToolImage;
       sourcePath?: string;
     }

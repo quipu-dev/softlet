@@ -71,6 +71,36 @@ export function lastTurn(records: readonly SessionRecord[]): TurnState | undefin
   return turn;
 }
 
+/** What a call that never got a result says in the transcript. */
+export const INTERRUPTED_RESULT = "（这次工具调用没有结果：回合在执行中被中断。它可能已经生效，也可能没有。）";
+
+/**
+ * Tool calls the last turn dispatched and never finished: records written
+ * between its opening and now, minus the ones a result closed.
+ */
+export function danglingCalls(records: readonly SessionRecord[]): Array<{ toolCallId?: string; name: string }> {
+  let start = -1;
+  for (const [index, record] of records.entries()) {
+    if (record.type === "turn/start") start = index;
+  }
+  if (start === -1) return [];
+  const open: Array<{ toolCallId?: string; name: string }> = [];
+  for (const record of records.slice(start)) {
+    if (record.type === "tool/call") {
+      const toolCallId = string(record.data.toolCallId);
+      open.push({ name: string(record.data.name) || "tool", ...(toolCallId === "" ? {} : { toolCallId }) });
+      continue;
+    }
+    if (record.type !== "tool/result") continue;
+    const toolCallId = string(record.data.toolCallId);
+    const at = toolCallId === ""
+      ? 0
+      : open.findIndex((call) => call.toolCallId === toolCallId);
+    if (at !== -1 && open.length > 0) open.splice(at, 1);
+  }
+  return open;
+}
+
 /** A turn the process left behind: started, never closed. */
 export function isOpen(turn: TurnState | undefined): boolean {
   return turn !== undefined && turn.end === undefined;

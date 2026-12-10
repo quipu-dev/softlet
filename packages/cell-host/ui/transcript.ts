@@ -13,6 +13,8 @@ export type ToolRow = {
   name: string;
   summary: string;
   arguments: unknown;
+  /** Which call this row is, so results find their own call in a parallel batch. */
+  toolCallId?: string;
   ok?: boolean;
   preview?: string;
   /** Output that arrived while the tool was still running. */
@@ -53,6 +55,12 @@ export type Turn = {
 
 /** How much live output a row keeps; more lives in the spill file. */
 const LIVE_OUTPUT_CHARS = 4_000;
+
+/**
+ * What a call that never reported back says. Mirrors the wording the host
+ * writes for a turn that was cut off (`packages/cell-host/src/turn.ts`).
+ */
+const INTERRUPTED_RESULT = "（这次工具调用没有结果：回合在执行中被中断。它可能已经生效，也可能没有。）";
 
 const TOOL_TITLES: Record<string, string> = {
   read: "读取",
@@ -143,8 +151,25 @@ export function formatDuration(ms: number): string | undefined {
   return `${minutes}m${seconds}s`;
 }
 
+/**
+ * Which row a result or a live chunk belongs to.
+ *
+ * A parallel batch writes its calls first and its results after, so position
+ * alone cannot pair them: the id does. Sessions written before calls carried an
+ * id fall back to the oldest open call — results arrive in dispatch order.
+ */
+function openCallFor(rows: ProcessRow[], open: number[], toolCallId: string | undefined): number | undefined {
+  if (toolCallId === undefined) return open[0];
+  return open.find((at) => {
+    const row = rows[at];
+    return row !== undefined && row.kind === "tool" && row.toolCallId === toolCallId;
+  });
+}
+
 function rowsOf(body: Item[], running: boolean, limit: number): ProcessRow[] {
   const rows: ProcessRow[] = [];
+  /** Rows whose call has no result yet, in dispatch order. */
+  const open: number[] = [];
   for (const [index, item] of body.entries()) {
     if (index > limit) break;
     if (item.kind === "thinking") {
@@ -168,37 +193,56 @@ function rowsOf(body: Item[], running: boolean, limit: number): ProcessRow[] {
         name: item.name,
         summary: toolSummary(item.name, item.arguments),
         arguments: item.arguments,
+        ...(item.toolCallId === undefined ? {} : { toolCallId: item.toolCallId }),
         ...(item.time === undefined ? {} : { time: item.time })
       });
+      open.push(rows.length - 1);
       continue;
     }
     if (item.phase === "output") {
-      // Live output belongs to the call that is still open. Only the tail is
-      // kept: the full stream is in the spill file or the job log.
-      const open = rows.at(-1);
-      if (open !== undefined && open.kind === "tool" && open.ok === undefined) {
-        open.output = `${open.output ?? ""}${item.text}`.slice(-LIVE_OUTPUT_CHARS);
+      // Live output belongs to the call that is still open: its own when the
+      // record says which, else the one that started most recently. Only the
+      // tail is kept: the full stream is in the spill file or the job log.
+      const at = openCallFor(rows, open, item.toolCallId) ?? open.at(-1);
+      const row = at === undefined ? undefined : rows[at];
+      if (row !== undefined && row.kind === "tool") {
+        row.output = `${row.output ?? ""}${item.text}`.slice(-LIVE_OUTPUT_CHARS);
       }
       continue;
     }
-    const last = rows.at(-1);
-    if (last !== undefined && last.kind === "tool" && last.ok === undefined) {
-      last.ok = item.ok;
-      last.preview = item.preview;
-      if (item.image !== undefined) last.image = item.image;
-      if (item.sourcePath !== undefined) last.sourcePath = item.sourcePath;
+    const at = openCallFor(rows, open, item.toolCallId);
+    const row = at === undefined ? undefined : rows[at];
+    if (at !== undefined && row !== undefined && row.kind === "tool") {
+      open.splice(open.indexOf(at), 1);
+      row.ok = item.ok;
+      row.preview = item.preview;
+      if (item.image !== undefined) row.image = item.image;
+      if (item.sourcePath !== undefined) row.sourcePath = item.sourcePath;
       continue;
     }
+    // A result whose call is not in this stretch of the log still has to show.
     rows.push({
       kind: "tool",
       name: item.name,
       summary: "",
       arguments: {},
+      ...(item.toolCallId === undefined ? {} : { toolCallId: item.toolCallId }),
       ok: item.ok,
       preview: item.preview,
       ...(item.image === undefined ? {} : { image: item.image }),
       ...(item.sourcePath === undefined ? {} : { sourcePath: item.sourcePath })
     });
+  }
+  // A closed turn cannot still be running a tool: a row left open was cut off.
+  // Saying so beats a spinner that never stops, and it also covers sessions
+  // whose process died before it could write the ending itself.
+  if (!running) {
+    for (const at of open) {
+      const row = rows[at];
+      if (row === undefined || row.kind !== "tool") continue;
+      row.ok = false;
+      row.preview ??= INTERRUPTED_RESULT;
+    }
   }
   return rows;
 }

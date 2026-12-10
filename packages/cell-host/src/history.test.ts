@@ -83,4 +83,38 @@ describe("history projection", () => {
     expect(items[1]?.resumed).toBeUndefined();
     expect(items[2]).toMatchObject({ text: "，接着写完。", draft: true, resumed: true });
   });
+
+  it("names old call and result records from the message stream", () => {
+    // These logs were written before `tool/*` records carried an id, so a
+    // parallel batch can only be paired by what the messages say.
+    const items = historyItems([
+      record("message/user", { text: "查两处" }, 1),
+      record(
+        "message/assistant",
+        { text: "", toolCalls: [{ id: "c1", name: "shell", arguments: { command: "grep" } }, { id: "c2", name: "shell", arguments: { command: "sed" } }] },
+        2
+      ),
+      record("tool/call", { name: "shell", arguments: { command: "grep" } }, 3),
+      record("tool/call", { name: "shell", arguments: { command: "sed" } }, 4),
+      record("tool/result", { name: "shell", ok: true, preview: "grep out" }, 5),
+      record("tool/result", { name: "shell", ok: true, preview: "sed out" }, 6),
+      record("message/tool", { toolCallId: "c1", name: "shell", text: "grep out" }, 7),
+      record("message/tool", { toolCallId: "c2", name: "shell", text: "sed out" }, 8)
+    ]);
+    const tools = items.filter((item) => item.kind === "tool");
+    expect(tools.map((tool) => [tool.phase, tool.toolCallId, tool.arguments])).toEqual([
+      ["call", "c1", { command: "grep" }],
+      ["call", "c2", { command: "sed" }],
+      ["result", "c1", undefined],
+      ["result", "c2", undefined]
+    ]);
+  });
+
+  it("leaves a result unnamed when no message claims it", () => {
+    const items = historyItems([
+      record("tool/call", { name: "shell", arguments: { command: "ls" } }, 1),
+      record("tool/result", { name: "shell", ok: true, preview: "a" }, 2)
+    ]);
+    expect(items.every((item) => item.toolCallId === undefined)).toBe(true);
+  });
 });

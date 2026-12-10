@@ -39,7 +39,7 @@ import {
 } from "./machine.js";
 import { credentialName, resolveCredential, type Credential } from "./credentials.js";
 import { CellRunner, type CellProfile } from "./runner.js";
-import { isOpen, isResumable, lastTurn, MAX_AUTO_RESUME, type TurnState } from "./turn.js";
+import { danglingCalls, INTERRUPTED_RESULT, isOpen, isResumable, lastTurn, MAX_AUTO_RESUME, type TurnState } from "./turn.js";
 import { buildContract } from "./contract.js";
 import { CELL_TOOL_NAMES, type ApplyResult } from "./tools.js";
 import { createAttachmentStore } from "./attachments.js";
@@ -304,6 +304,16 @@ async function reclaimInterruptedTurns(): Promise<void> {
     let turn = lastTurn(file.records());
     if (turn === undefined) continue;
     if (isOpen(turn)) {
+      // The process died mid-batch: those calls will never report back, so the
+      // log gets their ending here — otherwise the page shows them running forever.
+      for (const call of danglingCalls(file.records())) {
+        file.append("tool/result", {
+          ...(call.toolCallId === undefined ? {} : { toolCallId: call.toolCallId }),
+          name: call.name,
+          ok: false,
+          preview: INTERRUPTED_RESULT
+        });
+      }
       file.append("turn/interrupt", { turnId: turn.turnId, reason }, { eventId: `${turn.turnId}:interrupt` });
       file.append(
         "turn/end",

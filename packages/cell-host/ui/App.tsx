@@ -66,13 +66,21 @@ function itemOf(record: Record<string, unknown>): Item | undefined {
   }
   if (kind === "tool") {
     return record.phase === "call"
-      ? { kind: "tool", phase: "call", name: String(record.name ?? "tool"), arguments: record.arguments, ...stamp }
+      ? {
+          kind: "tool",
+          phase: "call",
+          name: String(record.name ?? "tool"),
+          arguments: record.arguments,
+          ...(typeof record.toolCallId === "string" ? { toolCallId: record.toolCallId } : {}),
+          ...stamp
+        }
       : {
           kind: "tool",
           phase: "result",
           name: String(record.name ?? "tool"),
           ok: record.ok === true,
           preview: String(record.preview ?? ""),
+          ...(typeof record.toolCallId === "string" ? { toolCallId: record.toolCallId } : {}),
           ...(isImage(record.image) ? { image: record.image } : {}),
           ...(typeof record.sourcePath === "string" ? { sourcePath: record.sourcePath } : {}),
           ...stamp
@@ -217,10 +225,30 @@ export function App() {
         return [...previous, { kind: "usage", ...usage, time: Date.now() }];
       }
       if (event.type === "tool" && event.phase === "call") {
-        return [...previous, { kind: "tool", phase: "call", name: event.name, arguments: event.arguments, time: Date.now() }];
+        return [
+          ...previous,
+          {
+            kind: "tool",
+            phase: "call",
+            name: event.name,
+            arguments: event.arguments,
+            ...(event.toolCallId === undefined ? {} : { toolCallId: event.toolCallId }),
+            time: Date.now()
+          }
+        ];
       }
       if (event.type === "tool" && event.phase === "output") {
-        return [...previous, { kind: "tool", phase: "output", name: event.name, text: event.text, time: Date.now() }];
+        return [
+          ...previous,
+          {
+            kind: "tool",
+            phase: "output",
+            name: event.name,
+            text: event.text,
+            ...(event.toolCallId === undefined ? {} : { toolCallId: event.toolCallId }),
+            time: Date.now()
+          }
+        ];
       }
       if (event.type === "tool") {
         return [
@@ -231,6 +259,7 @@ export function App() {
             name: event.name,
             ok: event.ok,
             preview: event.preview,
+            ...(event.toolCallId === undefined ? {} : { toolCallId: event.toolCallId }),
             ...(event.image === undefined ? {} : { image: event.image }),
             ...(event.sourcePath === undefined ? {} : { sourcePath: event.sourcePath }),
             time: Date.now()

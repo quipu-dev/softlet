@@ -23,6 +23,7 @@ import { CELL_TOOL_NAMES, createCellTools, type ApplyResult } from "./tools.js";
 import { projectConversation } from "./conversation.js";
 import { ensureSessionTitle } from "./title.js";
 import { ensurePrompt } from "./prompt-snapshot.js";
+import { INTERRUPTED_RESULT } from "./turn.js";
 import type { AttachmentStore } from "./attachments.js";
 
 export type CellProfile = ModelProfile;
@@ -223,6 +224,8 @@ export class CellRunner {
 
     let toolSteps = 0;
     const calls = new Map<string, string>();
+    /** Calls dispatched but not observed yet: a stop or a failure still owes them an ending. */
+    const openCalls = new Map<string, string>();
 
     const observer = {
       emit: async (event: AgentEvent): Promise<void> => {
@@ -244,10 +247,11 @@ export class CellRunner {
             const name = typeof action.toolName === "string" ? action.toolName : "tool";
             const args = asRecord(action.arguments);
             if (actionId !== undefined) calls.set(actionId, name);
+            if (actionId !== undefined) openCalls.set(actionId, name);
             toolSteps += 1;
             flushDraft(true);
-            emit({ type: "tool", phase: "call", name, arguments: args });
-            session.append("tool/call", { name, arguments: args });
+            emit({ type: "tool", phase: "call", name, arguments: args, ...(actionId === undefined ? {} : { toolCallId: actionId }) });
+            session.append("tool/call", { name, arguments: args, ...(actionId === undefined ? {} : { toolCallId: actionId }) });
             break;
           }
           case "tool_progress": {
@@ -255,7 +259,7 @@ export class CellRunner {
             if (text === "") break;
             const actionId = typeof payload.actionId === "string" ? payload.actionId : undefined;
             const name = actionId === undefined ? "tool" : calls.get(actionId) ?? "tool";
-            emit({ type: "tool", phase: "output", name, text });
+            emit({ type: "tool", phase: "output", name, text, ...(actionId === undefined ? {} : { toolCallId: actionId }) });
             break;
           }
           case "observation_recorded": {
@@ -265,6 +269,7 @@ export class CellRunner {
             const ok = observation.success === true;
             const preview = previewOf(observation);
             const picture = imageOf(observation);
+            if (actionId !== undefined) openCalls.delete(actionId);
             flushDraft(true);
             emit({
               type: "tool",
@@ -272,12 +277,14 @@ export class CellRunner {
               name,
               ok,
               preview,
+              ...(actionId === undefined ? {} : { toolCallId: actionId }),
               ...(picture === undefined ? {} : { image: picture.image, sourcePath: picture.sourcePath })
             });
             session.append("tool/result", {
               name,
               ok,
               preview,
+              ...(actionId === undefined ? {} : { toolCallId: actionId }),
               ...(picture === undefined ? {} : { image: picture.image, sourcePath: picture.sourcePath })
             });
             break;
@@ -346,6 +353,14 @@ export class CellRunner {
           ? result.reason
           : `status=${result.status}`;
     flushDraft(true);
+    // A batch that was cut short still owes its transcript an ending: recording
+    // it here keeps the row from showing "running" forever, and the wording
+    // says the call may or may not have taken effect.
+    for (const [actionId, name] of openCalls) {
+      emit({ type: "tool", phase: "result", name, ok: false, preview: INTERRUPTED_RESULT, toolCallId: actionId });
+      session.append("tool/result", { name, ok: false, preview: INTERRUPTED_RESULT, toolCallId: actionId });
+    }
+    openCalls.clear();
     // A stop is not a failure: it leaves a notice, not a red answer bubble.
     // The engine reports an aborted run as `failed` with reason `aborted`, so
     // the signal is the reliable way to tell a stop from a real failure.

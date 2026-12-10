@@ -45,10 +45,15 @@ export function historyItems(records: SessionRecord[]): HistoryItem[] {
   const drafts = new Map<string, { text: HistoryItem; thinking?: HistoryItem }>();
   /** After a `turn/resume`, the drafts it produces are a continuation. */
   let resumed = false;
+  /** Ids of the last assistant message's calls, waiting for their `tool/call`. */
+  let batch: string[] = [];
+  /** Results still waiting for the `message/tool` that names them, in order. */
+  const unnamed: HistoryItem[] = [];
 
   for (const record of records) {
     if (record.type === "turn/start") {
       resumed = false;
+      batch = [];
       continue;
     }
     if (record.type === "turn/resume") {
@@ -97,12 +102,46 @@ export function historyItems(records: SessionRecord[]): HistoryItem[] {
     if (record.type === "message/assistant") {
       const reasoning = typeof record.data.reasoning === "string" ? record.data.reasoning : "";
       if (reasoning !== "") items.push({ kind: "thinking", text: reasoning, time: record.time });
+      batch = batchIds(record.data.toolCalls);
+    }
+    // The results are written together first, then the messages that name them:
+    // pair them in order, preferring the same tool name.
+    if (record.type === "message/tool") {
+      const id = typeof record.data.toolCallId === "string" ? record.data.toolCallId : "";
+      const name = typeof record.data.name === "string" ? record.data.name : "";
+      if (id === "") continue;
+      const at = unnamed.findIndex((result) => result.name === name);
+      const named = at === -1 ? unnamed.shift() : unnamed.splice(at, 1)[0];
+      if (named !== undefined) named.toolCallId = id;
+      continue;
     }
     const item = historyItem(record);
-    if (item !== undefined) items.push(item);
+    if (item === undefined) continue;
+    // Sessions written before `tool/*` records carried an id still have one in
+    // the message stream: the assistant message lists its calls in dispatch
+    // order. Without it a batch could only be paired by position, and one call
+    // cut off mid-run would shift every later row onto the wrong command.
+    if (item.phase === "call" && item.toolCallId === undefined) {
+      const id = batch.shift();
+      if (id !== undefined) item.toolCallId = id;
+    }
+    if (item.phase === "result") unnamed.push(item);
+    items.push(item);
   }
 
   return items;
+}
+
+/** The provider ids of a `message/assistant`'s calls, in dispatch order. */
+function batchIds(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const ids: string[] = [];
+  for (const entry of value) {
+    if (entry === null || typeof entry !== "object") continue;
+    const id = (entry as { id?: unknown }).id;
+    if (typeof id === "string" && id !== "") ids.push(id);
+  }
+  return ids;
 }
 
 function historyItem(record: SessionRecord): HistoryItem | undefined {
@@ -124,6 +163,7 @@ function historyItem(record: SessionRecord): HistoryItem | undefined {
         phase: "call",
         name: typeof record.data.name === "string" ? record.data.name : "tool",
         arguments: record.data.arguments ?? {},
+        ...(typeof record.data.toolCallId === "string" ? { toolCallId: record.data.toolCallId } : {}),
         time
       };
     case "tool/result": {
@@ -134,6 +174,7 @@ function historyItem(record: SessionRecord): HistoryItem | undefined {
         name: typeof record.data.name === "string" ? record.data.name : "tool",
         ok: record.data.ok === true,
         preview: typeof record.data.preview === "string" ? record.data.preview : "",
+        ...(typeof record.data.toolCallId === "string" ? { toolCallId: record.data.toolCallId } : {}),
         ...(image === undefined ? {} : { image }),
         ...(typeof record.data.sourcePath === "string" ? { sourcePath: record.data.sourcePath } : {}),
         time

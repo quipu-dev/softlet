@@ -106,6 +106,69 @@ describe("turns", () => {
     expect(tools[1]).toMatchObject({ name: "write", ok: true, preview: "ok" });
   });
 
+  it("pairs a parallel batch by id, one row per call", () => {
+    // The shape a batch leaves in the log: every call first, then its results.
+    const [turn] = groupTurns(
+      [
+        { kind: "user", text: "查两处", time: 1000 },
+        { kind: "tool", phase: "call", toolCallId: "a1", name: "shell", arguments: { command: "grep -n class" }, time: 1100 },
+        { kind: "tool", phase: "call", toolCallId: "a2", name: "shell", arguments: { command: "sed -n 500,560p" }, time: 1100 },
+        { kind: "tool", phase: "result", toolCallId: "a1", name: "shell", ok: true, preview: "84:function sessionOf", time: 1200 },
+        { kind: "tool", phase: "result", toolCallId: "a2", name: "shell", ok: true, preview: "const message = error", time: 1300 }
+      ],
+      false
+    );
+    const tools = (turn?.rows ?? []).filter((row) => row.kind === "tool");
+    expect(tools).toHaveLength(2);
+    expect(tools[0]).toMatchObject({ name: "shell", summary: "grep -n class", ok: true, preview: "84:function sessionOf" });
+    expect(tools[1]).toMatchObject({ name: "shell", summary: "sed -n 500,560p", ok: true, preview: "const message = error" });
+  });
+
+  it("pairs an id-less batch in dispatch order instead of stacking rows", () => {
+    // Older sessions wrote no ids: results still arrive in the order of calls.
+    const [turn] = groupTurns(
+      [
+        { kind: "user", text: "查两处", time: 1000 },
+        { kind: "tool", phase: "call", name: "shell", arguments: { command: "grep -n class" }, time: 1100 },
+        { kind: "tool", phase: "call", name: "shell", arguments: { command: "sed -n 500,560p" }, time: 1100 },
+        { kind: "tool", phase: "result", name: "shell", ok: true, preview: "84:", time: 1200 },
+        { kind: "tool", phase: "result", name: "shell", ok: true, preview: "const", time: 1300 }
+      ],
+      false
+    );
+    const tools = (turn?.rows ?? []).filter((row) => row.kind === "tool");
+    expect(tools).toHaveLength(2);
+    expect(tools[0]).toMatchObject({ summary: "grep -n class", ok: true, preview: "84:" });
+    expect(tools[1]).toMatchObject({ summary: "sed -n 500,560p", ok: true, preview: "const" });
+  });
+
+  it("leaves a call without a result running while the turn is live", () => {
+    const [turn] = groupTurns(
+      [
+        { kind: "user", text: "跑一下", time: 1000 },
+        { kind: "tool", phase: "call", toolCallId: "a1", name: "shell", arguments: { command: "sleep 99" }, time: 1100 }
+      ],
+      true
+    );
+    const tools = (turn?.rows ?? []).filter((row) => row.kind === "tool");
+    expect(tools).toHaveLength(1);
+    expect(tools[0]).toMatchObject({ summary: "sleep 99" });
+    expect(tools[0]?.ok).toBeUndefined();
+  });
+
+  it("closes a call the finished turn left without a result", () => {
+    const [turn] = groupTurns(
+      [
+        { kind: "user", text: "重启一下", time: 1000 },
+        { kind: "tool", phase: "call", toolCallId: "a1", name: "shell", arguments: { command: "curl /api/restart" }, time: 1100 }
+      ],
+      false
+    );
+    const [tool] = (turn?.rows ?? []).filter((row) => row.kind === "tool");
+    expect(tool).toMatchObject({ ok: false });
+    expect(tool?.preview).toContain("没有结果");
+  });
+
   it("marks the last turn running while streaming", () => {
     const [turn] = groupTurns(items, true);
     expect(turn?.running).toBe(true);

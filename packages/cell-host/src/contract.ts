@@ -62,7 +62,7 @@ const ENDPOINTS: readonly Endpoint[] = [
 const EVENTS: readonly EventDescription[] = [
   { type: "text", fields: ["text"] },
   { type: "thinking", fields: ["text"] },
-  { type: "tool", fields: ["phase", "name", "arguments | text | ok, preview, image?, sourcePath?"] },
+  { type: "tool", fields: ["phase", "toolCallId?", "name", "arguments | text | ok, preview, image?, sourcePath?"] },
   { type: "usage", fields: ["input?", "output?", "total?", "cacheRead?", "cacheWrite?", "uncached?", "reasoning?", "estimated?"] },
   { type: "done", fields: ["status", "text"] },
   { type: "error", fields: ["error"] }
