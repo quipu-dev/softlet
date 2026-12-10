@@ -31,26 +31,9 @@ export function TurnView({
 
   return (
     <section className="turn" data-status={turn.status}>
-      {turn.user === undefined && turn.userImages === undefined ? null : (
+      {turn.user === undefined ? null : (
         <div className="msg user">
-          {turn.user === undefined ? null : <span>{turn.user}</span>}
-          {turn.userImages === undefined ? null : (
-            <span className="msg-images">
-              {turn.userImages.map((image) => (
-                <img
-                  key={"id" in image ? image.id : image.path}
-                  className="msg-image"
-                  src={
-                    "id" in image
-                      ? `/api/attachment/${encodeURIComponent(image.id)}`
-                      : `/api/raw?path=${encodeURIComponent(image.path)}`
-                  }
-                  alt="附带的图片"
-                  loading="lazy"
-                />
-              ))}
-            </span>
-          )}
+          <span>{turn.user}</span>
         </div>
       )}
 
@@ -148,22 +131,6 @@ function ProcessRowView({ row }: { row: ProcessRow }) {
         <div className="row-section">
           <span className="row-label">{status === "running" ? "运行时输出" : "运行时输出（尾部）"}</span>
           <pre className="row-live">{row.output}</pre>
-        </div>
-      )}
-      {row.image === undefined ? null : (
-        <div className="row-section">
-          <span className="row-label">图片</span>
-          <img
-            className="row-image"
-            src={
-              "id" in row.image
-                ? `/api/attachment/${encodeURIComponent(row.image.id)}`
-                : `/api/raw?path=${encodeURIComponent(row.image.path)}`
-            }
-            alt={row.preview ?? ("id" in row.image ? row.image.mediaType : row.image.path)}
-            loading="lazy"
-          />
-          {row.sourcePath === undefined ? null : <span className="row-caption">来源：{row.sourcePath}</span>}
         </div>
       )}
       {row.preview === undefined || row.preview === "" ? null : (

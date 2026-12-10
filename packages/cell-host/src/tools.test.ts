@@ -4,7 +4,6 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CELL_TOOL_NAMES, createCellTools } from "./tools.js";
 import { JobService } from "./jobs.js";
-import { createAttachmentStore } from "./attachments.js";
 
 let root: string;
 let jobs: JobService;
@@ -19,8 +18,7 @@ function setup(options: { shellForegroundMs?: number } = {}) {
     cellRoot: root,
     jobs,
     sessionId: "test",
-    ...(options.shellForegroundMs === undefined ? {} : { shellForegroundMs: options.shellForegroundMs }),
-    attachments: createAttachmentStore(join(root, "data"))
+    ...(options.shellForegroundMs === undefined ? {} : { shellForegroundMs: options.shellForegroundMs })
   });
 }
 
@@ -156,7 +154,7 @@ describe("cell tools", () => {
     await expect(run(tools, "read", { path: "" })).rejects.toThrow("path_required");
   });
 
-  it("admits an image into the attachment store instead of pouring bytes into the log", async () => {
+  it("refuses binary files instead of pouring bytes into the log", async () => {
     const tools = setup();
     // 1×1 PNG.
     const png = Buffer.from(
@@ -164,17 +162,7 @@ describe("cell tools", () => {
       "base64"
     );
     writeFileSync(join(root, "packages", "probe", "dot.png"), png);
-    const result = (await run(tools, "read", { path: "packages/probe/dot.png" })) as {
-      kind: string;
-      path: string;
-      attachment: { id: string; mediaType: string; bytes: number; width: number; height: number };
-    };
-    expect(result.kind).toBe("image");
-    expect(result.path).toBe("packages/probe/dot.png");
-    expect(result.attachment.id).toMatch(/^sha256:[0-9a-f]{64}$/);
-    expect(result.attachment.mediaType).toBe("image/webp");
-    expect(result.attachment.width).toBe(1);
-    expect(result.attachment.height).toBe(1);
+    await expect(run(tools, "read", { path: "packages/probe/dot.png" })).rejects.toThrow("not_text");
   });
 
   it("runs shell commands from the cell root", async () => {
@@ -314,8 +302,7 @@ describe("cell tools", () => {
     const nextTurn = createCellTools({
       cellRoot: root,
       jobs,
-      sessionId: "test",
-      attachments: createAttachmentStore(join(root, "data"))
+      sessionId: "test"
     });
     const read = (await run(nextTurn, "job", { action: "read", id: started.id })) as { status: string };
     expect(read.status).toBe("running");

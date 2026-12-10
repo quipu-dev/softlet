@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { attachImage, type Item, type ToolImage } from "../api.js";
+import type { Item } from "../api.js";
 import { groupTurns } from "../transcript.js";
 import { usePersistentState } from "../hooks/usePersistentState.js";
 import { isNearBottom } from "../scroll.js";
@@ -12,7 +12,7 @@ export function Chat(props: {
   /** The host's per-session flag; `undefined` until the page has sampled it. */
   running?: boolean;
   active: boolean;
-  onSend: (text: string, images?: ToolImage[]) => Promise<void>;
+  onSend: (text: string) => Promise<void>;
   onStop: () => void;
   /** Continue the stopped turn the reader is looking at. */
   onResume: () => void;
@@ -23,10 +23,6 @@ export function Chat(props: {
   const stick = useRef(true);
   const lastHeight = useRef(0);
   const [unseen, setUnseen] = useState(false);
-  /** Pictures admitted but not sent yet; they are already in the store. */
-  const [pending, setPending] = useState<ToolImage[]>([]);
-  const [attaching, setAttaching] = useState(false);
-  const [attachError, setAttachError] = useState<string | undefined>(undefined);
   /**
    * A turn is live while this page is streaming it, or while the host says it
    * is still running. That flag also answers before the host has been asked:
@@ -74,48 +70,17 @@ export function Chat(props: {
     if (near) setUnseen(false);
   };
 
-  const addFiles = async (files: File[]): Promise<void> => {
-    const pictures = files.filter((file) => file.type.startsWith("image/"));
-    if (pictures.length === 0) return;
-    setAttaching(true);
-    setAttachError(undefined);
-    try {
-      for (const file of pictures) {
-        const image = await attachImage(file, file.name);
-        setPending((current) => [...current, image]);
-      }
-    } catch (error) {
-      setAttachError(error instanceof Error ? error.message : String(error));
-    } finally {
-      setAttaching(false);
-    }
-  };
-
   const submit = (): void => {
     const text = draft.trim();
-    if ((text === "" && pending.length === 0) || busy || attaching) return;
-    const images = pending;
+    if (text === "" || busy) return;
     setDraft("");
-    setPending([]);
     stick.current = true;
     setUnseen(false);
-    void props.onSend(text, images.length === 0 ? undefined : images);
+    void props.onSend(text);
   };
 
-  const attached = pending.length > 0 || attaching || attachError !== undefined;
-
   return (
-    <div
-      className="chat"
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes("Files")) event.preventDefault();
-      }}
-      onDrop={(event) => {
-        if (event.dataTransfer.files.length === 0) return;
-        event.preventDefault();
-        void addFiles([...event.dataTransfer.files]);
-      }}
-    >
+    <div className="chat">
       <div className="messages-wrap">
         <div className="messages" ref={messages} onScroll={onScroll}>
           {turns.length === 0 ? <p className="empty">还没有对话。说一句你想让这个软件变成什么样。</p> : null}
@@ -137,49 +102,17 @@ export function Chat(props: {
         ) : null}
       </div>
 
-      {attached ? (
-        <div className="composer-attachments">
-          {pending.map((image) => (
-            <span className="composer-image" key={"id" in image ? image.id : image.path}>
-              <img
-                src={
-                  "id" in image
-                    ? `/api/attachment/${encodeURIComponent(image.id)}`
-                    : `/api/raw?path=${encodeURIComponent(image.path)}`
-                }
-                alt="待发送的图片"
-              />
-              <button
-                type="button"
-                aria-label="移除这张图片"
-                onClick={() => setPending((current) => current.filter((entry) => entry !== image))}
-              >
-                ×
-              </button>
-            </span>
-          ))}
-          {attaching ? <span className="composer-note">正在保存图片…</span> : null}
-          {attachError === undefined ? null : <span className="composer-note warn">图片失败：{attachError}</span>}
-        </div>
-      ) : null}
-
       <div className="composer">
         <textarea
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
-          onPaste={(event) => {
-            const files = [...event.clipboardData.files];
-            if (files.length === 0) return;
-            event.preventDefault();
-            void addFiles(files);
-          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
               submit();
             }
           }}
-          placeholder={busy ? "正在运行，可以先写下一条草稿…" : "说说要改什么；可以粘贴或拖入截图"}
+          placeholder={busy ? "正在运行，可以先写下一条草稿…" : "说说要改什么"}
           aria-label={busy ? "下一轮草稿（回合进行中不能发送）" : "说说要改什么"}
           rows={3}
         />
@@ -188,7 +121,7 @@ export function Chat(props: {
             停止
           </button>
         ) : (
-          <button className="send" onClick={submit} disabled={draft.trim() === "" && pending.length === 0}>
+          <button className="send" onClick={submit} disabled={draft.trim() === ""}>
             发送
           </button>
         )}

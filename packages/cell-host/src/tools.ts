@@ -4,10 +4,9 @@
  * could always leave anyway.
  */
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { ToolRegistry, type JsonObject, type ToolContext } from "@softlet/kernel";
-import { mediaTypeOfBuffer, type AttachmentStore } from "./attachments.js";
 import { JOB_TAIL_BYTES, MAX_RUNNING_JOBS, type JobService } from "./jobs.js";
 
 export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell", "job", "apply"] as const;
@@ -20,10 +19,9 @@ export type CellToolName = (typeof CELL_TOOL_NAMES)[number];
  */
 export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: string[] }> = {
   read: {
-    snippet: "读取文件内容；大文件用 offset/limit 按行分段。图片会作为图片进入上下文（自动缩放并存为附件）。目录用 shell。",
+    snippet: "读取文件内容；大文件用 offset/limit 按行分段。目录用 shell。",
     guidelines: [
       "看过的内容已经在上下文里；只有确实需要、且上下文里没有的文件才再 read。",
-      "读取图片会消耗约 1000 token 并留在历史里；同一张图不必反复读。",
       "需要列目录时用 shell（例如 ls），read 只读文件。"
     ]
   },
@@ -97,13 +95,10 @@ export type CellToolsOptions = {
   shellForegroundMs?: number;
   /** Rebuild the artifacts and bump the revision the page watches. */
   onApply?: () => Promise<ApplyResult>;
-  /** Durable image storage; read admits pictures here before they reach history. */
-  attachments?: AttachmentStore;
 };
 
 export function createCellTools(options: CellToolsOptions): ToolRegistry {
   const root = resolve(options.cellRoot);
-  const attachments = options.attachments;
   const jobs = options.jobs;
   const sessionId = options.sessionId;
   const turnId = options.turnId;
@@ -142,13 +137,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
       const stat = statSync(target);
       if (stat.isDirectory()) throw new Error(`not_a_file: ${rel} (use shell: ls ${rel})`);
       const buffer = readFileSync(target);
-      if (mediaTypeOfBuffer(buffer) !== undefined) {
-        // Admit once: the stored object is immutable, so every later request
-        // sends the same bytes and the conversation's prefix stays cacheable.
-        if (attachments === undefined) throw new Error("image_store_unavailable");
-        const attachment = await attachments.admit({ data: buffer, name: basename(target) });
-        return { kind: "image", attachment, path: rel } as unknown as JsonObject;
-      }
+      if (buffer.includes(0)) throw new Error(`not_text: ${rel}`);
       return readText(buffer.toString("utf8"), numberOf(args.offset), numberOf(args.limit));
     }
   });

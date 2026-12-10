@@ -10,7 +10,7 @@
   - `session/`：追加式 JSONL 会话记录。
   - `cell-host/`：HTTP 宿主（`src/`）与前端（`ui/`）。前端分两层：`App.tsx` 的 `.stage` 是这个 cell 的正文，软件自己的界面放这里；`ui/shell/` 只是壳——浮层里的对话、会话、设置和那颗球，不属于软件自身的界面。
 - `dist/`：产物根，一个包一个目录；`dist/cell-host/shell/` 是外壳。
-- `data/`：记忆。会话 JSONL 与 `attachments/`（图片附件），明文，可以清空；进 `.gitignore`。
+- `data/`：记忆。会话 JSONL，明文，可以清空；进 `.gitignore`。
 - `agent.json`：清单（`manifestVersion: 2`），入口 `dist/cell-host/main.js`。
 - `config.json`：本地配置（端口、可选的完整模型 pin），gitignored；`agent.json` 只放身份与入口契约。
 - `start.js`：依赖检查 → 重建过期产物 → 执行入口。

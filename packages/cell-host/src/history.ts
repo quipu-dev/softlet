@@ -7,30 +7,6 @@
  */
 import type { SessionRecord } from "@softlet/session";
 
-/** A stored image reference, or the `{path, mime}` shape older sessions wrote. */
-function imageOf(value: unknown): Record<string, unknown> | undefined {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  if (typeof record.id === "string" && typeof record.mediaType === "string") {
-    return {
-      id: record.id,
-      mediaType: record.mediaType,
-      ...(typeof record.width === "number" ? { width: record.width } : {}),
-      ...(typeof record.height === "number" ? { height: record.height } : {})
-    };
-  }
-  if (typeof record.path === "string" && typeof record.mime === "string") {
-    return { path: record.path, mime: record.mime };
-  }
-  return undefined;
-}
-
-function imageList(value: unknown): Array<Record<string, unknown>> | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const images = value.map(imageOf).filter((image): image is Record<string, unknown> => image !== undefined);
-  return images.length === 0 ? undefined : images;
-}
-
 export type HistoryItem = Record<string, unknown>;
 
 /** A draft of one streaming answer, and whether its text is in `items` yet. */
@@ -177,10 +153,9 @@ function historyItem(record: SessionRecord): HistoryItem | undefined {
   const time = record.time;
   switch (record.type) {
     case "turn/user": {
-      const images = imageList(record.data.images);
       const text = typeof record.data.text === "string" ? record.data.text : "";
-      if (text === "" && images === undefined) return undefined;
-      return { kind: "user", text, time, ...(images === undefined ? {} : { images }) };
+      if (text === "") return undefined;
+      return { kind: "user", text, time };
     }
     case "turn/assistant":
       return typeof record.data.text === "string" && record.data.text !== ""
@@ -196,7 +171,6 @@ function historyItem(record: SessionRecord): HistoryItem | undefined {
         time
       };
     case "tool/result": {
-      const image = imageOf(record.data.image);
       return {
         kind: "tool",
         phase: "result",
@@ -204,8 +178,6 @@ function historyItem(record: SessionRecord): HistoryItem | undefined {
         ok: record.data.ok === true,
         preview: typeof record.data.preview === "string" ? record.data.preview : "",
         ...(typeof record.data.toolCallId === "string" ? { toolCallId: record.data.toolCallId } : {}),
-        ...(image === undefined ? {} : { image }),
-        ...(typeof record.data.sourcePath === "string" ? { sourcePath: record.data.sourcePath } : {}),
         time
       };
     }

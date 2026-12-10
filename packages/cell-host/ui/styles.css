@@ -181,47 +181,6 @@ body {
 
 .composer { display: flex; gap: 8px; padding: 10px 12px 14px; border-top: 1px solid var(--line); }
 
-.composer-attachments {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px 0;
-}
-.composer-image { position: relative; display: inline-flex; }
-.composer-image img {
-  width: 56px;
-  height: 56px;
-  object-fit: cover;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-}
-.composer-image button {
-  position: absolute;
-  top: -6px;
-  right: -6px;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  border: 1px solid var(--line);
-  background: var(--card);
-  color: var(--fg);
-  font-size: 11px;
-  line-height: 1;
-  cursor: pointer;
-  padding: 0;
-}
-.composer-note { color: var(--muted); font-size: 12px; }
-.composer-note.warn { color: var(--warn); }
-
-.msg-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
-.msg-image {
-  max-width: 180px;
-  max-height: 140px;
-  border-radius: 8px;
-  border: 1px solid var(--line);
-}
-
 .composer textarea {
   flex: 1;
   resize: none;
@@ -358,9 +317,7 @@ body {
 .row-body { padding: 2px 0 6px 20px; display: flex; flex-direction: column; gap: 6px; }
 .row-body pre { margin: 0; white-space: pre-wrap; word-break: break-word; color: var(--muted); font-size: 12px; }
 .row-body .row-live { color: var(--fg); max-height: 220px; overflow: auto; }
-.row-image { max-width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--card); }
 .row-section { display: flex; flex-direction: column; gap: 2px; }
-.row-caption { color: var(--muted); font-size: 11px; }
 .row-label { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; }
 
 @keyframes pulse {

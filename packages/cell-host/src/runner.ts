@@ -11,10 +11,8 @@ import {
 } from "@softlet/kernel";
 import {
   createDeepSeekConversationPlanner,
-  imageRefOf,
   withRunSignal,
   type ConversationRecord,
-  type ImageRef,
   type ModelProfile
 } from "@softlet/planner";
 import type { SessionFile } from "@softlet/session";
@@ -24,7 +22,6 @@ import { projectConversation } from "./conversation.js";
 import { ensureSessionTitle } from "./title.js";
 import { ensurePrompt } from "./prompt-snapshot.js";
 import { INTERRUPTED_RESULT } from "./turn.js";
-import type { AttachmentStore } from "./attachments.js";
 import type { JobService } from "./jobs.js";
 
 export type CellProfile = ModelProfile;
@@ -46,7 +43,6 @@ export class CellRunner {
   readonly #name: string;
   readonly #profile: CellProfile;
   readonly #onApply?: () => Promise<ApplyResult>;
-  readonly #attachments?: AttachmentStore;
   readonly #jobs: JobService;
 
   constructor(options: {
@@ -55,14 +51,12 @@ export class CellRunner {
     profile: CellProfile;
     jobs: JobService;
     onApply?: () => Promise<ApplyResult>;
-    attachments?: AttachmentStore;
   }) {
     this.#name = options.name;
     this.#apiKey = options.apiKey;
     this.#profile = options.profile;
     this.#jobs = options.jobs;
     this.#onApply = options.onApply;
-    this.#attachments = options.attachments;
   }
 
   get ready(): boolean {
@@ -76,8 +70,6 @@ export class CellRunner {
       cellRoot: string;
       emit: Emit;
       signal?: AbortSignal;
-      /** Pictures the reader attached to this prompt, already admitted. */
-      images?: ImageRef[];
       /** Continue a turn that was interrupted instead of starting a new one. */
       resume?: { turnId: string; attempt: number };
       /** The host's turn id, so health can report it before the run settles. */
@@ -115,11 +107,10 @@ export class CellRunner {
       model: profile.model,
       onDropReasoning: (count) => session.append("reasoning/dropped", { count, model: profile.model })
     });
-    const images = options.images ?? [];
     if (options.resume === undefined) {
-      session.append("turn/start", { turnId, text, ...(images.length === 0 ? {} : { images }) });
-      session.append("message/user", { text, ...(images.length === 0 ? {} : { images }) });
-      session.append("turn/user", { text, ...(images.length === 0 ? {} : { images }) });
+      session.append("turn/start", { turnId, text });
+      session.append("message/user", { text });
+      session.append("turn/user", { text });
       // The first message names the session; later turns leave the title alone.
       ensureSessionTitle(session, text);
     } else {
@@ -152,7 +143,6 @@ export class CellRunner {
           toolCallId: record.toolCallId,
           name: record.name,
           text: record.text,
-          ...(record.image === undefined ? {} : { image: record.image }),
           ...(record.isError === true ? { isError: true } : {})
         });
       }
@@ -173,27 +163,9 @@ export class CellRunner {
       ...(profile.temperature === undefined ? {} : { temperature: profile.temperature }),
       ...(profile.maxOutputTokens === undefined ? {} : { maxOutputTokens: profile.maxOutputTokens }),
       onRecord: persist,
-      // The reader's pictures for this turn: the log projection happened before
-      // the prompt was recorded, so they have to ride on the message the
-      // planner adds itself.
-      promptImages: images,
       // On a resume the history already ends with the prompt and the notice;
       // adding the prompt again would ask the model to start over.
-      ...(options.resume === undefined ? {} : { resume: true }),
-      // A profile that names a text-only route gets placeholders instead of a
-      // request the provider would reject.
-      vision: profile.inputModalities === undefined || profile.inputModalities.includes("image"),
-      ...(this.#attachments === undefined
-        ? {}
-        : {
-            resolveImage: (ref: ImageRef) => {
-              try {
-                return { data: this.#attachments?.read(ref) ?? new Uint8Array(), mediaType: ref.mediaType };
-              } catch {
-                return undefined;
-              }
-            }
-          })
+      ...(options.resume === undefined ? {} : { resume: true })
     });
 
     const tools = createCellTools({
@@ -201,8 +173,7 @@ export class CellRunner {
       jobs: this.#jobs,
       sessionId: options.session.id,
       ...(options.turnId === undefined ? {} : { turnId: options.turnId }),
-      ...(this.#onApply === undefined ? {} : { onApply: this.#onApply }),
-      ...(this.#attachments === undefined ? {} : { attachments: this.#attachments })
+      ...(this.#onApply === undefined ? {} : { onApply: this.#onApply })
     });
     const engine = createAgentEngine({
       planner,
@@ -275,7 +246,6 @@ export class CellRunner {
             const name = actionId === undefined ? "tool" : calls.get(actionId) ?? "tool";
             const ok = observation.success === true;
             const preview = previewOf(observation);
-            const picture = imageOf(observation);
             if (actionId !== undefined) openCalls.delete(actionId);
             flushDraft(true);
             emit({
@@ -284,15 +254,13 @@ export class CellRunner {
               name,
               ok,
               preview,
-              ...(actionId === undefined ? {} : { toolCallId: actionId }),
-              ...(picture === undefined ? {} : { image: picture.image, sourcePath: picture.sourcePath })
+              ...(actionId === undefined ? {} : { toolCallId: actionId })
             });
             session.append("tool/result", {
               name,
               ok,
               preview,
-              ...(actionId === undefined ? {} : { toolCallId: actionId }),
-              ...(picture === undefined ? {} : { image: picture.image, sourcePath: picture.sourcePath })
+              ...(actionId === undefined ? {} : { toolCallId: actionId })
             });
             break;
           }
@@ -408,25 +376,7 @@ function numberOr(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-/** A picture result names a stored attachment; the bytes never enter the log. */
-function imageOf(
-  observation: Record<string, unknown>
-): { image: ImageRef; sourcePath?: string } | undefined {
-  const result = observation.result;
-  const image = imageRefOf(result);
-  if (image === undefined) return undefined;
-  const record = result as Record<string, unknown>;
-  return { image, ...(typeof record.path === "string" ? { sourcePath: record.path } : {}) };
-}
-
 function previewOf(observation: Record<string, unknown>): string {
-  const picture = imageOf(observation);
-  if (picture !== undefined) {
-    const { image } = picture;
-    const size = `${image.width}×${image.height}`;
-    const bytes = ` · ${Math.max(1, Math.round(image.bytes / 1024))} KB`;
-    return `图片 ${image.mediaType} ${size}${bytes} · 附件 ${image.id.slice(0, 15)}…`;
-  }
   if (typeof observation.error === "string" && observation.error !== "") return observation.error;
   const result = observation.result;
   if (typeof result === "string") return result;

@@ -118,14 +118,6 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 
 `read` 只读文件；列目录用 `shell`。它支持 `offset`/`limit`，单次输出有行/字节上限，截断时附带续读位置。
 
-图片（png/jpeg/gif/webp）在准入时规范化——EXIF 旋转、长边 ≤2048、剥元数据、编码为
-无损 WebP（超预算退到有损），源文件 ≤50 MiB、≤6400 万像素。规范化后的字节存进
-`data/attachments/v1/<sha256>`（内容寻址、只写一次、永不改写），工具结果只带引用；
-页面用 `/api/attachment/<id>` 画它，模型在请求装配时拿到同一串字节。再次读同一个文件得到
-同一个引用，因此历史是「会话日志 + 不可变附件」的函数，前缀缓存不会被改写历史打断。
-纯文本路由（`inputModalities` 不含 `image`）收到稳定的占位文本，历史仍然保留引用。
-读者这一轮贴的图挂在 planner 自己补的那条 user 消息上——历史快照早于本轮落盘，只靠历史会漏掉当轮。
-
 `shell` 从第一个字节起就是一个后台任务，只是还在前台预算里时不进名册：默认等 60 秒，命令没结束
 就提升为可见任务并返回 `{background, jobId, tail, ...}`；传 `timeout` 秒表示硬上限，到点结束、
 不转后台。运行中输出会陆续推给页面；回合被停止时，未提升的命令连同整个进程组一起结束。结果里带
@@ -155,7 +147,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `GET /api/jobs`：宿主级后台任务名册与 `foregroundSeconds`（shell 转后台的预算）；`GET /api/jobs/output?id=&offset=` 读日志尾部或指定偏移；`POST /api/jobs/stop`、`POST /api/jobs/clear` 停止与清空已结束任务；
 - `GET /api/catalog`：`models.json` 的 provider/model 目录、每个 provider 的密钥状态（不含值）与机器默认；
 - `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、`modelSource`、密钥状态（`status/name/source`）、机器默认、`error`、`port`（`config.json` 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）与 `system`（本会话冻结的提示词 hash/时间，以及磁盘是否已改动）；
-- `PUT /api/model`：校验并写回 `config.json` 的完整 `model` pin；下一轮对话生效。设置页的「图片输入」写的是 `inputModalities`，缺省视为 `["text", "image"]`；
+- `PUT /api/model`：校验并写回 `config.json` 的完整 `model` pin；下一轮对话生效；
 - `DELETE /api/model`：删掉 pin，恢复跟随机器默认；
 - `PUT /api/defaults`：校验并写回 `<home>/.config/softlet/settings.json` 的 provider/model/thinkingLevel；影响所有未 pin 的 cell；
 - `PUT /api/port`：校验 1…65535 并探测占用（正在用的那个除外），原子写回 `config.json` 的 `port`，重启后生效；越界 400，被占用 409；
@@ -165,8 +157,6 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `POST /api/stop`：停止指定（缺省当前）session 的回合；该 session 没有回合在跑时返回 409；
 - `POST /api/sessions/resume`：继续指定（缺省当前）session 被停止的回合；没有可续跑的回合、或该 session 已有回合在跑时返回 409；不同 session 可以同时续跑；
 - `POST /api/restart`：以 `75` 退出，启动器据此重建并起下一代；被别的进程直接启动时，就只是一次退出。页面把请求记成“重启中”，等 `/health.bootId` 变化后提示刷新；
-- `GET /api/attachment/<id>`：按内容 id 返回附件字节，可长期缓存（同一 id 的字节永不改变）；
-- `POST /api/attach`：接收图片字节，规范化并存为附件，返回引用；聊天时用 `{text, images: [id]}` 引用它；
 - `GET /api/raw?path=`：把 cell 里的普通文件按类型返回；路径必须落在 cell 根目录内；
 - 任意业务 API。
 

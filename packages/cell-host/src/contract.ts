@@ -43,8 +43,6 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: "DELETE", path: "/api/model", response: "profile, modelSource, key, error?" },
   { method: "PUT", path: "/api/defaults", request: "provider, model, thinkingLevel?", response: "defaults, profile, modelSource, key, error?" },
   { method: "POST", path: "/api/model/test", request: "profile?", response: "ok, models, latencyMs, error" },
-  { method: "GET", path: "/api/attachment/:id", response: "image bytes" },
-  { method: "POST", path: "/api/attach", request: "image bytes", response: "image" },
   { method: "GET", path: "/api/raw", request: "path", response: "file bytes" },
   { method: "GET", path: "/api/history", request: "session?", response: "cell, session, messages, hasMore, nextCursor" },
   { method: "GET", path: "/api/sessions", response: "current, sessions" },
@@ -52,7 +50,7 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: "POST", path: "/api/sessions/delete", request: "id", response: "ok" },
   { method: "POST", path: "/api/sessions/resume", request: "session?", response: "ok, session, turnId" },
   { method: "POST", path: "/api/sessions/select", request: "id", response: "current" },
-  { method: "POST", path: "/api/chat", request: "session?, text, images?", response: "text/event-stream of events" },
+  { method: "POST", path: "/api/chat", request: "session?, text", response: "text/event-stream of events" },
   { method: "POST", path: "/api/stop", request: "session?", response: "ok, session, turnId" },
   { method: "POST", path: "/api/apply", response: "ok, revision, log" },
   { method: "POST", path: "/api/system/reload", response: "changed, hash, frozenAt?" },
@@ -62,7 +60,7 @@ const ENDPOINTS: readonly Endpoint[] = [
 const EVENTS: readonly EventDescription[] = [
   { type: "text", fields: ["text"] },
   { type: "thinking", fields: ["text"] },
-  { type: "tool", fields: ["phase", "toolCallId?", "name", "arguments | text | ok, preview, image?, sourcePath?"] },
+  { type: "tool", fields: ["phase", "toolCallId?", "name", "arguments | text | ok, preview"] },
   { type: "usage", fields: ["input?", "output?", "total?", "cacheRead?", "cacheWrite?", "uncached?", "reasoning?", "estimated?"] },
   { type: "done", fields: ["status", "text"] },
   { type: "error", fields: ["error"] }
@@ -81,7 +79,7 @@ export type Contract = {
   endpoints: readonly Endpoint[];
   events: readonly EventDescription[];
   history: { cursor: "seq"; hasMore: "boolean"; nextCursor: "string | null" };
-  limits: typeof CELL_LIMITS & { requestBodyBytes: number; imageBytes: number };
+  limits: typeof CELL_LIMITS & { requestBodyBytes: number };
   errors: readonly number[];
 };
 
@@ -105,8 +103,7 @@ export function buildContract(input: ContractInput): Contract {
     history: { cursor: "seq", hasMore: "boolean", nextCursor: "string | null" },
     limits: {
       ...CELL_LIMITS,
-      requestBodyBytes: 1_000_000,
-      imageBytes: 64 * 1024 * 1024
+      requestBodyBytes: 1_000_000
     },
     errors: [400, 403, 404, 405, 409, 413, 500, 503]
   };

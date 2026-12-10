@@ -6,7 +6,7 @@
  * result is sanitized so an interrupted turn cannot leave a tool call without
  * its result.
  */
-import type { ConversationMessage, ConversationToolCall, ImageRef } from "@softlet/planner";
+import type { ConversationMessage, ConversationToolCall } from "@softlet/planner";
 import type { SessionRecord } from "@softlet/session";
 
 export type ProjectionOptions = {
@@ -55,14 +55,7 @@ function fromMessages(records: readonly SessionRecord[], model: string | undefin
       }
       case "message/user": {
         const text = string(record.data.text);
-        const images = imageRefs(record.data.images);
-        if (text !== "" || (images !== undefined && images.length > 0)) {
-          messages.push({
-            role: "user",
-            text,
-            ...(images === undefined || images.length === 0 ? {} : { images })
-          });
-        }
+        if (text !== "") messages.push({ role: "user", text });
         break;
       }
       case "message/assistant": {
@@ -88,13 +81,11 @@ function fromMessages(records: readonly SessionRecord[], model: string | undefin
       case "message/tool": {
         const toolCallId = string(record.data.toolCallId);
         if (toolCallId === "") break;
-        const image = imageRef(record.data.image);
         messages.push({
           role: "tool",
           toolCallId,
           name: string(record.data.name) || "tool",
           text: string(record.data.text),
-          ...(image === undefined ? {} : { image }),
           ...(record.data.isError === true ? { isError: true } : {})
         });
         break;
@@ -112,35 +103,6 @@ function fromMessages(records: readonly SessionRecord[], model: string | undefin
   // model gets it as its own last message so it continues instead of restarting.
   if (draft !== "") messages.push({ role: "assistant", text: draft });
   return messages;
-}
-
-/** One stored image reference, when the record carries a well-formed one. */
-function imageRef(value: unknown): ImageRef | undefined {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  if (
-    typeof record.id !== "string" ||
-    typeof record.mediaType !== "string" ||
-    typeof record.bytes !== "number" ||
-    typeof record.width !== "number" ||
-    typeof record.height !== "number"
-  ) {
-    return undefined;
-  }
-  return {
-    id: record.id,
-    mediaType: record.mediaType,
-    bytes: record.bytes,
-    width: record.width,
-    height: record.height,
-    ...(typeof record.name === "string" ? { name: record.name } : {})
-  };
-}
-
-function imageRefs(value: unknown): ImageRef[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const refs = value.map(imageRef).filter((ref): ref is ImageRef => ref !== undefined);
-  return refs.length === 0 ? undefined : refs;
 }
 
 /** Old sessions: user/assistant text only; tool records have no provider ids. */

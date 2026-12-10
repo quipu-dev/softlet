@@ -15,8 +15,7 @@ import {
   type Defaults,
   type Item,
   type ModelProfile,
-  type SessionSummary,
-  type ToolImage
+  type SessionSummary
 } from "./api.js";
 import { hostStatus } from "./host-status.js";
 import { staleAfter, type HealthSample, type StaleReason } from "./stale.js";
@@ -27,13 +26,7 @@ function itemOf(record: Record<string, unknown>): Item | undefined {
   const time = typeof record.time === "number" ? record.time : undefined;
   const stamp = time === undefined ? {} : { time };
   if (kind === "user") {
-    const images = Array.isArray(record.images) ? (record.images.filter(isImage) as ToolImage[]) : [];
-    return {
-      kind: "user",
-      text: String(record.text ?? ""),
-      ...(images.length === 0 ? {} : { images }),
-      ...stamp
-    };
+    return { kind: "user", text: String(record.text ?? ""), ...stamp };
   }
   if (kind === "assistant")
     return {
@@ -62,21 +55,10 @@ function itemOf(record: Record<string, unknown>): Item | undefined {
           ok: record.ok === true,
           preview: String(record.preview ?? ""),
           ...(typeof record.toolCallId === "string" ? { toolCallId: record.toolCallId } : {}),
-          ...(isImage(record.image) ? { image: record.image } : {}),
-          ...(typeof record.sourcePath === "string" ? { sourcePath: record.sourcePath } : {}),
           ...stamp
         };
   }
   return undefined;
-}
-
-/** A tool result may point at a stored picture the page renders. */
-function isImage(value: unknown): value is ToolImage {
-  if (value === null || typeof value !== "object") return false;
-  const record = value as { id?: unknown; path?: unknown; mime?: unknown; mediaType?: unknown };
-  const stored = typeof record.id === "string" && typeof record.mediaType === "string";
-  const legacy = typeof record.path === "string" && typeof record.mime === "string";
-  return stored || legacy;
 }
 
 export function App() {
@@ -243,8 +225,6 @@ export function App() {
             ok: event.ok,
             preview: event.preview,
             ...(event.toolCallId === undefined ? {} : { toolCallId: event.toolCallId }),
-            ...(event.image === undefined ? {} : { image: event.image }),
-            ...(event.sourcePath === undefined ? {} : { sourcePath: event.sourcePath }),
             time: Date.now()
           }
         ];
@@ -256,16 +236,13 @@ export function App() {
     });
   };
 
-  const send = async (text: string, images?: ToolImage[]): Promise<void> => {
+  const send = async (text: string): Promise<void> => {
     if (streaming) return;
     setStreaming(true);
-    setItems((previous) => [
-      ...previous,
-      { kind: "user", text, ...(images === undefined || images.length === 0 ? {} : { images }), time: Date.now() }
-    ]);
+    setItems((previous) => [...previous, { kind: "user", text, time: Date.now() }]);
     const controller = new AbortController();
     try {
-      await streamChat(text, handle, controller.signal, images);
+      await streamChat(text, handle, controller.signal);
     } catch (failure) {
       if (!controller.signal.aborted) {
         // A turn failure is part of the transcript, not a banner above it.

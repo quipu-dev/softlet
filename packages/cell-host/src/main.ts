@@ -52,7 +52,6 @@ import { CellRunner, type CellProfile } from "./runner.js";
 import { danglingCalls, INTERRUPTED_RESULT, isOpen, isResumable, lastTurn, MAX_AUTO_RESUME, type TurnState } from "./turn.js";
 import { buildContract } from "./contract.js";
 import { CELL_TOOL_NAMES, SHELL_FOREGROUND_SECONDS, type ApplyResult } from "./tools.js";
-import { createAttachmentStore } from "./attachments.js";
 import { buildSystemPrompt } from "./prompt.js";
 import { frozenPrompt, hashPrompt, reloadPrompt } from "./prompt-snapshot.js";
 
@@ -74,8 +73,6 @@ const builtShell = join(CELL_ROOT, "dist", "cell-host", "shell");
 const shellRoot =
   process.env.SOFTLET_SHELL_ROOT ?? (existsSync(builtShell) ? builtShell : join(dirname(fileURLToPath(import.meta.url)), "shell"));
 const dataDir = process.env.SOFTLET_HOME ?? join(CELL_ROOT, manifest.data ?? "data");
-/** Pictures the model has seen live here, immutably; `data/` is the cell's memory. */
-const attachments = createAttachmentStore(dataDir);
 /** Processes outlive turns and belong to the host, not to one run. */
 const jobs = new JobService({ root: CELL_ROOT });
 const port = Number(process.env.PORT ?? localConfig.port ?? 0);
@@ -224,10 +221,10 @@ function applyBuild(): Promise<ApplyResult> {
   return next;
 }
 
-let runner = new CellRunner({ name: manifest.name, apiKey, profile, jobs, onApply: applyBuild, attachments });
+let runner = new CellRunner({ name: manifest.name, apiKey, profile, jobs, onApply: applyBuild });
 
 function rebuildRunner(): void {
-  runner = new CellRunner({ name: manifest.name, apiKey, profile, jobs, onApply: applyBuild, attachments });
+  runner = new CellRunner({ name: manifest.name, apiKey, profile, jobs, onApply: applyBuild });
 }
 
 /**
@@ -432,19 +429,6 @@ function send(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-/** Read an upload body into one buffer; images are bounded before decoding. */
-async function readBinary(req: IncomingMessage, limit: number): Promise<Buffer> {
-  let size = 0;
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) {
-    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += buffer.length;
-    if (size > limit) throw new HttpError(413, "body_too_large");
-    chunks.push(buffer);
-  }
-  return Buffer.concat(chunks);
-}
-
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown> | undefined> {
   let size = 0;
   const chunks: Buffer[] = [];
@@ -509,15 +493,7 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (turns.has(target.id)) throw new HttpError(409, "session_busy");
 
   const text = typeof body?.text === "string" ? body.text.trim() : "";
-  const ids = Array.isArray(body?.images) ? body.images.filter((id): id is string => typeof id === "string") : [];
-  if (text === "" && ids.length === 0) throw new HttpError(400, "text_required");
-  // The browser cites only ids; the bytes and metadata come from the store.
-  const images = await Promise.all(
-    ids.map(async (id) => {
-      if (!attachments.has(id)) throw new HttpError(400, "unknown_attachment");
-      return attachments.describe(id);
-    })
-  );
+  if (text === "") throw new HttpError(400, "text_required");
 
   const turnId = `turn-${Date.now()}-${randomUUID().slice(0, 8)}`;
   const controller = new AbortController();
@@ -541,7 +517,6 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
       cellRoot: CELL_ROOT,
       emit,
       signal: controller.signal,
-      images,
       turnId
     });
   } catch (error) {
@@ -802,35 +777,6 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
         models: [],
         error: error instanceof Error ? error.message : String(error)
       });
-    }
-    return;
-  }
-
-  if (req.method === "GET" && url.pathname.startsWith("/api/attachment/")) {
-    let id: string;
-    try {
-      id = decodeURIComponent(url.pathname.slice("/api/attachment/".length));
-    } catch {
-      throw new HttpError(400, "bad_attachment_id");
-    }
-    if (!attachments.has(id)) throw new HttpError(404, "not_found");
-    res.writeHead(200, {
-      "content-type": attachments.mediaTypeOf(id),
-      // Content-addressed: the bytes behind one id never change.
-      "cache-control": "public, max-age=31536000, immutable"
-    });
-    createReadStream(attachments.pathOf(id)).pipe(res);
-    return;
-  }
-
-  if (req.method === "POST" && url.pathname === "/api/attach") {
-    const data = await readBinary(req, 64 * 1024 * 1024);
-    if (data.length === 0) throw new HttpError(400, "empty_image");
-    try {
-      const image = await attachments.admit({ data, name: url.searchParams.get("name") ?? undefined });
-      send(res, 200, { image });
-    } catch (error) {
-      throw new HttpError(400, error instanceof Error ? error.message : String(error));
     }
     return;
   }

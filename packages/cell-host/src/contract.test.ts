@@ -53,8 +53,7 @@ describe("cell contract", () => {
       shellBytes: 50 * 1024,
       writeBytes: 200_000,
       jobs: 8,
-      requestBodyBytes: 1_000_000,
-      imageBytes: 64 * 1024 * 1024
+      requestBodyBytes: 1_000_000
     });
     expect(contract.errors).toContain(409);
   });
