@@ -16,7 +16,6 @@
     "dev:shell": "pnpm --filter @softlet/cell-host dev",
     "smoke": "tsx tools/smoke.ts",
     "verify": "pnpm build && pnpm typecheck && pnpm typecheck:source && pnpm test && pnpm test:e2e && pnpm smoke && pnpm probe",
-    "upstream:diff": "bash tools/upstream-diff.sh",
     "walkthrough": "tsx tools/walkthrough.ts",
     "cell:new": "tsx tools/cell-new.ts",
     "cell:check": "tsx tools/cell-check.ts",

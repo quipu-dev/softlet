@@ -13,11 +13,11 @@ repository as first-class source rather than vendored as a dependency.
 | Import commit | the commit whose message starts with `chore(kernel): import @agentic-kernel/core` |
 | Imported files | `packages/core/src/**`, `packages/core/README.md`, repository `LICENSE`, repository `NOTICE` |
 
-## Fingerprint
+## Import fingerprint (historical)
 
-Git object ids are the fingerprint: they prove byte identity without trusting a
-checksum written by hand. From the import commit, each of these must equal the
-upstream object id at `0980daed`:
+These object ids record the tree at the import commit. They are history, not a
+live invariant: the kernel is a fork and may diverge (ADR-0055). To inspect the
+import, check out the import commit and compare.
 
 | Path | Object id |
 |---|---|
@@ -26,21 +26,9 @@ upstream object id at `0980daed`:
 | `packages/kernel/LICENSE` | `1b7d1f281d93079c2e244d4f855eb97707b05eab` |
 | `packages/kernel/NOTICE` | `7ac77484c9601e7568a98578dda475c0e3a83e43` |
 
-Check the local side with:
-
-```sh
-git rev-parse <import-commit>:packages/kernel/src
-```
-
-and the upstream side in any checkout of the upstream repository:
-
-```sh
-git rev-parse 0980daed:packages/core/src
-```
-
 ## What changed after the import
 
-Only packaging, never kernel behaviour:
+At import time, only packaging changed, never kernel behaviour:
 
 - package name `@agentic-kernel/core` -> `@softlet/kernel`, marked private;
 - `scripts.test` dropped (the upstream script pointed at a monorepo root this
@@ -49,15 +37,15 @@ Only packaging, never kernel behaviour:
   upstream `include` (tests are compiled with the package);
 - this file added.
 
-`src/` is byte-identical to the upstream tree at the import commit. Do not
-"fix" it to look prettier: the diff against that commit is the record of what
-this project changed.
+`src/` was byte-identical to the upstream tree at the import commit. It is now
+a fork: changes are allowed, and the diff against the import commit is the
+record of what this project changed.
 
-## Comparing against upstream
+## Upstream
 
-`pnpm upstream:diff <ref>` fetches the given ref (default `HEAD`) and diffs its
-`packages/core` against the imported tree. Nothing from upstream is kept in
-`node_modules` at runtime.
+Upstream is a donor. There is no sync tool and no tracked upstream ref. If a
+fix is needed, read the upstream source or diff and port it by hand (ADR-0055).
+Nothing from upstream is kept in `node_modules` at runtime.
 
 ## License
 

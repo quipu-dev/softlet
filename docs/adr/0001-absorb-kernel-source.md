@@ -2,7 +2,7 @@
 
 - 状态：已接受
 - 日期：2026-12-07
-- 相关：`packages/kernel/PROVENANCE.md`
+- 相关：`packages/kernel/PROVENANCE.md`、ADR-0055（内核是 fork，不再保证字节一致）
 
 ## 背景
 

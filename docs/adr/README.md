@@ -60,3 +60,4 @@
 | [0052](0052-machine-model-catalog.md) | 模型默认是本机资源，cell 只放 pin | 已接受 |
 | [0053](0053-session-format-identity.md) | 会话格式用 ULID 身份，不保证跨格式可读 | 已接受 |
 | [0054](0054-host-owned-background-jobs.md) | 后台任务归宿主，前台 60 秒后转后台 | 已接受 |
+| [0055](0055-kernel-is-a-fork.md) | 内核是 fork，上游是 donor，不再保证字节一致 | 已接受 |

@@ -36,6 +36,14 @@ directory and no instance manager — the folder is the software.
   rollback. `apply` rebuilds the artifacts and the page offers a refresh — the
   agent decides when a change becomes visible, not a file watcher.
 
+## Capabilities
+
+`catalog/` is this cell's capability map: one Markdown file per capability, with
+a one-line `description` and a body that is read on demand. It travels with the
+cell because it is tracked; different branches carry different catalogs. There
+is no central index and no tool — `ls catalog/` and `grep '^description:'` are
+the list.
+
 ## Making another cell
 
 ```sh
@@ -62,8 +70,8 @@ pnpm walkthrough # CDP browser pass (needs a running cell and headless Chrome)
 
 ## Repository rules
 
-- `packages/kernel/src` is byte-identical to the import commit; see
-  `packages/kernel/PROVENANCE.md` and `pnpm upstream:diff`.
+- `packages/kernel` is a fork of `@agentic-kernel/core` 0.9.0; upstream is a
+  donor, not a tracked base. See `packages/kernel/PROVENANCE.md` and ADR-0055.
 - `dist/`, `data/`, `.softlet/` and `node_modules/` are ignored; no credential
   ever enters git.
 - Decisions are recorded in `docs/adr/`.

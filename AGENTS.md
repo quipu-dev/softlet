@@ -16,6 +16,7 @@
 - `start.js`：依赖检查 → 重建过期产物 → 执行入口。
 - `.softlet/`：`run.json`（pid、端口、状态）与 `run.log`（启动器与入口的 stdout/stderr）。可删。
 - `docs/`：`cell-v2.md` 是契约，`adr/` 是决策记录。
+- `catalog/`：这个 cell 的能力地图。一个能力一个 Markdown 文件，front matter 的 `description` 是路由行，正文按需读；与代码同一次提交更新，不同分支各自维护。
 - `tools/`：`cell:new`、`cell:check`、`cell:detach`、`smoke`、`walkthrough`、`probe`。
 - `tests/`：端到端测试。
 
@@ -65,3 +66,4 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 - 密钥只在文件夹外：环境变量，或 `<home>/.config/softlet/credentials.env`。profile 用 `apiKeyEnv` 指名变量；指名后取不到就是缺失，**不回落**到 `DEEPSEEK_API_KEY`。
 - 开子 cell 时不要复制父代的 `config.json`，也不要给子代写 `model`；让它跟随本机默认（见 `machines/`），否则子代可能被悄悄 pin 到官方端点。
 - 子代是 peer：`cell:new` 复制出独立的一份，身份由它自己的 `agent.json` 决定，初始提交是它的基线。修复在外部完成——读源码改好，或 `git checkout -- <file>` 回到基线。
+- 能力变化与 `catalog/` 同一次提交：加、删、改一个能力，就加、删、改对应文件；不建索引、不做 lint、不写跨分支指针。
