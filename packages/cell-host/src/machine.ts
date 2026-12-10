@@ -4,7 +4,7 @@
  * `~/.config/softlet/models.json` names services, their key variable and the
  * models they serve; `settings.json` picks the default one. Both are outside
  * every cell on purpose: a cell that pins nothing follows this machine, and a
- * child cell copied with `cell:new` therefore starts on the same route.
+ * a copied child therefore starts on the same route.
  *
  * No secret lives here. A provider names the variable that holds its key; the
  * value stays in the environment or `credentials.env`.

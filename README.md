@@ -47,26 +47,16 @@ the list.
 
 ## Making another cell
 
-```sh
-pnpm cell:new <dir> --name first          # copy this cell's git view; install its deps there
-# the child has no model pin, so it follows this machine's ~/.config/softlet defaults
-pnpm cell:check <dir> [--live]            # contract + boot (+ real model turns)
-pnpm cell:detach <dir>                    # copy elsewhere, mask this repo, prove it lives
-```
-
-Copies drop version-control internals, `dist/`, `data/`, `.softlet/` and
-`node_modules/`, take a new name and an ephemeral port, and start a fresh git
-repository whose initial commit is the baseline for outside repair. The copy is
-what `git clone` would hand over: run `pnpm install` in it, then `node start.js`
-does the first build. No lineage is recorded. `cell:check` is the full acceptance.
+This cell has no factory gestures. Use the main repository's `cell:new`, or copy
+the folder, give it a new `agent.json` name and port, and run `pnpm install`.
+There is no lineage and no built-in acceptance command.
 
 ## Verify
 
 ```sh
-pnpm verify      # build + typecheck + tests + copy/build e2e + HTTP smoke
+pnpm verify      # build + typecheck + tests + restart e2e + HTTP smoke
 pnpm test        # unit tests only; they run even when the build is broken
-pnpm test:e2e    # copy -> clean build -> boot (needs a working toolchain)
-pnpm walkthrough # CDP browser pass (needs a running cell and headless Chrome)
+pnpm test:e2e    # launcher restart contract (temporary cell)
 ```
 
 ## Repository rules

@@ -17,9 +17,9 @@
   start.js         # 启动器：依赖 → 重建 → 执行入口
   .softlet/        # 运行痕迹：run.json（pid/端口/状态）、run.log
   docs/            # 契约与决策记录
-  tools/           # 造 cell 的手势（cell:new / cell:check / cell:detach / smoke / walkthrough）
+  tools/           # smoke
   tests/           # 端到端测试
-  .git/            # 可选；默认由 cell:new 初始化
+  .git/            # 可选；复制后由使用者初始化
 ```
 
 没有 `app/`：软件的界面由入口提供，源码就在 `packages/` 里（ADR-0029）。
@@ -196,20 +196,9 @@ assistant 消息，后面跟一条 `role: "user"` 的运行时通知，原 promp
 
 ## 复制与自举
 
-复制文件夹即可。可以裁剪、可以只取部分源码、可以带或清空 `data/`；不记录来源、不继承权限、不接受升级。
+复制就是文件夹复制。可以裁剪、可以只取部分源码、可以带或清空 `data/`；不记录来源、不继承权限、不接受升级。
 
-`pnpm cell:new <dir>` 复制的集合是 **git 会管理的顶层项**（已跟踪 + 未跟踪但未被忽略）：
-被忽略的路径按定义是这台机器的临时状态，子代配置自己的（`config.json` 里的端口与模型同样
-不复制）；需要时用 `--include a,b` 显式带回。两棵派生的树都不复制：`dist/` 由启动器重建，
-`node_modules/` 由使用者在子代里 `pnpm install` 物化，所以 `cell:new` 的产物与 `git clone`
-一致（ADR-0051）。子代继承源的 `.gitignore` 并补齐 cell 需要的条目，换新名字和临时端口，
-做一次毫秒级结构检查（入口、源码包、身份、无嵌套仓库），再 `git init` 出一个新仓库并做初始
-提交。被忽略而跳过的顶层项会打印出来。
+这个 cell 不带 `cell:new` / `cell:check` / `cell:detach`。要造子代，用主仓库的 factory，或者直接复制文件夹、改 `agent.json` 的名字与端口、再 `pnpm install`。两棵派生的树都不必复制：`dist/` 由启动器重建，`node_modules/` 由使用者安装。
 
-源不是 git 仓库时退回原来的黑名单。`pnpm install`、首次构建和启动都交给使用者按顺序执行，
-缺依赖时 `node start.js` 会明确报错。完整验收用 `pnpm cell:check <dir>`。`pnpm cell:detach <dir>` 用同一个
-复制集合把 cell 搬到别处、遮住仓库路径、重建并启动，证明它脱离仓库也能活。子代与主代是同一个
-契约下的两个 cell。
-
-写坏子代之后只有一条修复路径：外部读它的源码改好（或 `git checkout -- <file>` 回到基线），
+写坏之后只有一条修复路径：外部读它的源码改好（或 `git checkout -- <file>` 回到基线），
 再重启。没有内置恢复通道，也没有回滚。

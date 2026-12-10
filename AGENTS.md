@@ -17,7 +17,7 @@
 - `.softlet/`：`run.json`（pid、端口、状态）与 `run.log`（启动器与入口的 stdout/stderr）。可删。
 - `docs/`：`cell-v2.md` 是契约，`adr/` 是决策记录。
 - `catalog/`：这个 cell 的能力地图。一个能力一个 Markdown 文件，front matter 的 `description` 是路由行，正文按需读；与代码同一次提交更新，不同分支各自维护。
-- `tools/`：`cell:new`、`cell:check`、`cell:detach`、`smoke`、`walkthrough`、`probe`。
+- `tools/`：`smoke`。这个 cell 不带 factory 手势。
 - `tests/`：端到端测试。
 
 ## 命令
@@ -30,23 +30,13 @@ pnpm dev                 # 同一条宿主，从源码跑（tsx），不构建
 pnpm dev:shell           # Vite 开发服务器，代理 /api 到 4319
 pnpm test                # 单元测试；构建坏了也跑得动
 pnpm typecheck:source    # 按源码解析 @softlet/*（不读 dist），抓跨包类型漂移
-pnpm probe               # 临时实例 + 假模型，验证一轮对话与计量，不花钱
-pnpm test:e2e            # 复制 → 干净构建 → 启动
-pnpm verify              # build + typecheck + 源码 typecheck + 测试 + e2e + smoke + probe
+pnpm test:e2e            # 启动器的重启契约（临时 cell）
+pnpm verify              # build + typecheck + 源码 typecheck + 测试 + e2e + smoke
 ```
 
 ## 造一个 cell
 
-```sh
-pnpm cell:new <dir> --name <name>        # 复制 git 视图（已跟踪 + 未跟踪未忽略），不带依赖
-pnpm cell:new <dir> --name <name> --drop tools,tests
-pnpm cell:new <dir> --name <name> --include .env.example  # 被忽略但确实要带走
-pnpm cell:new <dir> --name <name> --no-git
-pnpm cell:check <dir> [--live]           # 契约 + 启动 + 可选真模型
-pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证明能活
-```
-
-`cell:new` 只做结构检查；`pnpm install`、首次构建和启动由使用者在子代里执行（缺依赖时 `node start.js` 会报错）。
+这个 cell 不带 factory 手势。要造子代，用主仓库的 `cell:new`；或者直接复制文件夹，改 `agent.json` 的名字与端口，再 `pnpm install`。
 
 ## 房子规矩
 
@@ -58,12 +48,12 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 - 改完 `packages/` 用 `apply` 生效（对话里让 agent 调，或 `POST /api/apply`）；它重建产物并把构建日志返回。页面不自动刷新，只在界面里提示「界面已更新」，由使用者点刷新。
 - 后台任务归宿主：`job` 跨回合存在，`shell` 默认在前台等 60 秒、超过就转后台并返回 `jobId`；重启会结束它们；模型要结果用 `job wait`，不要 `sleep` 轮询。
 - 回合是持久的：`turn/start` / `turn/end` 写在会话记录里。`POST /api/restart` 之后，被上一代进程打断的回合会被补一条 `turn/interrupt` 并**自动续跑**（同一回合最多 2 次）；`POST /api/stop` 是**暂停**，不自动续跑，页面给「继续」，也可以 `POST /api/sessions/resume`。
-- 改核心会话流程（`runner.ts`、`conversation.ts`、chat 路由）之前先读 ADR-0047：顺序固定、只增不改、不重启验证（`probe` / `loop:replay` / `test:e2e` / 副 cell），改前提交并备份 `data/`。
+- 改核心会话流程（`runner.ts`、`conversation.ts`、chat 路由）之前先读 ADR-0047：顺序固定、只增不改、不重启验证（`test:e2e` / `smoke` / 副 cell），改前提交并备份 `data/`。
 - 改了服务端路由或入口还要重启：`POST /api/restart`，或设置 tab 的「重启并重建」——启动器重建产物并自己起下一代；页面连回来后提示刷新，由使用者点。
 - 没有文件监听：什么时候生效由 agent 决定，不是文件一动就重载。
 - 回合归宿主：页面关掉不会中止正在跑的回合，重开后靠轮询续看；停止是 `POST /api/stop`。每个 session 最多一个回合，不同 session 可以同时跑；重启/崩溃后所有未完成回合都自动续跑，用户停掉的除外。
 - 改 `dist/` 会在下次启动时被源码重建覆盖。
 - 密钥只在文件夹外：环境变量，或 `<home>/.config/softlet/credentials.env`。profile 用 `apiKeyEnv` 指名变量；指名后取不到就是缺失，**不回落**到 `DEEPSEEK_API_KEY`。
 - 开子 cell 时不要复制父代的 `config.json`，也不要给子代写 `model`；让它跟随本机默认（见 `machines/`），否则子代可能被悄悄 pin 到官方端点。
-- 子代是 peer：`cell:new` 复制出独立的一份，身份由它自己的 `agent.json` 决定，初始提交是它的基线。修复在外部完成——读源码改好，或 `git checkout -- <file>` 回到基线。
+- 子代是 peer：复制出独立的一份，身份由它自己的 `agent.json` 决定，初始提交是它的基线。修复在外部完成——读源码改好，或 `git checkout -- <file>` 回到基线。
 - 能力变化与 `catalog/` 同一次提交：加、删、改一个能力，就加、删、改对应文件；不建索引、不做 lint、不写跨分支指针。
