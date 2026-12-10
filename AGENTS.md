@@ -56,7 +56,7 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 - 模型默认值在文件夹外：`<home>/.config/softlet/models.json`（服务与模型目录）与 `settings.json`（默认 provider/model/thinkingLevel）。cell 的 `config.json` 只放**完整** pin；没有 `model` 就跟随本机默认，半截的 pin 视为错误。
 - 写进去就是当前状态：改 `packages/` 直接生效，写错了再改。
 - 改完 `packages/` 用 `apply` 生效（对话里让 agent 调，或 `POST /api/apply`）；它重建产物并把构建日志返回。页面不自动刷新，只在界面里提示「界面已更新」，由使用者点刷新。
-- 后台任务归宿主：`job` 跨回合存在，`shell` 默认在前台等 60 秒、超过就转后台并返回 `jobId`；浮层的「任务」tab 看输出/停止，重启会结束它们；模型要结果用 `job wait`，不要 `sleep` 轮询。
+- 后台任务归宿主：`job` 跨回合存在，`shell` 默认在前台等 60 秒、超过就转后台并返回 `jobId`；重启会结束它们；模型要结果用 `job wait`，不要 `sleep` 轮询。
 - 回合是持久的：`turn/start` / `turn/end` 写在会话记录里。`POST /api/restart` 之后，被上一代进程打断的回合会被补一条 `turn/interrupt` 并**自动续跑**（同一回合最多 2 次）；`POST /api/stop` 是**暂停**，不自动续跑，页面给「继续」，也可以 `POST /api/sessions/resume`。
 - 改核心会话流程（`runner.ts`、`conversation.ts`、chat 路由）之前先读 ADR-0047：顺序固定、只增不改、不重启验证（`probe` / `loop:replay` / `test:e2e` / 副 cell），改前提交并备份 `data/`。
 - 改了服务端路由或入口还要重启：`POST /api/restart`，或设置 tab 的「重启并重建」——启动器重建产物并自己起下一代；页面连回来后提示刷新，由使用者点。

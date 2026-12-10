@@ -52,10 +52,7 @@ describe("turns", () => {
     { kind: "assistant", text: "中间说明", time: 1400 },
     { kind: "tool", phase: "call", name: "write", arguments: { path: "tools/ping.ts" }, time: 1500 },
     { kind: "tool", phase: "result", name: "write", ok: true, preview: "ok", time: 1600 },
-    { kind: "assistant", text: "做好了", time: 2000 },
-    // A usage sample belongs to the footer, not to a turn: it must not leak
-    // into the rows or the answer.
-    { kind: "usage", input: 10, output: 20, time: 2100 }
+    { kind: "assistant", text: "做好了", time: 2000 }
   ];
 
   it("keeps the trailing answer out of the folded process", () => {

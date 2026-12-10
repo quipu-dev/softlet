@@ -23,11 +23,12 @@ directory and no instance manager — the folder is the software.
 - **对话**: the draggable floating ball opens the transcript. Replies stream
   token by token; tool calls and reasoning are collapsed cards. 停止 aborts the
   turn. Clicking outside the floating layer does not dismiss it; the `×` does.
-- **会话**: several sessions per cell, switchable and deletable. Sessions are
-  memory, not software state — switching never changes the sources.
+- **会话**: several sessions per cell, switchable and creatable. Search and
+  delete are not part of this cell. Sessions are memory, not software state —
+  switching never changes the sources.
 - **设置**: the third tab picks a provider/model from the machine catalog,
   edits the profile (thinking strength, base URL, temperature, max output
-  tokens), tests the connection, switches the theme, and offers *退出并重建*
+  tokens), and offers *退出并重建*
   for the loop of editing `packages/`. Defaults live outside the folder in
   `~/.config/softlet/models.json` + `settings.json`; `config.json` only holds a
   complete pin. The key stays outside the folder.

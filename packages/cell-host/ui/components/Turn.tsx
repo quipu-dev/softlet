@@ -10,15 +10,12 @@ const GLYPH = { running: "◌", ok: "✓", failed: "✗" } as const;
 export function TurnView({
   turn,
   resumable,
-  onResume,
-  onOpenJob
+  onResume
 }: {
   turn: Turn;
   /** The last turn was stopped and can still be continued. */
   resumable?: boolean;
   onResume?: () => void;
-  /** Open a background job in the jobs tab. */
-  onOpenJob?: (id: string) => void;
 }) {
   const [open, setOpen] = useState(turn.running);
   const wasRunning = useRef(turn.running);
@@ -69,7 +66,7 @@ export function TurnView({
           {open ? (
             <div className="turn-rows">
               {turn.rows.map((row, index) => (
-                <ProcessRowView key={index} row={row} onOpenJob={onOpenJob} />
+                <ProcessRowView key={index} row={row} />
               ))}
             </div>
           ) : null}
@@ -114,7 +111,7 @@ export function TurnView({
   );
 }
 
-function ProcessRowView({ row, onOpenJob }: { row: ProcessRow; onOpenJob?: (id: string) => void }) {
+function ProcessRowView({ row }: { row: ProcessRow }) {
   const [open, setOpen] = useState(false);
 
   if (row.kind === "notice") return <p className="msg notice">{row.text}</p>;
@@ -180,11 +177,6 @@ function ProcessRowView({ row, onOpenJob }: { row: ProcessRow; onOpenJob?: (id: 
       <div className="row-background">
         <span>已转到后台</span>
         <code>{receipt.jobId}</code>
-        {onOpenJob === undefined ? null : (
-          <button type="button" onClick={() => onOpenJob(receipt.jobId)}>
-            查看
-          </button>
-        )}
       </div>
     )}
     </>

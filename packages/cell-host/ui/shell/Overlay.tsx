@@ -1,12 +1,11 @@
 import type { CSSProperties, ReactNode } from "react";
 import type { HostStatus } from "../host-status.js";
 
-export type ShellTab = "chat" | "sessions" | "jobs" | "settings";
+export type ShellTab = "chat" | "sessions" | "settings";
 
 const TABS: { id: ShellTab; label: string }[] = [
   { id: "chat", label: "对话" },
   { id: "sessions", label: "会话" },
-  { id: "jobs", label: "任务" },
   { id: "settings", label: "设置" }
 ];
 
@@ -20,10 +19,7 @@ export function Overlay({
   onReload,
   chat,
   sessions,
-  jobs,
-  jobsRunning,
-  settings,
-  usage
+  settings
 }: {
   open: boolean;
   tab: ShellTab;
@@ -34,12 +30,7 @@ export function Overlay({
   onReload: () => void;
   chat: ReactNode;
   sessions: ReactNode;
-  jobs: ReactNode;
-  /** Drives the tab badge; changes do not remount the pane. */
-  jobsRunning: number;
   settings: ReactNode;
-  /** The panel footer: always visible, independent of the active tab. */
-  usage: ReactNode;
 }) {
   return (
     <aside
@@ -63,19 +54,9 @@ export function Overlay({
               data-active={tab === entry.id}
               aria-selected={tab === entry.id}
               aria-controls={`cell-pane-${entry.id}`}
-              aria-label={
-                entry.id === "jobs"
-                  ? `后台任务${jobsRunning > 0 ? `，${jobsRunning} 个进行中` : ""}`
-                  : undefined
-              }
               onClick={() => onTab(entry.id)}
             >
               {entry.label}
-              {entry.id === "jobs" && jobsRunning > 0 ? (
-                <span className="cell-tab-count" aria-hidden>
-                  {jobsRunning > 9 ? "9+" : jobsRunning}
-                </span>
-              ) : null}
             </button>
           ))}
         </div>
@@ -115,15 +96,6 @@ export function Overlay({
           {sessions}
         </section>
         <section
-          id="cell-pane-jobs"
-          role="tabpanel"
-          aria-labelledby="cell-tab-jobs"
-          className="cell-pane"
-          hidden={tab !== "jobs"}
-        >
-          {jobs}
-        </section>
-        <section
           id="cell-pane-settings"
           role="tabpanel"
           aria-labelledby="cell-tab-settings"
@@ -133,8 +105,6 @@ export function Overlay({
           {settings}
         </section>
       </div>
-
-      {usage}
     </aside>
   );
 }

@@ -1,26 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  clearJobs as clearJobsRequest,
   followDefault as followDefaultRequest,
   getCatalog,
-  getJobs,
   getJson,
   postJson,
-  stopJob as stopJobRequest,
   reloadSystem as reloadSystemRequest,
   saveDefaults as saveDefaultsRequest,
   saveModel as saveModelRequest,
   savePort as savePortRequest,
   streamChat,
-  testModel as testModelRequest,
   type Catalog,
   type ChatEvent,
   type Config,
   type Defaults,
   type Item,
-  type JobSummary,
   type ModelProfile,
-  type ModelTestResult,
   type SessionSummary,
   type ToolImage
 } from "./api.js";
@@ -51,23 +45,6 @@ function itemOf(record: Record<string, unknown>): Item | undefined {
     };
   if (kind === "thinking") return { kind: "thinking", text: String(record.text ?? ""), ...stamp };
   if (kind === "notice") return { kind: "notice", text: String(record.text ?? ""), ...stamp };
-  if (kind === "usage") {
-    const usage = (key: string): number | undefined =>
-      typeof record[key] === "number" ? (record[key] as number) : undefined;
-    return {
-      kind: "usage",
-      input: usage("input"),
-      output: usage("output"),
-      total: usage("total"),
-      cacheRead: usage("cacheRead"),
-      cacheWrite: usage("cacheWrite"),
-      uncached: usage("uncached"),
-      reasoning: usage("reasoning"),
-      ...(record.estimated === true ? { estimated: true } : {}),
-      ...(typeof record.model === "string" ? { model: record.model } : {}),
-      ...stamp
-    };
-  }
   if (kind === "tool") {
     return record.phase === "call"
       ? {
@@ -107,8 +84,6 @@ export function App() {
   const [catalog, setCatalog] = useState<Catalog | undefined>(undefined);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [current, setCurrent] = useState("");
-  const [jobs, setJobs] = useState<JobSummary[]>([]);
-  const [jobForegroundSeconds, setJobForegroundSeconds] = useState(60);
   const [items, setItems] = useState<Item[]>([]);
   const [streaming, setStreaming] = useState(false);
   const [connected, setConnected] = useState(true);
@@ -130,31 +105,6 @@ export function App() {
     if (body?.current !== undefined) setCurrent(body.current);
     setSessions(body?.sessions ?? []);
   }, []);
-
-  const refreshJobs = useCallback(async () => {
-    const body = await getJobs().catch(() => undefined);
-    if (body === undefined) return;
-    setJobs(body.jobs);
-    setJobForegroundSeconds(body.foregroundSeconds);
-  }, []);
-
-  // Roster polling is cheap and local. It runs while the page is visible, so
-  // the tab badge and the floating ball stay truthful even when the panel is
-  // closed; a hidden page stops asking.
-  useEffect(() => {
-    void refreshJobs();
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void refreshJobs();
-    }, 1500);
-    const onVisible = (): void => {
-      if (!document.hidden) void refreshJobs();
-    };
-    document.addEventListener("visibilitychange", onVisible);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
-    };
-  }, [refreshJobs]);
 
   const refreshConfig = useCallback(async () => {
     const [next, nextCatalog] = await Promise.all([
@@ -257,10 +207,6 @@ export function App() {
         }
         return [...previous, { kind: "thinking", text: event.text, time: Date.now() }];
       }
-      if (event.type === "usage") {
-        const { type, ...usage } = event;
-        return [...previous, { kind: "usage", ...usage, time: Date.now() }];
-      }
       if (event.type === "tool" && event.phase === "call") {
         return [
           ...previous,
@@ -360,13 +306,6 @@ export function App() {
     await loadHistory();
   };
 
-  const deleteSession = async (id: string): Promise<void> => {
-    if (streaming) return;
-    await postJson("/api/sessions/delete", { id });
-    await refreshSessions();
-    await loadHistory();
-  };
-
   const saveModel = async (profile: ModelProfile): Promise<ModelProfile> => {
     const body = await saveModelRequest(profile);
     await refreshConfig();
@@ -384,8 +323,6 @@ export function App() {
     await refreshConfig();
   };
 
-  const testModel = (profile: ModelProfile): Promise<ModelTestResult> => testModelRequest(profile);
-
   const savePort = async (port: number): Promise<number> => {
     const body = await savePortRequest(port);
     setConfig((current) => (current === undefined ? current : { ...current, port: body.port }));
@@ -396,16 +333,6 @@ export function App() {
     const result = await reloadSystemRequest();
     await refreshConfig();
     return { changed: result.changed };
-  };
-
-  const stopJob = async (id: string): Promise<void> => {
-    await stopJobRequest(id);
-    await refreshJobs();
-  };
-
-  const clearJobs = async (): Promise<void> => {
-    await clearJobsRequest();
-    await refreshJobs();
   };
 
   const restart = async (): Promise<void> => {
@@ -439,14 +366,7 @@ export function App() {
           sessions,
           current,
           onSelect: selectSession,
-          onNew: newSession,
-          onDelete: deleteSession
-        }}
-        jobs={{
-          jobs,
-          foregroundSeconds: jobForegroundSeconds,
-          onStop: stopJob,
-          onClear: clearJobs
+          onNew: newSession
         }}
         status={status}
         onConfigRefresh={refreshConfig}
@@ -456,7 +376,6 @@ export function App() {
         onFollowDefault={followDefault}
         onSaveDefaults={saveDefaults}
         onSavePort={savePort}
-        onTestModel={testModel}
         onRestart={restart}
       />
     </div>

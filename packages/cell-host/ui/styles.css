@@ -12,20 +12,6 @@
   --shadow: 0 18px 50px rgb(0 0 0 / 0.32);
 }
 
-:root[data-theme="light"] {
-  color-scheme: light;
-  --bg: #f7f7f5;
-  --fg: #1d1e22;
-  --muted: #6b6f78;
-  --line: #e0e0dc;
-  --card: #ffffff;
-  --accent: #2563eb;
-  --accent-fg: #ffffff;
-  --warn: #b45309;
-  --ok: #15803d;
-  --shadow: 0 18px 50px rgb(0 0 0 / 0.16);
-}
-
 * { box-sizing: border-box; }
 
 html, body, #root { height: 100%; margin: 0; }
@@ -263,19 +249,6 @@ body {
 
 .sessions { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px; }
 .sessions-head { flex: none; display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; color: var(--muted); font-size: 13px; }
-.sessions-search { flex: none; margin-bottom: 10px; }
-.sessions-search input {
-  width: 100%;
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  font-size: 13px;
-}
-.sessions-search input:focus { outline: none; border-color: var(--accent); }
-.sessions-search input::placeholder { color: var(--muted); }
 .sessions-empty { flex: none; margin: 4px 2px; color: var(--muted); font-size: 13px; }
 .sessions-note {
   flex: none;
@@ -287,7 +260,7 @@ body {
   font-size: 12px;
   line-height: 1.4;
 }
-/* The list is the only part that scrolls: the search field stays put. */
+/* The list is the only part that scrolls. */
 .sessions-list { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .sessions li { position: relative; display: flex; gap: 6px; align-items: center; border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
 .sessions li.on { border-color: var(--accent); }
@@ -298,57 +271,7 @@ body {
 .pick:disabled { cursor: default; opacity: 0.65; }
 .pick .session-format { color: var(--warn); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* A row's menu: the button, and the one bubble it opens. */
-.row-actions { position: relative; flex: none; display: flex; align-items: center; }
-.session-more {
-  width: 28px;
-  height: 28px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 6px;
-  color: var(--muted);
-  font-size: 15px;
-  line-height: 1;
-}
-.session-more:hover { color: var(--fg); background: var(--line); }
-.session-more[aria-expanded="true"] { color: var(--fg); background: var(--line); }
-.session-menu {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 6px);
-  z-index: 3;
-  min-width: 208px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--card);
-  box-shadow: var(--shadow);
-}
-.session-menu[data-flip] { top: auto; bottom: calc(100% + 6px); }
-.session-menu-id {
-  margin: 2px 8px 6px;
-  color: var(--muted);
-  font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.session-menu-ask { margin: 2px 8px 6px; color: var(--fg); font-size: 13px; line-height: 1.45; }
-.session-menu-row { display: flex; gap: 6px; }
-.session-menu-row .session-menu-item { flex: 1; text-align: center; }
-.session-menu-item { padding: 6px 8px; border-radius: 6px; font-size: 13px; }
-.session-menu-item:hover { background: var(--line); }
-.session-menu-item:disabled { opacity: 0.4; cursor: default; }
-.session-menu-item:disabled:hover { background: transparent; }
-.session-menu-item.danger { color: var(--warn); }
-.session-menu-item[data-state="copied"] { color: var(--ok); }
-.session-menu-item[data-state="failed"] { color: var(--warn); }
-
-/* One turn: user line, foldable process, answer, usage. */
+/* One turn: user line, foldable process, answer. */
 .turn { display: flex; flex-direction: column; gap: 8px; }
 
 .turn-process { border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
@@ -395,7 +318,6 @@ body {
 }
 
 .turn-narration { margin: 2px 0; color: var(--muted); font-size: 13px; white-space: pre-wrap; }
-.turn-usage { margin: 0; color: var(--muted); font-size: 12px; }
 
 /* One process row: icon, title, one-line summary, chevron. */
 .row { display: flex; flex-direction: column; }

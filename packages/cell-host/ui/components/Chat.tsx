@@ -16,8 +16,6 @@ export function Chat(props: {
   onStop: () => void;
   /** Continue the stopped turn the reader is looking at. */
   onResume: () => void;
-  /** Reveal a background job in the jobs tab. */
-  onOpenJob?: (id: string) => void;
 }) {
   const [draft, setDraft] = usePersistentState(`cell.draft.${props.sessionId}`, "");
   const messages = useRef<HTMLDivElement | null>(null);
@@ -127,7 +125,6 @@ export function Chat(props: {
               turn={turn}
               resumable={!busy && index === turns.length - 1 && turn.status === "stopped"}
               onResume={props.onResume}
-              onOpenJob={props.onOpenJob}
             />
           ))}
           {props.streaming ? <div className="thinking-dot">···</div> : null}

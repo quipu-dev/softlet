@@ -11,16 +11,12 @@ const LABEL: Record<HostStatus["phase"], string> = {
 export function FloatingBall({
   open,
   dock,
-  status,
-  runningJobs = 0
+  status
 }: {
   open: boolean;
   dock: Dock;
   status: HostStatus;
-  /** Background jobs still running; shown as a count on the ball. */
-  runningJobs?: number;
 }) {
-  const jobHint = runningJobs > 0 ? `（${runningJobs} 个后台任务运行中）` : "";
   return (
     <button
       type="button"
@@ -28,7 +24,7 @@ export function FloatingBall({
       data-open={open}
       data-dragging={dock.dragging}
       data-status={status.phase}
-      aria-label={`${open ? "关闭对话" : LABEL[status.phase]}${jobHint}`}
+      aria-label={open ? "关闭对话" : LABEL[status.phase]}
       title={status.text ?? (open ? "关闭对话" : LABEL[status.phase])}
       aria-expanded={open}
       aria-controls="cell-panel"
@@ -41,11 +37,6 @@ export function FloatingBall({
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden>
         <path d="M21 14.5a2.5 2.5 0 0 1-2.5 2.5H8l-4.5 4V5.5A2.5 2.5 0 0 1 6 3h12.5A2.5 2.5 0 0 1 21 5.5z" />
       </svg>
-      {runningJobs > 0 ? (
-        <span className="cell-ball-jobs" aria-hidden>
-          {runningJobs > 9 ? "9+" : runningJobs}
-        </span>
-      ) : null}
     </button>
   );
 }

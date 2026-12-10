@@ -6,13 +6,11 @@ import type {
   Config,
   Defaults,
   ModelProfile,
-  ModelTestResult,
   ReasoningEffort,
   ReasoningMode,
   ThinkingLevel
 } from "../api.js";
 
-type Theme = "dark" | "light";
 type Notice = { text: string; tone: "muted" | "ok" | "warn" };
 
 const REASONING_LABELS: Record<ReasoningMode, string> = {
@@ -41,39 +39,28 @@ function keySourceLabel(source: "env" | "file" | "none"): string {
 export function SettingsPane({
   config,
   catalog,
-  theme,
-  onTheme,
   onSave,
   onFollowDefault,
   onSaveDefaults,
   onSavePort,
-  onTest,
   onRestart,
-  onReloadSystem,
-  runningJobs
+  onReloadSystem
 }: {
   config?: Config;
   catalog?: Catalog;
-  theme: Theme;
-  onTheme: (theme: Theme) => void;
   onSave: (profile: ModelProfile) => Promise<ModelProfile>;
   onFollowDefault: () => Promise<ModelProfile>;
   onSaveDefaults: (defaults: Defaults) => Promise<void>;
   onSavePort: (port: number) => Promise<number>;
-  onTest: (profile: ModelProfile) => Promise<ModelTestResult>;
   onRestart: () => Promise<void>;
-  /** Running background tasks that a restart would end. */
-  runningJobs?: number;
   onReloadSystem: () => Promise<{ changed: boolean }>;
 }) {
   const [draft, setDraft] = useState<ModelProfile | undefined>(config?.profile);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
   const [savingPort, setSavingPort] = useState(false);
   const [portDraft, setPortDraft] = useState("");
   const [notice, setNotice] = useState<Notice | undefined>(undefined);
-  const [testedModels, setTestedModels] = useState<string[]>([]);
 
   useEffect(() => {
     if (config === undefined) return;
@@ -100,10 +87,10 @@ export function SettingsPane({
   const activeModel = activeProvider?.models.find((entry) => entry.id === draft?.model);
   const supportsReasoning = activeModel?.reasoning !== false;
 
-  const modelOptions = useMemo(() => {
-    const fromCatalog = activeProvider?.models.map((entry) => entry.id) ?? [];
-    return Array.from(new Set([...fromCatalog, ...testedModels]));
-  }, [activeProvider, testedModels]);
+  const modelOptions = useMemo(
+    () => activeProvider?.models.map((entry) => entry.id) ?? [],
+    [activeProvider]
+  );
 
   const update = (patch: Partial<ModelProfile>): void => {
     setDraft((current) => (current === undefined ? current : { ...current, ...patch }));
@@ -157,37 +144,6 @@ export function SettingsPane({
       setNotice({ text: messageOf(error), tone: "warn" });
     } finally {
       setSaving(false);
-    }
-  };
-
-  const test = async (): Promise<void> => {
-    if (draft === undefined || testing) return;
-    setTesting(true);
-    setNotice({ text: "测试连接中…", tone: "muted" });
-    try {
-      const result = await onTest(draft);
-      if (result.models.length > 0) setTestedModels(result.models);
-      setNotice(
-        result.ok
-          ? {
-              text:
-                result.models.length === 0
-                  ? `连接正常${result.latencyMs === undefined ? "" : `（${result.latencyMs}ms）`}；端点未返回模型列表`
-                  : `连接正常${result.latencyMs === undefined ? "" : `（${result.latencyMs}ms）`}`,
-              tone: "ok"
-            }
-          : {
-              text:
-                result.error === "no_api_key"
-                  ? `缺少密钥${result.keyName === undefined ? "" : ` ${result.keyName}`}`
-                  : `连接失败：${result.error ?? "未知错误"}`,
-              tone: "warn"
-            }
-      );
-    } catch (error) {
-      setNotice({ text: `连接失败：${messageOf(error)}`, tone: "warn" });
-    } finally {
-      setTesting(false);
     }
   };
 
@@ -519,30 +475,6 @@ export function SettingsPane({
         </section>
 
         <section className="cell-section">
-          <h2>外观</h2>
-          <div className="cell-segmented" role="radiogroup" aria-label="主题">
-            <button
-              type="button"
-              role="radio"
-              aria-checked={theme === "dark"}
-              data-active={theme === "dark"}
-              onClick={() => onTheme("dark")}
-            >
-              深色
-            </button>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={theme === "light"}
-              data-active={theme === "light"}
-              onClick={() => onTheme("light")}
-            >
-              浅色
-            </button>
-          </div>
-        </section>
-
-        <section className="cell-section">
           <h2>运行</h2>
           <label className="cell-field">
             <span>启动端口</span>
@@ -591,9 +523,6 @@ export function SettingsPane({
           </button>
           <p className="cell-note">
             启动器重建产物并自己起下一代；完成后浮层顶部会提示刷新。
-            {runningJobs !== undefined && runningJobs > 0
-              ? ` 重启会结束 ${runningJobs} 个正在运行的后台任务。`
-              : ""}
           </p>
         </section>
       </div>
@@ -606,14 +535,6 @@ export function SettingsPane({
           disabled={profile === undefined || saving || !dirty}
         >
           保存
-        </button>
-        <button
-          type="button"
-          className="cell-button"
-          onClick={() => void test()}
-          disabled={profile === undefined || testing}
-        >
-          测试连接
         </button>
         <span className="cell-status" data-tone={notice?.tone ?? "muted"} aria-live="polite">
           {notice?.text ?? ""}

@@ -84,15 +84,6 @@ export type Catalog = {
   error?: string;
 };
 
-export type ModelTestResult = {
-  ok: boolean;
-  models: string[];
-  latencyMs?: number;
-  error?: string;
-  keyName?: string;
-  message?: string;
-};
-
 export type Config = {
   name: string;
   version: string;
@@ -127,60 +118,10 @@ export type SessionSummary = {
   running?: boolean;
 };
 
-export type JobStatus = "running" | "stopping" | "exited" | "stopped" | "failed";
-export type JobOrigin = "job" | "shell";
-
-/** One host-owned background process, as the page sees it. */
-export type JobSummary = {
-  id: string;
-  command: string;
-  origin: JobOrigin;
-  sessionId: string;
-  turnId?: string;
-  status: JobStatus;
-  pid: number | null;
-  startedAt: number;
-  endedAt?: number;
-  exitCode?: number;
-  signal?: string | null;
-  bytes: number;
-};
-
-export type JobsSnapshot = {
-  /** How long a shell may hold the turn before it becomes a job here. */
-  foregroundSeconds: number;
-  jobs: JobSummary[];
-};
-
-export type JobOutput = {
-  offset: number;
-  next: number;
-  bytes: number;
-  text: string;
-  truncated: boolean;
-};
-
 /** A picture stored in the cell, addressed by content. */
 export type ToolImage =
   | { id: string; mediaType: string; width?: number; height?: number }
   | { path: string; mime: string };
-
-/** One model call's provider-reported usage; every bucket is optional. */
-export type UsageNumbers = {
-  /** Prompt tokens, cache traffic included. */
-  input?: number;
-  /** Completion tokens, reasoning included. */
-  output?: number;
-  total?: number;
-  cacheRead?: number;
-  cacheWrite?: number;
-  uncached?: number;
-  reasoning?: number;
-  /** The adapter estimated this sample; the provider did not report it. */
-  estimated?: boolean;
-  /** Model that produced the sample, when recorded. */
-  model?: string;
-};
 
 export type Item =
   | { kind: "user"; text: string; images?: ToolImage[]; time?: number }
@@ -210,8 +151,7 @@ export type Item =
       sourcePath?: string;
       time?: number;
     }
-  | { kind: "notice"; text: string; time?: number }
-  | ({ kind: "usage"; time?: number } & UsageNumbers);
+  | { kind: "notice"; text: string; time?: number };
 
 export type ChatEvent =
   | { type: "text"; text: string }
@@ -228,7 +168,6 @@ export type ChatEvent =
       image?: ToolImage;
       sourcePath?: string;
     }
-  | ({ type: "usage" } & UsageNumbers)
   | { type: "done"; status: string; text: string }
   | { type: "error"; error: string };
 
@@ -304,10 +243,6 @@ export async function savePort(port: number): Promise<{ port: number }> {
   return putJson<{ port: number }>("/api/port", { port });
 }
 
-export async function testModel(profile: ModelProfile): Promise<ModelTestResult> {
-  return postJson<ModelTestResult>("/api/model/test", { profile });
-}
-
 /** Admit one picture into the cell's store; the reply is its durable reference. */
 export async function attachImage(data: Blob, name?: string): Promise<ToolImage> {
   const query = name === undefined || name === "" ? "" : `?name=${encodeURIComponent(name)}`;
@@ -315,25 +250,6 @@ export async function attachImage(data: Blob, name?: string): Promise<ToolImage>
     await fetch(`/api/attach${query}`, { method: "POST", body: data })
   );
   return body.image;
-}
-
-export async function getJobs(): Promise<JobsSnapshot> {
-  return getJson<JobsSnapshot>("/api/jobs");
-}
-
-/** A suffix of one job's log. Without `offset`, the tail (last 64KB). */
-export async function getJobOutput(id: string, offset?: number): Promise<JobOutput> {
-  const query = new URLSearchParams({ id });
-  if (offset !== undefined) query.set("offset", String(offset));
-  return getJson<JobOutput>(`/api/jobs/output?${query.toString()}`);
-}
-
-export async function stopJob(id: string): Promise<{ id: string; stopped: boolean; status: JobStatus }> {
-  return postJson<{ id: string; stopped: boolean; status: JobStatus }>("/api/jobs/stop", { id });
-}
-
-export async function clearJobs(): Promise<{ cleared: number }> {
-  return postJson<{ cleared: number }>("/api/jobs/clear");
 }
 
 /** Stream one turn; `onEvent` sees each SSE frame before the request ends. */
