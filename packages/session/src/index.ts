@@ -95,11 +95,17 @@ export class SessionFormatMismatch extends Error {
 }
 
 /**
- * Historical file name. It carries `v1` from before format ids existed and is
- * kept so old directories stay openable without a rename; the format identity
- * lives in the header, not in this name.
+ * The file name is a locator, not a format identity: the format lives in the
+ * header and is checked before anything is read or appended. New sessions use
+ * the plain name.
  */
-const FILE_NAME = "session.v1.jsonl";
+const FILE_NAME = "session.jsonl";
+/**
+ * Sessions written before the name dropped its version. They are read in place
+ * and keep their name: renaming history is a migration, and this project does
+ * not ship one. A directory with both files prefers {@link FILE_NAME}.
+ */
+const LEGACY_FILE_NAME = "session.v1.jsonl";
 const CURRENT_POINTER = "current";
 
 export function sessionsRoot(instanceDir: string): string {
@@ -110,8 +116,14 @@ function sessionDir(instanceDir: string, id: string): string {
   return join(sessionsRoot(instanceDir), id);
 }
 
+/** The existing log for a session: the plain name, else the pre-ULID name. */
 function sessionPath(instanceDir: string, id: string): string {
-  return join(sessionDir(instanceDir, id), FILE_NAME);
+  const dir = sessionDir(instanceDir, id);
+  const canonical = join(dir, FILE_NAME);
+  if (existsSync(canonical)) return canonical;
+  const legacy = join(dir, LEGACY_FILE_NAME);
+  if (existsSync(legacy)) return legacy;
+  return canonical;
 }
 
 export class SessionFile {
@@ -124,10 +136,10 @@ export class SessionFile {
   /** A crash left the last line without a newline; the next append starts fresh. */
   #tailBroken = false;
 
-  constructor(instanceDir: string, header: SessionHeader) {
+  constructor(instanceDir: string, header: SessionHeader, path = sessionPath(instanceDir, header.id)) {
     this.instanceDir = instanceDir;
     this.header = header;
-    this.path = sessionPath(instanceDir, header.id);
+    this.path = path;
   }
 
   get id(): string {
@@ -288,8 +300,11 @@ export function createSession(instanceDir: string, instanceId: string, options: 
     createdAt: now
   };
 
-  mkdirSync(sessionDir(instanceDir, id), { recursive: true });
-  const file = new SessionFile(instanceDir, header);
+  const dir = sessionDir(instanceDir, id);
+  mkdirSync(dir, { recursive: true });
+  // A new session always gets the plain name, even if this id somehow has a
+  // legacy file lying around.
+  const file = new SessionFile(instanceDir, header, join(dir, FILE_NAME));
   writeFileSync(file.path, `${JSON.stringify(header)}\n`);
   writeFileSync(join(sessionsRoot(instanceDir), CURRENT_POINTER), `${id}\n`);
   return file;

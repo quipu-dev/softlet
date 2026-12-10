@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -23,6 +23,7 @@ describe("session records", () => {
     session.append("turn/user", { text: "hi" }, { time: 1001 });
     session.append("tool/call", { toolName: "read" }, { time: 1002 });
 
+    expect(session.path.endsWith("session.jsonl")).toBe(true);
     const reopened = openSession(dir, session.id);
     expect(reopened.header).toMatchObject({ type: "session", format: SESSION_FORMAT, instanceId: "demo" });
     expect(reopened.records().map((record) => record.seq)).toEqual([1, 2]);
@@ -73,7 +74,7 @@ describe("torn session files", () => {
     session.append("turn/user", { text: "hi" }, { time: 1001 });
     session.append("turn/assistant", { text: "hello" }, { time: 1002 });
 
-    const path = join(dir, "sessions", session.id, "session.v1.jsonl");
+    const path = join(dir, "sessions", session.id, "session.jsonl");
     appendFileSync(path, '{"type":"turn/user","seq":3,"time":1003,"data":{"text":"half');
 
     const reopened = openSession(dir, session.id);
@@ -85,7 +86,7 @@ describe("torn session files", () => {
     const dir = instance();
     const session = createSession(dir, "demo");
     session.append("turn/user", { text: "hi" });
-    appendFileSync(join(dir, "sessions", session.id, "session.v1.jsonl"), "null\n42\n");
+    appendFileSync(join(dir, "sessions", session.id, "session.jsonl"), "null\n42\n");
 
     const reopened = openSession(dir, session.id);
     expect(reopened.records()).toHaveLength(1);
@@ -95,7 +96,7 @@ describe("torn session files", () => {
   it("starts a fresh line after a torn tail so the next record survives", () => {
     const dir = instance();
     const session = createSession(dir, "demo");
-    const path = join(dir, "sessions", session.id, "session.v1.jsonl");
+    const path = join(dir, "sessions", session.id, "session.jsonl");
     appendFileSync(path, '{"type":"turn/user","seq":1,"time":1,"data":{"text":"hol');
 
     const reopened = openSession(dir, session.id);
@@ -108,7 +109,7 @@ describe("torn session files", () => {
   it("starts a new session when the current header is unreadable", () => {
     const dir = instance();
     const session = createSession(dir, "demo", { now: 1000 });
-    writeFileSync(join(dir, "sessions", session.id, "session.v1.jsonl"), '{"type":"sess');
+    writeFileSync(join(dir, "sessions", session.id, "session.jsonl"), '{"type":"sess');
 
     const fresh = currentSession(dir, "demo");
     expect(fresh.id).not.toBe(session.id);
@@ -118,7 +119,7 @@ describe("torn session files", () => {
 
 describe("format boundary", () => {
   const raw = (dir: string, id: string, header: Record<string, unknown>): string => {
-    const path = join(dir, "sessions", id, "session.v1.jsonl");
+    const path = join(dir, "sessions", id, "session.jsonl");
     mkdirSync(join(dir, "sessions", id), { recursive: true });
     writeFileSync(path, `${JSON.stringify(header)}\n`);
     return path;
@@ -151,6 +152,26 @@ describe("format boundary", () => {
   it("ships a format id that is a minted ULID, not a date and a sequence", () => {
     expect(SESSION_FORMAT).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
     expect(SESSION_FORMAT).not.toContain(".");
+  });
+
+  it("reads a pre-name session in place and keeps its file name", () => {
+    const dir = instance();
+    mkdirSync(join(dir, "sessions", "sess-legacy"), { recursive: true });
+    writeFileSync(
+      join(dir, "sessions", "sess-legacy", "session.v1.jsonl"),
+      `${JSON.stringify({ type: "session", version: 1, id: "sess-legacy", instanceId: "demo", createdAt: 1000 })}\n`
+    );
+    writeFileSync(join(dir, "sessions", "current"), "sess-legacy\n");
+
+    const opened = currentSession(dir, "demo");
+    expect(opened.id).toBe("sess-legacy");
+    expect(opened.path.endsWith("session.v1.jsonl")).toBe(true);
+    // History is not renamed: the migration would be a script this project
+    // does not ship.
+    expect(existsSync(join(dir, "sessions", "sess-legacy", "session.jsonl"))).toBe(false);
+
+    opened.append("turn/user", { text: "still here" });
+    expect(readFileSync(opened.path, "utf8")).toContain("still here");
   });
 
   it("adopts a pre-id header (`version: 1`) as the first format", () => {
