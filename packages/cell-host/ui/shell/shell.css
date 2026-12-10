@@ -40,6 +40,49 @@
 }
 .cell-ball svg { width: 22px; height: 22px; }
 
+/* A running turn gets a thin rotating ring and a breathing icon: motion that
+   reads as "busy" from across the page, without changing the ball's shape. */
+.cell-ball[data-working="true"] {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+}
+.cell-ball[data-working="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  border-top-color: var(--accent);
+  border-right-color: var(--accent);
+  animation: cell-ball-spin 1.1s linear infinite;
+  pointer-events: none;
+}
+.cell-ball[data-working="true"] svg {
+  color: var(--accent);
+  animation: cell-ball-breathe 1.8s ease-in-out infinite;
+}
+
+/* A turn finished while the chat was closed. The running-jobs badge owns the
+   upper-right corner, so the completion dot sits opposite it. */
+.cell-ball-unseen {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ok);
+  box-shadow: 0 0 0 2px var(--card);
+  pointer-events: none;
+}
+
+@keyframes cell-ball-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes cell-ball-breathe {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
 .cell-panel {
   position: fixed;
   left: var(--cell-panel-left);
@@ -351,6 +394,8 @@
   .cell-ball,
   .cell-ball:hover,
   .cell-ball[data-dragging="true"] { transition: none; transform: none; }
+  .cell-ball[data-working="true"]::before,
+  .cell-ball[data-working="true"] svg { animation: none; }
 }
 
 /* The host's one status line: a rebuild or a restart never reloads the page. */

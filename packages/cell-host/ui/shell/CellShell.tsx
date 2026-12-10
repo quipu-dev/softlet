@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
   Catalog,
@@ -14,6 +14,7 @@ import { Chat } from "../components/Chat.js";
 import { Jobs } from "../components/Jobs.js";
 import { Sessions } from "../components/Sessions.js";
 import { FloatingBall } from "./FloatingBall.js";
+import { nextBallActivity } from "./activity.js";
 import { Overlay, type ShellTab } from "./Overlay.js";
 import { SettingsPane } from "./SettingsPane.js";
 import { UsageBar } from "./UsageBar.js";
@@ -164,12 +165,29 @@ export function CellShell(props: CellShellProps) {
 
   const runningJobs = props.jobs.jobs.filter((job) => job.status === "running" || job.status === "stopping").length;
 
+  // The ball is the only surface that stays visible when the panel is closed:
+  // a turn in flight makes it move, and a turn that ends while the chat is not
+  // on screen leaves a dot until the reader opens the chat.
+  const working = props.chat.streaming || props.chat.running === true;
+  const looking = open && tab === "chat";
+  const [activity, reflectActivity] = useReducer(nextBallActivity, { working, unseen: false });
+  useEffect(() => {
+    reflectActivity({ working, looking });
+  }, [working, looking]);
+
   if (!mounted) return null;
 
   const panelStyle = dockStyle(dock.state, viewport);
   return createPortal(
     <div className="cell-layer" style={panelStyle}>
-      <FloatingBall open={open} dock={dock} status={props.status} runningJobs={runningJobs} />
+      <FloatingBall
+        open={open}
+        dock={dock}
+        status={props.status}
+        working={activity.working}
+        unseen={activity.unseen}
+        runningJobs={runningJobs}
+      />
       <Overlay
         open={open}
         tab={tab}
