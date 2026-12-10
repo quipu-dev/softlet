@@ -296,7 +296,7 @@ body {
 .pick strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick span { color: var(--muted); font-size: 12px; }
 .pick:disabled { cursor: default; opacity: 0.65; }
-.pick .session-format { color: var(--warn); }
+.pick .session-format { color: var(--warn); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* A row's menu: the button, and the one bubble it opens. */
 .row-actions { position: relative; flex: none; display: flex; align-items: center; }

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -10,14 +11,46 @@ import { join } from "node:path";
  * to be read with `less`), and `eventId` dedupe so a record derived from a
  * kernel event is never written twice when an approval resumes a run.
  *
- * The format id below is an opaque token, never an ordering: it names the
- * vocabulary of records (types, field shapes, meanings) a file contains. A
- * breaking change mints a new id; there is no compatible successor and no
- * migration is promised, so an id that is not this one is refused rather than
- * guessed at. Logs written before ids carry `version: 1` and are adopted as
- * this first format once, not as a lasting compatibility promise (ADR-0053).
+ * The format id below names the vocabulary of records (types, field shapes,
+ * meanings) a file contains. It is a ULID: 48-bit millisecond timestamp +
+ * 80-bit randomness. Formats are minted by whoever changes the vocabulary —
+ * every cell may invent its own — so the id must not depend on a shared
+ * counter or registry; `date.sequence` would hand every cell's first format of
+ * the day the same name. The timestamp prefix is for people and for sorting
+ * files; the reader compares ids for equality only and never infers age or
+ * compatibility from them. A breaking change mints a new id; there is no
+ * compatible successor and no migration is promised, so an id that is not this
+ * one is refused rather than guessed at. Logs written before ids carry
+ * `version: 1` and are adopted as this first format once, not as a lasting
+ * compatibility promise (ADR-0053).
  */
-export const SESSION_FORMAT = "2026-12-10.1";
+export const SESSION_FORMAT = "01M9G0FKZQBHMSQ8QB0W9TFJ1C";
+
+/** Crockford base32: no I, L, O or U. */
+const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+/**
+ * Mint a format id. Never called by the host: a format is a committed literal,
+ * so the vocabulary and its id change in the same commit. Exported so the next
+ * mint (and the test below) does not hand-encode Crockford base32 wrong.
+ */
+export function mintSessionFormat(now: number = Date.now(), random: Uint8Array = randomBytes(10)): string {
+  if (random.length < 10) throw new Error("mintSessionFormat: 10 random bytes are required");
+  let time = BigInt(Math.max(0, Math.floor(now))) & ((1n << 48n) - 1n);
+  const timeChars: string[] = [];
+  for (let index = 0; index < 10; index += 1) {
+    timeChars.unshift(CROCKFORD.charAt(Number(time & 31n)));
+    time >>= 5n;
+  }
+  let bits = 0n;
+  for (const byte of random.subarray(0, 10)) bits = (bits << 8n) | BigInt(byte);
+  const randomChars: string[] = [];
+  for (let index = 0; index < 16; index += 1) {
+    randomChars.unshift(CROCKFORD.charAt(Number(bits & 31n)));
+    bits >>= 5n;
+  }
+  return `${timeChars.join("")}${randomChars.join("")}`;
+}
 
 export type SessionHeader = {
   type: "session";

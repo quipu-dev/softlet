@@ -407,6 +407,10 @@ try {
       env: {
         ...process.env,
         SOFTLET_CELL_ROOT: cell,
+        // The probe owns this temp cell the way the launcher owns a real one,
+        // so the host reports its address in `.softlet/run.json` for the probe
+        // to read; a hand-started host leaves that file alone.
+        SOFTLET_LAUNCHER: "1",
         SOFTLET_HOME: join(cell, "data"),
         SOFTLET_CONFIG_HOME: join(cell, ".config-home"),
         DEEPSEEK_API_KEY: "probe-key",
@@ -633,6 +637,10 @@ try {
       env: {
         ...process.env,
         SOFTLET_CELL_ROOT: cell,
+        // The probe owns this temp cell the way the launcher owns a real one,
+        // so the host reports its address in `.softlet/run.json` for the probe
+        // to read; a hand-started host leaves that file alone.
+        SOFTLET_LAUNCHER: "1",
         SOFTLET_HOME: join(cell, "data"),
         SOFTLET_CONFIG_HOME: join(cell, ".config-home"),
         DEEPSEEK_API_KEY: "probe-key",

@@ -9,6 +9,7 @@ import {
   currentSession,
   inspectSession,
   listSessions,
+  mintSessionFormat,
   openSession,
   selectSession
 } from "../src/index.js";
@@ -132,6 +133,24 @@ describe("format boundary", () => {
     const session = createSession(dir, "demo", { now: 1000 });
     expect(session.header.format).toBe(SESSION_FORMAT);
     expect("version" in session.header).toBe(false);
+  });
+
+  it("mints a ULID: sortable by mint time, unique without a shared counter", () => {
+    const zeros = new Uint8Array(10);
+    const first = mintSessionFormat(1000, zeros);
+    const later = mintSessionFormat(1001, zeros);
+    expect(first).toHaveLength(26);
+    expect(first).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+    // Two cells minting on the same day differ in the random tail, not in a
+    // sequence number they would have to agree on.
+    expect(mintSessionFormat(1000, Uint8Array.from([1, ...zeros.subarray(1)]))).not.toBe(first);
+    expect(first < later).toBe(true);
+    expect(mintSessionFormat()).not.toBe(mintSessionFormat());
+  });
+
+  it("ships a format id that is a minted ULID, not a date and a sequence", () => {
+    expect(SESSION_FORMAT).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
+    expect(SESSION_FORMAT).not.toContain(".");
   });
 
   it("adopts a pre-id header (`version: 1`) as the first format", () => {
