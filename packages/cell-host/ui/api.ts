@@ -113,7 +113,19 @@ export type Config = {
   system?: { hash?: string; frozenAt?: number; stale?: boolean };
 };
 
-export type SessionSummary = { id: string; title?: string; createdAt: number; records: number; running?: boolean };
+export type SessionState = "ok" | "unreadable-format" | "unreadable-header";
+
+export type SessionSummary = {
+  id: string;
+  /** `ok` is the only state this page can open; the others are reported as-is. */
+  state: SessionState;
+  /** The format id from the header, when the header was readable at all. */
+  format?: string;
+  title?: string;
+  createdAt?: number;
+  records?: number;
+  running?: boolean;
+};
 
 /** A picture stored in the cell, addressed by content. */
 export type ToolImage =

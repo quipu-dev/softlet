@@ -18,7 +18,7 @@
 ## 决定
 
 1. 回合在日志里有生命周期：`turn/start`（turnId、text、images）→ 若干 `message/*`、`tool/*`、`assistant/partial` → `turn/end`（status）。中断另有 `turn/interrupt`（reason: `user` | `restart` | `crash`），续跑另有 `turn/resume`（attempt）。
-2. **只增不改**：新记录类型不改任何已有类型的含义；不认识的记录被 `default: break` 忽略，所以旧版本的代码读新日志仍能工作。
+2. **只增不改**：新记录类型不改任何已有类型的含义；不认识的记录被 `default: break` 忽略，所以旧版本的代码读新日志仍能工作。ADR-0053 收窄了这条：同格式内仍然只增不改，破坏性变更改为换会话格式 id。
 3. 未完成的正文：该回合内最后一条 `message/assistant` 之后的所有 `assistant/partial` 按 seq 顺序拼接，投影成**末尾一条 assistant 消息**（前缀）。续跑时紧跟一条 `role: "user"` 的运行时通知；这条通知由宿主在投影之后追加到历史里，planner 不再补发原 prompt，所以请求以「半截回答 → 通知」结束。
 4. 未配对的工具调用：补一条"结果未知（可能已经生效）"的工具结果，而不是丢弃。恢复因此是**至多一次**——本 harness 无事务（ADR-0024），不承诺恰好一次。
 5. **stop 是暂停**：`turn/end { status: "interrupted", reason: "user" }`，回合可以续跑但**不自动续跑**。stop 是用户唯一的刹车。

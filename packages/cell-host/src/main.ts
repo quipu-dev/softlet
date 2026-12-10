@@ -13,7 +13,16 @@ import { promisify } from "node:util";
 import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createSession, currentSession, deleteSession, listSessions, openSession, selectSession, type SessionFile } from "@softlet/session";
+import {
+  SessionFormatMismatch,
+  createSession,
+  currentSession,
+  deleteSession,
+  listSessions,
+  openSession,
+  selectSession,
+  type SessionFile
+} from "@softlet/session";
 import { parseModelProfile } from "@softlet/planner";
 import { historyItems } from "./history.js";
 import { listModels, parsePort, readManifest, type CellManifest } from "./models.js";
@@ -79,6 +88,13 @@ function register(file: SessionFile): SessionFile {
   return file;
 }
 let session = register(currentSession(dataDir, manifest.name));
+// A boot is where someone notices weeks-old memory: say which files this build
+// cannot read, and say that they were left alone. No action is offered here.
+for (const summary of listSessions(dataDir)) {
+  if (summary.state === "ok") continue;
+  const why = summary.state === "unreadable-format" ? `format "${summary.format ?? "unknown"}" is not this build's` : "header unreadable";
+  console.warn(`session ${summary.id}: ${why}; not opened, not modified`);
+}
 
 /** The session a request names, or the current one when it names none. */
 function sessionOf(id: unknown): SessionFile {
@@ -87,7 +103,8 @@ function sessionOf(id: unknown): SessionFile {
   if (known !== undefined) return known;
   try {
     return register(openSession(dataDir, id));
-  } catch {
+  } catch (error) {
+    if (error instanceof SessionFormatMismatch) throw new HttpError(409, error.message);
     throw new HttpError(404, "session_not_found");
   }
 }
@@ -882,6 +899,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       session = register(selectSession(dataDir, id));
       send(res, 200, { current: session.id });
     } catch (error) {
+      if (error instanceof SessionFormatMismatch) throw new HttpError(409, error.message);
       throw new HttpError(404, error instanceof Error ? error.message : String(error));
     }
     return;

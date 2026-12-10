@@ -2,7 +2,7 @@
 
 - 状态：已接受
 - 日期：2026-12-07
-- 相关：`packages/session/src/index.ts`
+- 相关：`packages/session/src/index.ts`、ADR-0053（header 的 `format` 取代 `version`）
 
 ## 背景
 
@@ -11,7 +11,7 @@ agent 的执行过程需要能回看：用户刷新页面后对话要还在，�
 
 ## 决定
 
-每个实例一个 `sessions/<id>/session.v1.jsonl`：首行是 header（版本、id、实例、创建时间），
+每个实例一个 `sessions/<id>/session.v1.jsonl`：首行是 header（格式 id、id、实例、创建时间），
 之后是追加记录（`turn/user`、`tool/call`、`tool/result`、`assistant/message`、`turn/end` 等）。
 流式回合还会追加 `assistant/partial` 草稿快照（累积全文，见 ADR-0017）。
 不压缩；记录带 `eventId`，来自内核事件的记录按 id 去重，审批恢复不会重复写。

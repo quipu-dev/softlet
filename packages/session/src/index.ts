@@ -9,12 +9,20 @@ import { join } from "node:path";
  * Differences are deliberate: no compression (these files are small and meant
  * to be read with `less`), and `eventId` dedupe so a record derived from a
  * kernel event is never written twice when an approval resumes a run.
+ *
+ * The format id below is an opaque token, never an ordering: it names the
+ * vocabulary of records (types, field shapes, meanings) a file contains. A
+ * breaking change mints a new id; there is no compatible successor and no
+ * migration is promised, so an id that is not this one is refused rather than
+ * guessed at. Logs written before ids carry `version: 1` and are adopted as
+ * this first format once, not as a lasting compatibility promise (ADR-0053).
  */
-export const SESSION_FORMAT_VERSION = 1;
+export const SESSION_FORMAT = "2026-12-10.1";
 
 export type SessionHeader = {
   type: "session";
-  version: typeof SESSION_FORMAT_VERSION;
+  /** {@link SESSION_FORMAT} as written; this build only writes that one. */
+  format: string;
   id: string;
   instanceId: string;
   createdAt: number;
@@ -28,13 +36,36 @@ export type SessionRecord = {
   eventId?: string;
 };
 
+/** What a session's header says about whether this build can open it. */
+export type SessionState = "ok" | "unreadable-format" | "unreadable-header";
+
 export type SessionSummary = {
   id: string;
-  createdAt: number;
+  state: SessionState;
+  /** Present when the header was readable, whatever the format says. */
+  format?: string;
+  createdAt?: number;
   title?: string;
-  records: number;
+  records?: number;
 };
 
+/** The session is intact but written in a format this build does not read. */
+export class SessionFormatMismatch extends Error {
+  constructor(
+    readonly sessionId: string,
+    readonly found: string,
+    readonly expected: string
+  ) {
+    super(`session ${sessionId}: format "${found}" is not "${expected}"`);
+    this.name = "SessionFormatMismatch";
+  }
+}
+
+/**
+ * Historical file name. It carries `v1` from before format ids existed and is
+ * kept so old directories stay openable without a rename; the format identity
+ * lives in the header, not in this name.
+ */
 const FILE_NAME = "session.v1.jsonl";
 const CURRENT_POINTER = "current";
 
@@ -160,12 +191,65 @@ export class SessionFile {
   }
 }
 
+type HeaderRead =
+  | { kind: "ok"; header: SessionHeader }
+  | { kind: "unreadable" }
+  | { kind: "format"; found: string; createdAt?: number };
+
+/**
+ * A header is either readable in this build's format, readable but in another
+ * format, or not readable at all. Nothing here compares formats for order: an
+ * unknown id may be older or newer than this build, and guessing would be the
+ * misread the boundary exists to prevent.
+ */
+function readHeader(path: string): HeaderRead {
+  let first: string;
+  try {
+    first = readFileSync(path, "utf8").split("\n")[0] ?? "";
+  } catch {
+    return { kind: "unreadable" };
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(first) as unknown;
+  } catch {
+    return { kind: "unreadable" };
+  }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return { kind: "unreadable" };
+  const header = raw as Record<string, unknown>;
+  if (header.type !== "session" || typeof header.id !== "string" || typeof header.createdAt !== "number") {
+    return { kind: "unreadable" };
+  }
+  const createdAt = header.createdAt;
+  const format =
+    typeof header.format === "string" && header.format !== ""
+      ? header.format
+      : header.version === 1
+        ? SESSION_FORMAT
+        : undefined;
+  if (format === undefined) {
+    const found = header.version === undefined ? "unknown" : String(header.version);
+    return { kind: "format", found, createdAt };
+  }
+  if (format !== SESSION_FORMAT) return { kind: "format", found: format, createdAt };
+  return {
+    kind: "ok",
+    header: {
+      type: "session",
+      format,
+      id: header.id,
+      instanceId: typeof header.instanceId === "string" ? header.instanceId : "",
+      createdAt
+    }
+  };
+}
+
 export function createSession(instanceDir: string, instanceId: string, options: { id?: string; now?: number } = {}): SessionFile {
   const now = options.now ?? Date.now();
   const id = options.id ?? `sess-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const header: SessionHeader = {
     type: "session",
-    version: SESSION_FORMAT_VERSION,
+    format: SESSION_FORMAT,
     id,
     instanceId,
     createdAt: now
@@ -178,21 +262,50 @@ export function createSession(instanceDir: string, instanceId: string, options: 
   return file;
 }
 
+/**
+ * Open a session this build reads. A file in another format is refused with
+ * {@link SessionFormatMismatch} instead of being projected with the wrong
+ * vocabulary; the caller may report it, but must not convert or overwrite it.
+ */
 export function openSession(instanceDir: string, id: string): SessionFile {
   const path = sessionPath(instanceDir, id);
   if (!existsSync(path)) throw new Error(`session not found: ${id}`);
 
-  const first = readFileSync(path, "utf8").split("\n")[0] ?? "";
-  let header: SessionHeader;
+  const read = readHeader(path);
+  if (read.kind === "unreadable") throw new Error(`session header unreadable: ${id}`);
+  if (read.kind === "format") throw new SessionFormatMismatch(id, read.found, SESSION_FORMAT);
+  return new SessionFile(instanceDir, read.header);
+}
+
+/** What this build can say about a session without opening it. Never throws for format or header damage. */
+export function inspectSession(instanceDir: string, id: string): SessionSummary {
+  const path = sessionPath(instanceDir, id);
+  if (!existsSync(path)) throw new Error(`session not found: ${id}`);
+
+  const read = readHeader(path);
+  if (read.kind === "unreadable") return { id, state: "unreadable-header" };
+  if (read.kind === "format") {
+    return {
+      id,
+      state: "unreadable-format",
+      format: read.found,
+      ...(read.createdAt === undefined ? {} : { createdAt: read.createdAt })
+    };
+  }
   try {
-    header = JSON.parse(first) as SessionHeader;
+    const file = new SessionFile(instanceDir, read.header);
+    const title = file.title();
+    return {
+      id,
+      state: "ok",
+      format: read.header.format,
+      createdAt: read.header.createdAt,
+      ...(title === undefined ? {} : { title }),
+      records: file.records().length
+    };
   } catch {
-    throw new Error(`session header unreadable: ${id}`);
+    return { id, state: "unreadable-header" };
   }
-  if (header === null || typeof header !== "object" || typeof header.id !== "string") {
-    throw new Error(`session header unreadable: ${id}`);
-  }
-  return new SessionFile(instanceDir, header);
 }
 
 /** Point the instance at an existing session without creating one. */
@@ -221,9 +334,15 @@ export function currentSession(instanceDir: string, instanceId: string): Session
     if (id !== "" && existsSync(sessionPath(instanceDir, id))) {
       try {
         return openSession(instanceDir, id);
-      } catch {
-        // A header a crash destroyed must not keep the cell from starting.
-        console.warn(`session ${id}: unreadable header, starting a new session`);
+      } catch (error) {
+        // Neither a crash-destroyed header nor a format this build does not
+        // read may keep the cell from starting; the old files stay untouched
+        // and remain visible through `inspectSession`.
+        const why =
+          error instanceof SessionFormatMismatch
+            ? `format "${error.found}" is not "${error.expected}"`
+            : "unreadable header";
+        console.warn(`session ${id}: ${why}; starting a new session, old files untouched`);
       }
     }
   }
@@ -238,17 +357,11 @@ export function listSessions(instanceDir: string): SessionSummary[] {
     .filter((entry) => entry.isDirectory())
     .map((entry) => {
       try {
-        const file = openSession(instanceDir, entry.name);
-        return {
-          id: file.id,
-          createdAt: file.header.createdAt,
-          ...(file.title() === undefined ? {} : { title: file.title() }),
-          records: file.records().length
-        };
+        return inspectSession(instanceDir, entry.name);
       } catch {
-        return undefined;
+        // A directory that lost its file is reported, not hidden.
+        return { id: entry.name, state: "unreadable-header" as const };
       }
     })
-    .filter((summary): summary is SessionSummary => summary !== undefined)
-    .sort((left, right) => left.createdAt - right.createdAt);
+    .sort((left, right) => (left.createdAt ?? Number.MAX_SAFE_INTEGER) - (right.createdAt ?? Number.MAX_SAFE_INTEGER));
 }

@@ -277,6 +277,16 @@ body {
 .sessions-search input:focus { outline: none; border-color: var(--accent); }
 .sessions-search input::placeholder { color: var(--muted); }
 .sessions-empty { flex: none; margin: 4px 2px; color: var(--muted); font-size: 13px; }
+.sessions-note {
+  flex: none;
+  margin: 0 0 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--warn);
+  border-radius: 8px;
+  color: var(--warn);
+  font-size: 12px;
+  line-height: 1.4;
+}
 /* The list is the only part that scrolls: the search field stays put. */
 .sessions-list { flex: 1; min-height: 0; overflow-y: auto; list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .sessions li { position: relative; display: flex; gap: 6px; align-items: center; border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
@@ -285,6 +295,8 @@ body {
 .pick { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 6px 8px; }
 .pick strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick span { color: var(--muted); font-size: 12px; }
+.pick:disabled { cursor: default; opacity: 0.65; }
+.pick .session-format { color: var(--warn); }
 
 /* A row's menu: the button, and the one bubble it opens. */
 .row-actions { position: relative; flex: none; display: flex; align-items: center; }

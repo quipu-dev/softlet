@@ -58,3 +58,4 @@
 | [0050](0050-api-contract.md) | 接口契约是事实，不是平台协议 | 已接受 |
 | [0051](0051-create-copies-declarations.md) | 创建只复制声明，依赖由使用者安装 | 已接受 |
 | [0052](0052-machine-model-catalog.md) | 模型默认是本机资源，cell 只放 pin | 已接受 |
+| [0053](0053-session-format-identity.md) | 会话格式用时间戳身份，不保证跨格式可读 | 已接受 |

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { SessionSummary } from "../api.js";
 import { writeClipboard } from "../clipboard.js";
-import { filterSessions } from "../sessions.js";
+import { filterSessions, unreadableNotice } from "../sessions.js";
 
 /** How long the copy outcome stays on the item before it reads as an action again. */
 const FEEDBACK_MS = 1500;
@@ -95,6 +95,7 @@ export function Sessions(props: {
   };
 
   const shown = filterSessions(props.sessions, query);
+  const notice = unreadableNotice(props.sessions);
 
   return (
     <div className="sessions">
@@ -115,17 +116,35 @@ export function Sessions(props: {
           aria-label="搜索会话"
         />
       </div>
+      {notice === undefined ? null : (
+        <p className="sessions-note" role="status">
+          {notice}
+        </p>
+      )}
       {shown.length === 0 ? <p className="sessions-empty">没有匹配的会话。</p> : null}
       <ul className="sessions-list">
         {shown.map((session) => {
           const expanded = menu?.id === session.id;
+          const readable = session.state === "ok";
           return (
-            <li key={session.id} className={session.id === props.current ? "on" : ""}>
-              <button className="pick" onClick={() => void props.onSelect(session.id)}>
+            <li key={session.id} className={session.id === props.current ? "on" : ""} data-state={session.state}>
+              <button
+                className="pick"
+                disabled={!readable}
+                title={readable ? undefined : "本版本不认识这个会话的格式，未打开"}
+                onClick={() => void props.onSelect(session.id)}
+              >
                 <strong>{session.title ?? session.id}</strong>
-                <span>
-                  {session.records} 条记录 · {new Date(session.createdAt).toLocaleString()}
-                </span>
+                {readable ? (
+                  <span>
+                    {session.records ?? 0} 条记录
+                    {session.createdAt === undefined ? "" : ` · ${new Date(session.createdAt).toLocaleString()}`}
+                  </span>
+                ) : (
+                  <span className="session-format">
+                    {session.state === "unreadable-format" ? `格式 ${session.format ?? "未知"}` : "文件头读不了"} · 本版本读不了
+                  </span>
+                )}
               </button>
               <div className="row-actions" ref={expanded ? actionsRef : undefined}>
                 <button

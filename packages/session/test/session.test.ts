@@ -1,8 +1,17 @@
-import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { createSession, currentSession, listSessions, openSession, selectSession } from "../src/index.js";
+import {
+  SESSION_FORMAT,
+  SessionFormatMismatch,
+  createSession,
+  currentSession,
+  inspectSession,
+  listSessions,
+  openSession,
+  selectSession
+} from "../src/index.js";
 
 const instance = () => mkdtempSync(join(tmpdir(), "softlet-session-"));
 
@@ -14,7 +23,7 @@ describe("session records", () => {
     session.append("tool/call", { toolName: "read" }, { time: 1002 });
 
     const reopened = openSession(dir, session.id);
-    expect(reopened.header).toMatchObject({ type: "session", version: 1, instanceId: "demo" });
+    expect(reopened.header).toMatchObject({ type: "session", format: SESSION_FORMAT, instanceId: "demo" });
     expect(reopened.records().map((record) => record.seq)).toEqual([1, 2]);
     expect(reopened.records()[0]).toMatchObject({ type: "turn/user", data: { text: "hi" } });
   });
@@ -103,5 +112,80 @@ describe("torn session files", () => {
     const fresh = currentSession(dir, "demo");
     expect(fresh.id).not.toBe(session.id);
     expect(fresh.records()).toEqual([]);
+  });
+});
+
+describe("format boundary", () => {
+  const raw = (dir: string, id: string, header: Record<string, unknown>): string => {
+    const path = join(dir, "sessions", id, "session.v1.jsonl");
+    mkdirSync(join(dir, "sessions", id), { recursive: true });
+    writeFileSync(path, `${JSON.stringify(header)}\n`);
+    return path;
+  };
+  const pointer = (dir: string, id: string): void => {
+    mkdirSync(join(dir, "sessions"), { recursive: true });
+    writeFileSync(join(dir, "sessions", "current"), `${id}\n`);
+  };
+
+  it("writes the format id instead of a version number", () => {
+    const dir = instance();
+    const session = createSession(dir, "demo", { now: 1000 });
+    expect(session.header.format).toBe(SESSION_FORMAT);
+    expect("version" in session.header).toBe(false);
+  });
+
+  it("adopts a pre-id header (`version: 1`) as the first format", () => {
+    const dir = instance();
+    raw(dir, "sess-old", { type: "session", version: 1, id: "sess-old", instanceId: "demo", createdAt: 1000 });
+    pointer(dir, "sess-old");
+
+    const opened = currentSession(dir, "demo");
+    expect(opened.id).toBe("sess-old");
+    expect(opened.header.format).toBe(SESSION_FORMAT);
+  });
+
+  it("refuses a format this build does not read, and says which", () => {
+    const dir = instance();
+    raw(dir, "sess-future", { type: "session", format: "2099-01-01.1", id: "sess-future", instanceId: "demo", createdAt: 1000 });
+
+    expect(() => openSession(dir, "sess-future")).toThrow(SessionFormatMismatch);
+    try {
+      openSession(dir, "sess-future");
+    } catch (error) {
+      expect(error).toMatchObject({ found: "2099-01-01.1", expected: SESSION_FORMAT });
+    }
+  });
+
+  it("reports an unreadable format in the list instead of hiding the session", () => {
+    const dir = instance();
+    raw(dir, "sess-future", { type: "session", format: "2099-01-01.1", id: "sess-future", instanceId: "demo", createdAt: 1000 });
+
+    expect(inspectSession(dir, "sess-future")).toMatchObject({
+      id: "sess-future",
+      state: "unreadable-format",
+      format: "2099-01-01.1",
+      createdAt: 1000
+    });
+    expect(listSessions(dir).map((summary) => [summary.id, summary.state])).toEqual([
+      ["sess-future", "unreadable-format"]
+    ]);
+  });
+
+  it("starts a new session past an unreadable current one, and keeps the old file listed", () => {
+    const dir = instance();
+    const path = raw(dir, "sess-future", {
+      type: "session",
+      format: "2099-01-01.1",
+      id: "sess-future",
+      instanceId: "demo",
+      createdAt: 1000
+    });
+    pointer(dir, "sess-future");
+
+    const fresh = currentSession(dir, "demo");
+    expect(fresh.id).not.toBe("sess-future");
+    expect(listSessions(dir).map((summary) => summary.state).sort()).toEqual(["ok", "unreadable-format"]);
+    // The old file is not rewritten or removed to make the new session work.
+    expect(readFileSync(path, "utf8")).toContain('"2099-01-01.1"');
   });
 });
