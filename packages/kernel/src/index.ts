@@ -11,8 +11,6 @@ export * from "./observer.js";
 export * from "./policy.js";
 export * from "./planner.js";
 export * from "./replay.js";
-export * from "./migrate.js";
 export * from "./runtime.js";
-export * from "./session.js";
 export * from "./state.js";
 export * from "./tools.js";
