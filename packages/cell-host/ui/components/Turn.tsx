@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { backgroundReceiptOf, toolTitle, turnLabel, type ProcessRow, type Turn } from "../transcript.js";
+import { backgroundReceiptOf, formatElapsed, toolTitle, turnLabel, type ProcessRow, type Turn } from "../transcript.js";
 import { CopyButton } from "./CopyButton.js";
 import { Markdown } from "./Markdown.js";
 import { Row } from "./Row.js";
@@ -9,11 +9,14 @@ const GLYPH = { running: "◌", ok: "✓", failed: "✗" } as const;
 /** Running turns stay open; a completed turn folds back to its summary line. */
 export function TurnView({
   turn,
+  working = false,
   resumable,
   onResume,
   onOpenJob
 }: {
   turn: Turn;
+  /** The host has confirmed this turn is still running; drives the live clock. */
+  working?: boolean;
   /** The last turn was stopped and can still be continued. */
   resumable?: boolean;
   onResume?: () => void;
@@ -22,6 +25,8 @@ export function TurnView({
 }) {
   const [open, setOpen] = useState(turn.running);
   const wasRunning = useRef(turn.running);
+  /** An opening turn has no rows yet; the clock still needs a home. */
+  const process = turn.rows.length > 0 || working;
 
   useEffect(() => {
     if (wasRunning.current !== turn.running) setOpen(turn.running);
@@ -57,7 +62,7 @@ export function TurnView({
         </div>
       )}
 
-      {turn.rows.length === 0 ? null : (
+      {process ? (
         <div className="turn-process" data-open={open || undefined} data-status={turn.status}>
           <button type="button" className="turn-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
             <span className="turn-state" data-status={turn.status} />
@@ -66,15 +71,16 @@ export function TurnView({
               ⌄
             </span>
           </button>
-          {open ? (
+          {open && turn.rows.length > 0 ? (
             <div className="turn-rows">
               {turn.rows.map((row, index) => (
                 <ProcessRowView key={index} row={row} onOpenJob={onOpenJob} />
               ))}
             </div>
           ) : null}
+          {working ? <RunningClock startedAt={turn.startedAt} /> : null}
         </div>
-      )}
+      ) : null}
 
       {turn.answer.map((answer, index) => (
         <div
@@ -111,6 +117,36 @@ export function TurnView({
         </button>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * Live elapsed time under the process rows. It owns its timer so a tick only
+ * re-renders this line, not the transcript; it unmounts when the turn ends.
+ */
+function RunningClock({ startedAt }: { startedAt?: number }) {
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (startedAt === undefined) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
+
+  const elapsed = startedAt === undefined ? undefined : formatElapsed(now - startedAt);
+  return (
+    <div
+      className="turn-clock"
+      role="timer"
+      aria-label={elapsed === undefined ? "模型正在工作" : `模型正在工作，已用时 ${elapsed}`}
+    >
+      <span className="turn-clock-dot" aria-hidden />
+      <span className="turn-clock-time">{elapsed === undefined ? "模型正在工作" : `已工作 ${elapsed}`}</span>
+      <span className="turn-clock-dots" aria-hidden>
+        ···
+      </span>
+    </div>
   );
 }
 

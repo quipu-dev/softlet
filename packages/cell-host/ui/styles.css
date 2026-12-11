@@ -397,6 +397,27 @@ body {
 .turn-narration { margin: 2px 0; color: var(--muted); font-size: 13px; white-space: pre-wrap; }
 .turn-usage { margin: 0; color: var(--muted); font-size: 12px; }
 
+/* The live clock under the process rows; it exists only while the turn runs. */
+.turn-clock {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 10px 8px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-clock-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.turn-clock-dots { letter-spacing: 2px; }
+
 /* One process row: icon, title, one-line summary, chevron. */
 .row { display: flex; flex-direction: column; }
 
@@ -576,4 +597,5 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .job-chevron { transition: none; }
+  .turn-clock-dot { animation: none; }
 }

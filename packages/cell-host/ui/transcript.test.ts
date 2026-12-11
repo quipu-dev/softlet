@@ -3,6 +3,7 @@ import type { Item } from "./api.js";
 import {
   backgroundReceiptOf,
   formatDuration,
+  formatElapsed,
   groupTurns,
   latestCompletedParagraphFirstLine,
   reasoningText,
@@ -73,6 +74,20 @@ describe("turns", () => {
     expect(turn?.steps).toBe(2);
     expect(turn?.tools).toEqual(["read", "write"]);
     expect(turn?.status).toBe("done");
+  });
+
+  it("starts the live clock at the prompt, not the first token", () => {
+    const [turn] = groupTurns([{ kind: "user", text: "想一下", time: 1000 }], true);
+    expect(turn?.startedAt).toBe(1000);
+
+    const [withToken] = groupTurns(
+      [
+        { kind: "user", text: "想一下", time: 1000 },
+        { kind: "thinking", text: "先看看", time: 2500 }
+      ],
+      true
+    );
+    expect(withToken?.startedAt).toBe(1000);
   });
 
   it("keeps the draft and resume flags on each answer block", () => {
@@ -207,6 +222,15 @@ describe("duration", () => {
     expect(formatDuration(850)).toBe("850ms");
     expect(formatDuration(1234)).toBe("1.2s");
     expect(formatDuration(65_000)).toBe("1m5s");
+  });
+
+  it("counts whole seconds for the live clock", () => {
+    expect(formatElapsed(-1)).toBe("0s");
+    expect(formatElapsed(999)).toBe("0s");
+    expect(formatElapsed(1000)).toBe("1s");
+    expect(formatElapsed(59_900)).toBe("59s");
+    expect(formatElapsed(65_000)).toBe("1m05s");
+    expect(formatElapsed(3_665_000)).toBe("1h01m05s");
   });
 });
 

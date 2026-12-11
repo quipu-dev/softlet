@@ -37,6 +37,8 @@ export function Chat(props: {
   const live = props.streaming || props.running !== false;
   const turns = groupTurns(props.items, live);
   const busy = live;
+  /** Confirmed work only: an unasked host must not start a clock on page load. */
+  const working = props.streaming || props.running === true;
 
   const jumpToBottom = useCallback((): void => {
     const element = messages.current;
@@ -125,6 +127,7 @@ export function Chat(props: {
             <TurnView
               key={turn.index}
               turn={turn}
+              working={working && index === turns.length - 1}
               resumable={!busy && index === turns.length - 1 && turn.status === "stopped"}
               onResume={props.onResume}
               onOpenJob={props.onOpenJob}

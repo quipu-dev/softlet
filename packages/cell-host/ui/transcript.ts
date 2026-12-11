@@ -189,6 +189,22 @@ export function formatDuration(ms: number): string | undefined {
 }
 
 /**
+ * Whole-second clock for a live turn. Unlike `formatDuration` it never shows
+ * decimals or rounds up, so the digits count steadily instead of jittering.
+ */
+export function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  if (hours > 0) {
+    return `${hours}h${String(minutes).padStart(2, "0")}m${String(seconds).padStart(2, "0")}s`;
+  }
+  if (minutes > 0) return `${minutes}m${String(seconds).padStart(2, "0")}s`;
+  return `${seconds}s`;
+}
+
+/**
  * Which row a result or a live chunk belongs to.
  *
  * A parallel batch writes its calls first and its results after, so position
@@ -331,6 +347,10 @@ function buildTurn(draft: { user?: UserItem; body: Item[] }, index: number, runn
     item.kind === "tool" && item.phase === "call"
   );
   const stopped = rows.some((row) => row.kind === "notice" && /未完成|中止|已停止/.test(row.text));
+  // Start at the prompt, not the first token: the reader asked how long the
+  // model has been working, including the wait before anything came back.
+  const startedAt = draft.user?.time ?? times[0];
+  const endedAt = times[times.length - 1];
 
   return {
     index,
@@ -340,7 +360,8 @@ function buildTurn(draft: { user?: UserItem; body: Item[] }, index: number, runn
     ...(draft.user?.images === undefined || draft.user.images.length === 0 ? {} : { userImages: draft.user.images }),
     rows,
     answer,
-    ...(times.length === 0 ? {} : { startedAt: times[0], endedAt: times[times.length - 1] }),
+    ...(startedAt === undefined ? {} : { startedAt }),
+    ...(endedAt === undefined ? {} : { endedAt }),
     steps: calls.length,
     tools: [...new Set(calls.map((call) => call.name))]
   };
