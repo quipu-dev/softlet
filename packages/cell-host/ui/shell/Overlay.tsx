@@ -1,4 +1,5 @@
-import type { CSSProperties, ReactNode } from "react";
+import { useLayoutEffect, useRef } from "react";
+import type { CSSProperties, MouseEvent, ReactNode } from "react";
 import type { HostStatus } from "../host-status.js";
 
 export type ShellTab = "chat" | "sessions" | "jobs" | "settings";
@@ -41,6 +42,32 @@ export function Overlay({
   /** The panel footer: always visible, independent of the active tab. */
   usage: ReactNode;
 }) {
+  // The ball opens the panel on pointerup, and a touch browser still has a
+  // click to deliver; if the panel covers the finger, that click lands on
+  // whatever is now under it — the close button, often — and the panel shuts
+  // itself. So the first click after opening is swallowed, unless something
+  // inside the panel was pressed first (then it is a real click).
+  //
+  // Time alone cannot decide this: a real press inside the panel a moment
+  // before opening looks exactly like the ghost, so the guard is disarmed by a
+  // press that arrives *after* the panel opened, not by elapsed time.
+  const openedAt = useRef(0);
+  const freshUntil = useRef(0);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const now = performance.now();
+    openedAt.current = now;
+    freshUntil.current = now + 1500;
+  }, [open]);
+
+  const swallowFresh = (event: MouseEvent<HTMLElement>): void => {
+    if (performance.now() >= freshUntil.current) return;
+    event.preventDefault();
+    event.stopPropagation();
+    // A press still follows on the click path, so only the click ends the guard.
+    if (event.type === "click") freshUntil.current = 0;
+  };
+
   return (
     <aside
       id="cell-panel"
@@ -50,6 +77,13 @@ export function Overlay({
       role="dialog"
       aria-modal="false"
       aria-label="对话与设置"
+      onMouseDownCapture={swallowFresh}
+      onClickCapture={swallowFresh}
+      onPointerDownCapture={() => {
+        // A press that starts inside the panel is a real one; the ghost click
+        // is never preceded by a pointerdown (its touch began on the ball).
+        if (performance.now() - openedAt.current > 40) freshUntil.current = 0;
+      }}
     >
       <div className="cell-panel-head">
         <div className="cell-tabs" role="tablist" aria-label="浮层页面">

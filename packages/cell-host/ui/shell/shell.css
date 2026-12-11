@@ -4,6 +4,8 @@
   inset: 0;
   z-index: 50;
   pointer-events: none;
+  /* 触摸点击时浏览器默认画一层蓝色高亮，浮层里的按钮因此会闪一下。 */
+  -webkit-tap-highlight-color: transparent;
 }
 
 .cell-ball {
@@ -148,7 +150,13 @@
   cursor: pointer;
 }
 
-.cell-close:hover { color: var(--fg); border-color: var(--line); }
+/* 触摸设备上 tap 之后浏览器会把 :hover 留在落点元素上，× 会一直亮着。 */
+@media (hover: hover) {
+  .cell-close:hover {
+    color: var(--fg);
+    border-color: var(--line);
+  }
+}
 
 .cell-panel-body { flex: 1; min-height: 0; display: flex; }
 .cell-pane { flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
