@@ -86,6 +86,14 @@ export function firstLine(text: string): string {
   return newline === -1 ? text : text.slice(0, newline);
 }
 
+/** The first line that actually has words, skipping leading blank lines. */
+function firstContentLine(text: string): string {
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim() !== "") return line;
+  }
+  return "";
+}
+
 /** The leading line of the most recent finished paragraph, so a streaming summary advances. */
 export function latestCompletedParagraphFirstLine(text: string): string {
   let summary = "";
@@ -105,7 +113,13 @@ export function latestCompletedParagraphFirstLine(text: string): string {
 }
 
 export function thinkingSummary(text: string, running: boolean): string {
-  const source = running ? latestCompletedParagraphFirstLine(text) : firstLine(text);
+  // Prefer the last finished paragraph while streaming so the summary does not
+  // chase every token. A thought that is still a single line has no finished
+  // paragraph yet; fall back to that line rather than leaving the row blank
+  // for the whole turn.
+  const source = running
+    ? latestCompletedParagraphFirstLine(text) || firstContentLine(text)
+    : firstContentLine(text);
   return source.replaceAll("**", "").trim();
 }
 

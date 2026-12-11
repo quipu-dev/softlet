@@ -29,6 +29,12 @@ describe("thinking summary", () => {
     expect(thinkingSummary("旧段落\n\n新段落首行\n还在写", true)).toBe("新段落首行");
   });
 
+  it("keeps a single-line thought visible while streaming", () => {
+    expect(thinkingSummary("只有一行", true)).toBe("只有一行");
+    expect(thinkingSummary("**只有一行**", true)).toBe("只有一行");
+    expect(thinkingSummary("\n只有一行", true)).toBe("只有一行");
+  });
+
   it("removes emphasis markers", () => {
     expect(thinkingSummary("**重点** 在这", false)).toBe("重点 在这");
   });
