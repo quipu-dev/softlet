@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useCollapseAnchor } from "../hooks/useCollapseAnchor.js";
 
 /**
  * One process row: icon, title, one-line summary, meta, chevron. The body only
@@ -17,14 +18,18 @@ export function Row(props: {
   children?: ReactNode;
 }) {
   const { icon, title, summary, meta, open = false, expandable = false, onToggle, tone, status, children } = props;
+  const anchor = useCollapseAnchor(open);
   return (
     <div className="row" data-tone={tone} data-status={status} data-open={open || undefined}>
       <button
         type="button"
+        ref={anchor.head}
         className="row-head"
         aria-expanded={expandable ? open : undefined}
         onClick={() => {
-          if (expandable) onToggle?.();
+          if (!expandable) return;
+          anchor.fold();
+          onToggle?.();
         }}
       >
         <span className="row-icon" data-tone={tone} data-status={status}>

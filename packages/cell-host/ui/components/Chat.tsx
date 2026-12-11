@@ -121,7 +121,7 @@ export function Chat(props: {
       }}
     >
       <div className="messages-wrap">
-        <div className="messages" ref={messages} onScroll={onScroll}>
+        <div className="messages" ref={messages} data-scroll onScroll={onScroll}>
           {turns.length === 0 ? <p className="empty">还没有对话。说一句你想让这个软件变成什么样。</p> : null}
           {turns.map((turn, index) => (
             <TurnView

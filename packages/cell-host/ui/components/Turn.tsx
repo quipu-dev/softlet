@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { backgroundReceiptOf, formatElapsed, toolTitle, turnLabel, type ProcessRow, type Turn } from "../transcript.js";
+import { useCollapseAnchor } from "../hooks/useCollapseAnchor.js";
 import { CopyButton } from "./CopyButton.js";
 import { Markdown } from "./Markdown.js";
 import { Row } from "./Row.js";
@@ -24,6 +25,7 @@ export function TurnView({
   onOpenJob?: (id: string) => void;
 }) {
   const [open, setOpen] = useState(turn.running);
+  const anchor = useCollapseAnchor(open);
   const wasRunning = useRef(turn.running);
   /** An opening turn has no rows yet; the clock still needs a home. */
   const process = turn.rows.length > 0 || working;
@@ -64,7 +66,16 @@ export function TurnView({
 
       {process ? (
         <div className="turn-process" data-open={open || undefined} data-status={turn.status}>
-          <button type="button" className="turn-head" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+          <button
+            type="button"
+            ref={anchor.head}
+            className="turn-head"
+            aria-expanded={open}
+            onClick={() => {
+              anchor.fold();
+              setOpen((value) => !value);
+            }}
+          >
             <span className="turn-state" data-status={turn.status} />
             <span className="turn-label">{turnLabel(turn)}</span>
             <span className="turn-chevron" data-open={open || undefined}>
