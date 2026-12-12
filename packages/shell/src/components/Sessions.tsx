@@ -126,6 +126,7 @@ export function Sessions(props: {
         {shown.map((session) => {
           const expanded = menu?.id === session.id;
           const readable = session.state === "ok";
+          const stamp = session.updatedAt ?? session.createdAt;
           return (
             <li key={session.id} className={session.id === props.current ? "on" : ""} data-state={session.state}>
               <button
@@ -138,7 +139,7 @@ export function Sessions(props: {
                 {readable ? (
                   <span>
                     {session.records ?? 0} 条记录
-                    {session.createdAt === undefined ? "" : ` · ${new Date(session.createdAt).toLocaleString()}`}
+                    {stamp === undefined ? "" : ` · 最后更新 ${new Date(stamp).toLocaleString()}`}
                   </span>
                 ) : (
                   <span className="session-format">

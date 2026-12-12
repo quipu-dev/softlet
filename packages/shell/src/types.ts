@@ -107,6 +107,8 @@ export type SessionSummary = {
   format?: string;
   title?: string;
   createdAt?: number;
+  /** When the log last moved; the list is ordered by this, newest first. */
+  updatedAt?: number;
   records?: number;
   running?: boolean;
 };

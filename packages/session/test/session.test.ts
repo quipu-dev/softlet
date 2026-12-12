@@ -65,6 +65,19 @@ describe("session records", () => {
     expect(listed).toHaveLength(1);
     expect(listed[0]).toMatchObject({ id: first.id, title: "俯卧撑打卡", records: 1 });
   });
+
+  it("lists the session touched most recently first, not the newest file", () => {
+    const dir = instance();
+    const older = createSession(dir, "demo", { now: 1000 });
+    const newer = createSession(dir, "demo", { now: 2000 });
+    older.append("turn/user", { text: "later" }, { time: 3000 });
+
+    const listed = listSessions(dir);
+    expect(listed.map((summary) => summary.id)).toEqual([older.id, newer.id]);
+    expect(listed[0]?.updatedAt).toBe(3000);
+    // An empty session still reports when it was created, so it has an age.
+    expect(listed[1]?.updatedAt).toBe(2000);
+  });
 });
 
 describe("torn session files", () => {

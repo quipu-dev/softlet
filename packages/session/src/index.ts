@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -78,6 +78,8 @@ export type SessionSummary = {
   /** Present when the header was readable, whatever the format says. */
   format?: string;
   createdAt?: number;
+  /** The last time this session's log moved: last record time, or the file's mtime when unreadable. */
+  updatedAt?: number;
   title?: string;
   records?: number;
 };
@@ -325,34 +327,54 @@ export function openSession(instanceDir: string, id: string): SessionFile {
   return new SessionFile(instanceDir, read.header);
 }
 
+/**
+ * The file's last write, used when its records cannot be read. This is the only
+ * age signal left for a format this build does not know.
+ */
+function modifiedAt(path: string): number | undefined {
+  try {
+    return statSync(path).mtimeMs;
+  } catch {
+    return undefined;
+  }
+}
+
 /** What this build can say about a session without opening it. Never throws for format or header damage. */
 export function inspectSession(instanceDir: string, id: string): SessionSummary {
   const path = sessionPath(instanceDir, id);
   if (!existsSync(path)) throw new Error(`session not found: ${id}`);
 
   const read = readHeader(path);
-  if (read.kind === "unreadable") return { id, state: "unreadable-header" };
+  if (read.kind === "unreadable") {
+    const updatedAt = modifiedAt(path);
+    return { id, state: "unreadable-header", ...(updatedAt === undefined ? {} : { updatedAt }) };
+  }
   if (read.kind === "format") {
+    const updatedAt = modifiedAt(path);
     return {
       id,
       state: "unreadable-format",
       format: read.found,
-      ...(read.createdAt === undefined ? {} : { createdAt: read.createdAt })
+      ...(read.createdAt === undefined ? {} : { createdAt: read.createdAt }),
+      ...(updatedAt === undefined ? {} : { updatedAt })
     };
   }
   try {
     const file = new SessionFile(instanceDir, read.header);
+    const records = file.records();
     const title = file.title();
     return {
       id,
       state: "ok",
       format: read.header.format,
       createdAt: read.header.createdAt,
+      updatedAt: records.at(-1)?.time ?? read.header.createdAt,
       ...(title === undefined ? {} : { title }),
-      records: file.records().length
+      records: records.length
     };
   } catch {
-    return { id, state: "unreadable-header" };
+    const updatedAt = modifiedAt(path);
+    return { id, state: "unreadable-header", ...(updatedAt === undefined ? {} : { updatedAt }) };
   }
 }
 
@@ -411,5 +433,17 @@ export function listSessions(instanceDir: string): SessionSummary[] {
         return { id: entry.name, state: "unreadable-header" as const };
       }
     })
-    .sort((left, right) => (left.createdAt ?? Number.MAX_SAFE_INTEGER) - (right.createdAt ?? Number.MAX_SAFE_INTEGER));
+    // Most recently touched first: the session someone just used is the one
+    // they are looking for, whatever its creation time. Ties fall back to
+    // creation time and then id, so polling never reshuffles equal rows.
+    .sort((left, right) => {
+      const leftTime = left.updatedAt ?? Number.NEGATIVE_INFINITY;
+      const rightTime = right.updatedAt ?? Number.NEGATIVE_INFINITY;
+      if (leftTime !== rightTime) return rightTime > leftTime ? 1 : -1;
+      const leftCreated = left.createdAt ?? Number.NEGATIVE_INFINITY;
+      const rightCreated = right.createdAt ?? Number.NEGATIVE_INFINITY;
+      if (leftCreated !== rightCreated) return rightCreated > leftCreated ? 1 : -1;
+      if (left.id === right.id) return 0;
+      return right.id > left.id ? 1 : -1;
+    });
 }
