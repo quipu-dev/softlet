@@ -118,6 +118,8 @@ export type JobOrigin = "job" | "shell";
 export type JobSummary = {
   id: string;
   command: string;
+  /** A name the model gave the task; the row falls back to the command. */
+  label?: string;
   origin: JobOrigin;
   sessionId: string;
   turnId?: string;

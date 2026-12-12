@@ -141,6 +141,7 @@ function jobView(job: JobSummary): Record<string, unknown> {
   return {
     id: job.id,
     command: job.command,
+    ...(job.label === undefined ? {} : { label: job.label }),
     origin: job.origin,
     sessionId: job.sessionId,
     status: job.status,

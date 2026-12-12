@@ -17,6 +17,8 @@ import { join } from "node:path";
 
 /** Concurrent processes; finished rows do not hold a slot. */
 export const MAX_RUNNING_JOBS = 8;
+/** How much of a model-supplied name the roster keeps. */
+export const MAX_JOB_LABEL = 40;
 /** Finished rows kept in the roster before the oldest is evicted. */
 export const MAX_FINISHED_JOBS = 20;
 /** How much of a job log the model reads in one result. */
@@ -30,6 +32,8 @@ export type JobStatus = "running" | "stopping" | "exited" | "stopped" | "failed"
 export type JobSummary = {
   id: string;
   command: string;
+  /** A name the model gave the task; the page falls back to the command. */
+  label?: string;
   origin: JobOrigin;
   sessionId: string;
   turnId?: string;
@@ -106,7 +110,7 @@ export class JobService {
 
   start(
     command: string,
-    options: { sessionId: string; origin: JobOrigin; visible: boolean; turnId?: string }
+    options: { sessionId: string; origin: JobOrigin; visible: boolean; turnId?: string; label?: string }
   ): JobSummary {
     if (command.trim() === "") throw new Error("command_required");
     this.#evictFinished();
@@ -136,6 +140,7 @@ export class JobService {
     const job: Job = {
       id,
       command,
+      ...(options.label === undefined ? {} : { label: options.label }),
       origin: options.origin,
       sessionId: options.sessionId,
       ...(options.turnId === undefined ? {} : { turnId: options.turnId }),
@@ -401,6 +406,7 @@ export class JobService {
     return {
       id: job.id,
       command: job.command,
+      ...(job.label === undefined ? {} : { label: job.label }),
       origin: job.origin,
       sessionId: job.sessionId,
       ...(job.turnId === undefined ? {} : { turnId: job.turnId }),

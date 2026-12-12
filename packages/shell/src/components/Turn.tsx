@@ -1,5 +1,14 @@
-import { useEffect, useRef, useState } from "react";
-import { backgroundReceiptOf, formatElapsed, toolTitle, turnLabel, type ProcessRow, type Turn } from "../transcript.js";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  backgroundReceiptOf,
+  formatElapsed,
+  toolTitle,
+  turnLabel,
+  type ProcessRow,
+  type ToolRow,
+  type Turn
+} from "../transcript.js";
+import { toolViewOf, type ToolSection } from "../tool-view.js";
 import { useCollapseAnchor } from "../hooks/useCollapseAnchor.js";
 import { CopyButton } from "./CopyButton.js";
 import { Markdown } from "./Markdown.js";
@@ -190,14 +199,52 @@ function ProcessRowView({ row, onOpenJob }: { row: ProcessRow; onOpenJob?: (id: 
       open={open}
       onToggle={() => setOpen((value) => !value)}
     >
-      <div className="row-section">
-        <span className="row-label">输入</span>
-        <pre>{JSON.stringify(row.arguments ?? {}, null, 2)}</pre>
+      <ToolBody row={row} />
+    </Row>
+    {receipt === undefined ? null : (
+      <div className="row-background">
+        <span>已转到后台</span>
+        <code>{receipt.jobId}</code>
+        {onOpenJob === undefined ? null : (
+          <button type="button" onClick={() => onOpenJob(receipt.jobId)}>
+            查看
+          </button>
+        )}
       </div>
-      {row.output === undefined || row.output === "" ? null : (
+    )}
+    </>
+  );
+}
+
+/**
+ * The expanded body of a tool row, split by what the data means rather than by
+ * the shape it was stored in. It mounts only while the row is open, so the JSON
+ * parse and the raw copy are paid only when someone asks for them.
+ */
+function ToolBody({ row }: { row: ToolRow }) {
+  const view = useMemo(
+    () =>
+      toolViewOf({
+        name: row.name,
+        arguments: row.arguments,
+        ...(row.preview === undefined ? {} : { preview: row.preview }),
+        ...(row.ok === undefined ? {} : { ok: row.ok })
+      }),
+    [row.name, row.arguments, row.preview, row.ok]
+  );
+  // Live output is a tail of mixed stdout/stderr and is not recorded; a result
+  // is authoritative, so the two are never shown side by side.
+  const live = row.preview === undefined || row.preview === "" ? row.output : undefined;
+
+  return (
+    <>
+      {view.input.map((section, index) => (
+        <SectionView key={`in-${index}`} section={section} />
+      ))}
+      {live === undefined || live === "" ? null : (
         <div className="row-section">
-          <span className="row-label">{status === "running" ? "运行时输出" : "运行时输出（尾部）"}</span>
-          <pre className="row-live">{row.output}</pre>
+          <span className="row-label">运行时输出（尾部）</span>
+          <pre className="row-live">{live}</pre>
         </div>
       )}
       {row.image === undefined ? null : (
@@ -216,24 +263,34 @@ function ProcessRowView({ row, onOpenJob }: { row: ProcessRow; onOpenJob?: (id: 
           {row.sourcePath === undefined ? null : <span className="row-caption">来源：{row.sourcePath}</span>}
         </div>
       )}
-      {row.preview === undefined || row.preview === "" ? null : (
-        <div className="row-section">
-          <span className="row-label">输出</span>
-          <pre>{row.preview}</pre>
-        </div>
+      {view.output.map((section, index) => (
+        <SectionView key={`out-${index}`} section={section} />
+      ))}
+      {view.raw === "" ? null : (
+        <details className="row-raw">
+          <summary>原始数据</summary>
+          <pre>{view.raw}</pre>
+        </details>
       )}
-    </Row>
-    {receipt === undefined ? null : (
-      <div className="row-background">
-        <span>已转到后台</span>
-        <code>{receipt.jobId}</code>
-        {onOpenJob === undefined ? null : (
-          <button type="button" onClick={() => onOpenJob(receipt.jobId)}>
-            查看
-          </button>
-        )}
-      </div>
-    )}
     </>
+  );
+}
+
+function SectionView({ section }: { section: ToolSection }) {
+  if (section.kind === "meta") {
+    return (
+      <p className="row-meta">
+        {section.label} · {section.text}
+      </p>
+    );
+  }
+
+  return (
+    <div className="row-section">
+      <span className="row-label">{section.label}</span>
+      <pre className={section.kind === "code" ? "row-code" : undefined} data-tone={section.tone}>
+        {section.text}
+      </pre>
+    </div>
   );
 }

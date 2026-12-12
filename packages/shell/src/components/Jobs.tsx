@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { JobOutput, JobSummary } from "../types.js";
-import { isJobRunning, jobCounts, jobDetail, jobStatusLabel, sortJobs } from "../jobs.js";
+import { isJobRunning, jobCounts, jobDetail, jobLabel, jobStatusLabel, sortJobs } from "../jobs.js";
 
 /** How long an armed stop / clear waits for its confirming press. */
 const ARM_MS = 3000;
@@ -20,6 +20,10 @@ export function Jobs(props: {
   active: boolean;
   /** The shell foreground budget, for the empty state's explanation. */
   foregroundSeconds: number;
+  /** Where the reader is now; a job from elsewhere says so on its row. */
+  currentSessionId?: string;
+  /** Session titles by id, so a row can name its origin instead of an id. */
+  sessionTitles?: Record<string, string>;
   /** A job the reader asked to see from the transcript; consumed once. */
   focusId?: string;
   onFocusConsumed?: () => void;
@@ -152,6 +156,13 @@ export function Jobs(props: {
   const renderJob = (job: JobSummary) => {
     const running = isJobRunning(job);
     const open = expanded === job.id;
+    const label = job.label ?? jobLabel(job.command);
+    // A label that is the whole command would only repeat itself on the next line.
+    const showCommand = job.command.trim() !== "" && job.command.trim() !== label;
+    const source =
+      props.currentSessionId === undefined || job.sessionId === props.currentSessionId
+        ? undefined
+        : props.sessionTitles?.[job.sessionId] ?? job.sessionId.slice(-6);
     const stopLabel =
       stop?.id === job.id
         ? stop.phase === "armed"
@@ -167,20 +178,24 @@ export function Jobs(props: {
             type="button"
             className="job-main"
             aria-expanded={open}
-            aria-label={`${open ? "收起" : "展开"} ${job.command} 的输出`}
+            aria-label={`${open ? "收起" : "展开"} ${label} 的输出`}
             onClick={() => toggle(job.id)}
           >
-            <span className="job-dot" aria-hidden />
-            <span className="job-command" title={job.command}>
-              {job.command}
+            <span className="job-headline">
+              <span className="job-dot" aria-hidden />
+              <span className="job-label" title={job.command}>
+                {label}
+              </span>
+              {job.origin === "shell" ? <span className="job-tag">自动</span> : null}
+              <span className="job-detail" title={jobStatusLabel(job.status)}>
+                {jobDetail(job, now)}
+              </span>
+              <span className="job-chevron" data-open={open || undefined} aria-hidden>
+                ⌄
+              </span>
             </span>
-            {job.origin === "shell" ? <span className="job-tag">自动</span> : null}
-            <span className="job-detail" title={jobStatusLabel(job.status)}>
-              {jobDetail(job, now)}
-            </span>
-            <span className="job-chevron" data-open={open || undefined} aria-hidden>
-              ⌄
-            </span>
+            {showCommand ? <span className="job-command">{job.command}</span> : null}
+            {source === undefined ? null : <span className="job-source">会话 {source}</span>}
           </button>
           {running ? (
             <button
@@ -196,6 +211,11 @@ export function Jobs(props: {
         </div>
         {open ? (
           <div className="job-output">
+            <div className="job-full">
+              <span className="row-label">命令</span>
+              <pre className="job-command-full">{job.command}</pre>
+              <span className="job-id">{job.id}</span>
+            </div>
             {output?.id === job.id && output.truncated ? (
               <p className="job-gap">只显示日志末尾，较早的输出已经不在这个面板里。</p>
             ) : null}

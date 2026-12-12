@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { JobSummary } from "./types.js";
-import { formatJobDuration, isJobRunning, jobCounts, jobDetail, jobStatusLabel, sortJobs } from "./jobs.js";
+import {
+  formatJobDuration,
+  isJobRunning,
+  JOB_LABEL_MAX,
+  jobCounts,
+  jobDetail,
+  jobLabel,
+  jobStatusLabel,
+  sortJobs
+} from "./jobs.js";
 
 function job(over: Partial<JobSummary> & Pick<JobSummary, "id" | "startedAt">): JobSummary {
   return {
@@ -60,5 +69,33 @@ describe("job labels", () => {
     expect(jobStatusLabel("exited")).toBe("已结束");
     expect(jobStatusLabel("stopped")).toBe("已停止");
     expect(jobStatusLabel("failed")).toBe("启动失败");
+  });
+});
+
+describe("job labels", () => {
+  it("keeps a short single-line command as it is", () => {
+    expect(jobLabel("pnpm test")).toBe("pnpm test");
+  });
+
+  it("skips setup lines and picks the first real command", () => {
+    expect(jobLabel("set -euo pipefail\npnpm dev")).toBe("pnpm dev");
+    expect(jobLabel("#!/bin/bash\n# serve\nexport PORT=4319\npnpm dev")).toBe("pnpm dev");
+  });
+
+  it("strips a cd prefix, including one on the same line", () => {
+    expect(jobLabel("cd packages/cell-host\npnpm dev")).toBe("pnpm dev");
+    expect(jobLabel('cd "packages/cell-host" && pnpm dev')).toBe("pnpm dev");
+    expect(jobLabel("cd packages/x; pnpm test")).toBe("pnpm test");
+  });
+
+  it("falls back to the first line when every line is setup", () => {
+    expect(jobLabel("set -e\ncd packages")).toBe("set -e");
+  });
+
+  it("truncates a long line and leaves blank input empty", () => {
+    const label = jobLabel("pnpm dev --filter a-very-long-package-name --port 4319 --watch");
+    expect(label.length).toBeLessThanOrEqual(JOB_LABEL_MAX);
+    expect(label.endsWith("…")).toBe(true);
+    expect(jobLabel("   \n\t ")).toBe("");
   });
 });

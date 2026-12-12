@@ -112,6 +112,21 @@ describe("background jobs", () => {
     await jobs.wait(running.id, 2000, "s");
   });
 
+  it("keeps a label on the summary and leaves it out when absent", async () => {
+    const jobs = setup();
+    const named = jobs.start("sleep 1", { sessionId: "s", origin: "job", visible: true, label: "开发服务器" });
+    expect(named.label).toBe("开发服务器");
+    expect(jobs.summary(named.id).label).toBe("开发服务器");
+    expect(jobs.list().find((entry) => entry.id === named.id)?.label).toBe("开发服务器");
+
+    const plain = jobs.start("sleep 1", { sessionId: "s", origin: "job", visible: true });
+    expect(plain.label).toBeUndefined();
+    expect("label" in jobs.summary(plain.id)).toBe(false);
+    jobs.stop(named.id, "s");
+    jobs.stop(plain.id, "s");
+    await Promise.all([jobs.wait(named.id, 2000, "s"), jobs.wait(plain.id, 2000, "s")]);
+  });
+
   it("shutdown stops what this generation started", async () => {
     const jobs = setup();
     const job = jobs.start("sleep 10", { sessionId: "s", origin: "job", visible: true });

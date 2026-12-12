@@ -39,6 +39,44 @@ export function formatJobDuration(ms: number): string {
   return hours > 0 ? `${hours}:${two(minutes)}:${two(seconds)}` : `${two(minutes)}:${two(seconds)}`;
 }
 
+/** How much of a command a task row uses as its own name. */
+export const JOB_LABEL_MAX = 40;
+
+/** Setup lines that say how a script runs, not what it does. */
+const SETUP_LINE =
+  /^(?:set\s+-[^&;]*|export\s+[A-Za-z_][A-Za-z0-9_]*=.*|cd(?:\s+[^&;]+)?\s*(?:&&|;)?|#!.*|#.*)$/;
+/** A `cd <path> &&` prefix on an otherwise meaningful line. */
+const CD_PREFIX = /^cd\s+(?:"[^"]*"|'[^']*'|[^&;]+?)\s*(?:&&|;)\s*/;
+
+function truncateLabel(text: string): string {
+  return text.length > JOB_LABEL_MAX ? `${text.slice(0, JOB_LABEL_MAX - 1)}…` : text;
+}
+
+/**
+ * A short name for a command: first line that says what it does, skipping setup
+ * lines and `cd … &&` prefixes. The row still shows the full command; this only
+ * keeps the one-line identity meaningful.
+ */
+export function jobLabel(command: string): string {
+  const lines = command
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+
+  for (const line of lines) {
+    if (SETUP_LINE.test(line)) continue;
+    let candidate = line;
+    for (;;) {
+      const next = candidate.replace(CD_PREFIX, "");
+      if (next === candidate) break;
+      candidate = next.trim();
+    }
+    if (candidate !== "") return truncateLabel(candidate);
+  }
+
+  return truncateLabel(lines[0] ?? command.trim());
+}
+
 export function jobStatusLabel(status: JobStatus): string {
   switch (status) {
     case "running":

@@ -8,7 +8,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { ToolRegistry, type JsonObject, type ToolContext } from "@softlet/kernel";
 import { mediaTypeOfBuffer, type AttachmentStore } from "./attachments.js";
-import { JOB_TAIL_BYTES, MAX_RUNNING_JOBS, type JobService } from "./jobs.js";
+import { JOB_TAIL_BYTES, MAX_JOB_LABEL, MAX_RUNNING_JOBS, type JobService } from "./jobs.js";
 
 export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell", "job", "apply", "restart"] as const;
 
@@ -47,6 +47,7 @@ export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: s
     snippet: "后台任务：start 启动，list 列出，read 读尾部，wait 等结束，stop 结束。任务跨回合存在，宿主退出/重启时结束。",
     guidelines: [
       "要跑服务、监听、需要之后再看的命令用 job start；一次性且很快结束的命令用 shell。",
+      "start 时给一个短标签（如「开发服务器」），任务页和 job list 用它识别；不填就用命令首行。",
       "需要结果用 job wait <id>（有上限，超时返回仍在运行），不要 sleep 轮询。",
       "job read 只回尾部；完整输出在它自己的日志文件里。停止回合不会停止后台任务。"
     ]
@@ -247,6 +248,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
       properties: {
         action: { type: "string", enum: ["start", "list", "read", "wait", "stop"] },
         command: { type: "string", description: "start 时必填" },
+        label: { type: "string", description: "start 时可选：给任务一个短名字，任务页和 list 用它识别" },
         id: { type: "string", description: "read / wait / stop 时必填" },
         timeoutSeconds: { type: "number", description: "wait 的上限秒数，默认 120，最大 600" }
       }
@@ -256,7 +258,12 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     execute: async (args, context) => {
       const action = typeof args.action === "string" ? args.action : "";
       const id = typeof args.id === "string" ? args.id.trim() : "";
-      if (action === "start") return startJob(typeof args.command === "string" ? args.command.trim() : "");
+      if (action === "start") {
+        return startJob(
+          typeof args.command === "string" ? args.command.trim() : "",
+          typeof args.label === "string" ? args.label.trim().slice(0, MAX_JOB_LABEL) : ""
+        );
+      }
       if (action === "list") return { jobs: jobs.list({ sessionId }).map(describeJob) } as unknown as JsonObject;
       if (action === "read") {
         requireJob(id);
@@ -310,16 +317,18 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     }
   });
 
-  function startJob(command: string): JsonObject {
+  function startJob(command: string, label: string): JsonObject {
     const job = jobs.start(command, {
       sessionId,
       origin: "job",
       visible: true,
-      ...(turnId === undefined ? {} : { turnId })
+      ...(turnId === undefined ? {} : { turnId }),
+      ...(label === "" ? {} : { label })
     });
     return {
       id: job.id,
       pid: job.pid,
+      ...(job.label === undefined ? {} : { label: job.label }),
       log: join(".softlet", "jobs", `${job.id}.log`),
       startedAt: new Date(job.startedAt).toISOString()
     } as unknown as JsonObject;
@@ -329,6 +338,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     return {
       id: job.id,
       command: job.command,
+      ...(job.label === undefined ? {} : { label: job.label }),
       origin: job.origin,
       sessionId: job.sessionId,
       status: job.status,

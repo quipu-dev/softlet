@@ -178,6 +178,16 @@ export function CellShell(props: CellShellProps) {
   );
   const contextText = contextReadout(context);
 
+  // Jobs belong to the host, so the roster can hold another session's work;
+  // a row names its origin instead of hiding it.
+  const sessionTitles = useMemo(() => {
+    const titles: Record<string, string> = {};
+    for (const session of props.sessions.sessions) {
+      if (session.title !== undefined && session.title !== "") titles[session.id] = session.title;
+    }
+    return titles;
+  }, [props.sessions.sessions]);
+
   if (!mounted) return null;
 
   const panelStyle = dockStyle(dock.state, viewport);
@@ -231,6 +241,8 @@ export function CellShell(props: CellShellProps) {
             jobs={props.jobs.jobs}
             active={open && tab === "jobs"}
             foregroundSeconds={props.jobs.foregroundSeconds}
+            currentSessionId={props.chat.sessionId}
+            sessionTitles={sessionTitles}
             onJobOutput={props.jobs.onJobOutput}
             {...(focusJob === undefined ? {} : { focusId: focusJob })}
             onFocusConsumed={() => setFocusJob(undefined)}

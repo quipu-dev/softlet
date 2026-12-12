@@ -267,9 +267,11 @@ describe("cell tools", () => {
     const tools = setup();
     const started = (await run(tools, "job", {
       action: "start",
+      label: "轮询演示",
       command: "echo ready; for i in 1 2 3 4 5 6 7 8 9 10; do sleep 0.2; done"
-    })) as { id: string; log: string };
+    })) as { id: string; log: string; label?: string };
     expect(started.id).toMatch(/^job-/);
+    expect(started.label).toBe("轮询演示");
     expect(existsSync(join(root, started.log))).toBe(true);
 
     let tail = "";
@@ -281,8 +283,11 @@ describe("cell tools", () => {
     }
     expect(tail).toContain("ready");
 
-    const listed = (await run(tools, "job", { action: "list" })) as { jobs: Array<{ id: string; status: string }> };
+    const listed = (await run(tools, "job", { action: "list" })) as {
+      jobs: Array<{ id: string; status: string; label?: string }>;
+    };
     expect(listed.jobs.map((job) => job.id)).toContain(started.id);
+    expect(listed.jobs.find((job) => job.id === started.id)?.label).toBe("轮询演示");
 
     const stopped = (await run(tools, "job", { action: "stop", id: started.id })) as { stopped: boolean };
     expect(stopped.stopped).toBe(true);
