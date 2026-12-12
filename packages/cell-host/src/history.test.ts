@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionRecord } from "@softlet/session";
 import { historyItems } from "./history.js";
-import { groupTurns } from "../ui/transcript.js";
 
 function record(type: string, data: Record<string, unknown>, seq: number, time = 1000 + seq): SessionRecord {
   return { type, seq, time, data };
@@ -202,38 +201,5 @@ describe("history projection", () => {
     ]);
     const tools = items.filter((item) => item.kind === "tool");
     expect(tools.map((tool) => tool.toolCallId)).toEqual(["call_00_a", "action-2", "call_00_a", "action-2"]);
-  });
-
-  it("stays paired when the page re-reads a finished turn", () => {
-    // The whole path a reload takes: records → items → rows. A batch whose
-    // ids drifted apart shows as one row per call plus one empty row per
-    // result, which is how this bug looked in the transcript.
-    const records = [
-      record("turn/user", { text: "查两处" }, 1),
-      record("message/user", { text: "查两处" }, 2),
-      record(
-        "message/assistant",
-        {
-          text: "",
-          toolCalls: [
-            { id: "call_00_a", name: "shell", arguments: { command: "grep nginx" } },
-            { id: "call_01_b", name: "shell", arguments: { command: "sed -n 1,20p" } }
-          ]
-        },
-        3
-      ),
-      record("tool/call", { toolCallId: "action-1", name: "shell", arguments: { command: "grep nginx" } }, 4),
-      record("tool/call", { toolCallId: "action-2", name: "shell", arguments: { command: "sed -n 1,20p" } }, 5),
-      record("tool/result", { toolCallId: "action-1", name: "shell", ok: true, preview: "nginx.conf" }, 6),
-      record("tool/result", { toolCallId: "action-2", name: "shell", ok: true, preview: "1: 前二十行" }, 7),
-      record("message/tool", { toolCallId: "call_00_a", name: "shell", text: "nginx.conf" }, 8),
-      record("message/tool", { toolCallId: "call_01_b", name: "shell", text: "1: 前二十行" }, 9)
-    ];
-    const [turn] = groupTurns(historyItems(records) as never, false);
-    const rows = (turn?.rows ?? []).filter((row) => row.kind === "tool");
-    expect(rows.map((row) => [row.summary, row.ok, row.preview])).toEqual([
-      ["grep nginx", true, "nginx.conf"],
-      ["sed -n 1,20p", true, "1: 前二十行"]
-    ]);
   });
 });

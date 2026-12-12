@@ -17,6 +17,9 @@
       ],
       "@softlet/planner": [
         "packages/planner/src/index.ts"
+      ],
+      "@softlet/shell": [
+        "packages/shell/src/index.ts"
       ]
     },
     "module": "ESNext",

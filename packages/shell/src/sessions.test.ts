@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { SessionSummary } from "./api.js";
+import type { SessionSummary } from "./types.js";
 import { filterSessions, unreadableNotice } from "./sessions.js";
 
 const sessions: SessionSummary[] = [

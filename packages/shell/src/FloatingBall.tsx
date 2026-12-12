@@ -1,4 +1,4 @@
-import type { HostStatus } from "../host-status.js";
+import type { HostStatus } from "./host-status.js";
 import type { Dock } from "./useDock.js";
 
 const LABEL: Record<HostStatus["phase"], string> = {

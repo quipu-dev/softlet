@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { JobSummary } from "./api.js";
+import type { JobSummary } from "./types.js";
 import { formatJobDuration, isJobRunning, jobCounts, jobDetail, jobStatusLabel, sortJobs } from "./jobs.js";
 
 function job(over: Partial<JobSummary> & Pick<JobSummary, "id" | "startedAt">): JobSummary {

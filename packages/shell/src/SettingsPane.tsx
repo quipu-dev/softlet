@@ -9,10 +9,10 @@ import type {
   ModelTestResult,
   ReasoningEffort,
   ReasoningMode,
+  Theme,
   ThinkingLevel
-} from "../api.js";
+} from "./types.js";
 
-type Theme = "dark" | "light";
 type Notice = { text: string; tone: "muted" | "ok" | "warn" };
 
 const REASONING_LABELS: Record<ReasoningMode, string> = {

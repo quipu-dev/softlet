@@ -4,7 +4,7 @@ description: 过程块（回合 / 思考 / 工具）展开时表头吸顶，点�
 
 # 过程块
 
-入口：`packages/cell-host/ui/styles.css` 的 `.turn-process`、`.turn-head`、`.row-head` 规则；折叠补偿在 `packages/cell-host/ui/hooks/useCollapseAnchor.ts`，滚动数学在 `scroll.ts` 的 `collapseScrollTarget`。
+入口：`packages/shell/src/shell.css` 的 `.turn-process`、`.turn-head`、`.row-head` 规则；折叠补偿在 `packages/shell/src/hooks/useCollapseAnchor.ts`，滚动数学在 `scroll.ts` 的 `collapseScrollTarget`。
 
 - 表头只在块展开（`data-open`）时吸顶：`top: 0`，不透明 `var(--card)` 底色遮住从下面滚过的正文。行头 `z-index` 高于回合头，滚进块体时由最内层的关闭器接管。
 - `.turn-process` 用 `overflow: clip`。`hidden` 会让它成为表头的滚动容器，sticky 就永远钉不到对话的滚动口。

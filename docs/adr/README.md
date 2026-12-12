@@ -62,3 +62,4 @@
 | [0054](0054-host-owned-background-jobs.md) | 后台任务归宿主，前台 60 秒后转后台 | 已接受 |
 | [0055](0055-kernel-is-a-fork.md) | 内核是 fork，上游是 donor，不再保证字节一致 | 已接受 |
 | [0056](0056-floating-ball-four-sector.md) | 浮球改为四段全弧的扁平仪表 | 已接受 |
+| [0057](0057-shell-package-boundary.md) | 外壳独立成包，主题归页面 | 已接受 |

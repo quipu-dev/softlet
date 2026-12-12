@@ -6,7 +6,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-const css = readFileSync(new URL("../packages/cell-host/ui/styles.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, " ");
+const css = readFileSync(new URL("../packages/shell/src/shell.css", import.meta.url), "utf8").replace(/\/\*[\s\S]*?\*\//g, " ");
 
 function declarations(selector: string): string[] {
   const escaped = selector

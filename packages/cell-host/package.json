@@ -20,6 +20,7 @@
     "@softlet/kernel": "workspace:*",
     "@softlet/planner": "workspace:*",
     "@softlet/session": "workspace:*",
+    "@softlet/shell": "workspace:*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",

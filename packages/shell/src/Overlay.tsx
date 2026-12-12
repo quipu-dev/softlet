@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import type { CSSProperties, MouseEvent, ReactNode } from "react";
-import type { HostStatus } from "../host-status.js";
+import type { HostStatus } from "./host-status.js";
 
 export type ShellTab = "chat" | "sessions" | "jobs" | "settings";
 

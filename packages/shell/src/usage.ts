@@ -14,7 +14,7 @@
  * half-measured before the meter existed would otherwise report a hit rate
  * made of nothing but the fallback.
  */
-import type { Item, UsageNumbers } from "./api.js";
+import type { Item, UsageNumbers } from "./types.js";
 
 export type UsageTotals = {
   /** Model calls that reported usage. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Item } from "./api.js";
+import type { Item } from "./types.js";
 import {
   backgroundReceiptOf,
   formatDuration,

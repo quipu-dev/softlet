@@ -8,7 +8,8 @@
   - `kernel/`：agent 运行时（planner 接口、工具注册、策略、事件）。
   - `planner/`：DeepSeek 规划、conversation 投影、reasoning 回放。
   - `session/`：追加式 JSONL 会话记录。
-  - `cell-host/`：HTTP 宿主（`src/`）与前端（`ui/`）。前端分两层：`App.tsx` 的 `.stage` 是这个 cell 的正文，软件自己的界面放这里；`ui/shell/` 只是壳——浮层里的对话、会话、设置和那颗球，不属于软件自身的界面。
+  - `cell-host/`：HTTP 宿主（`src/`）与页面（`ui/`）。页面拥有传输（`api.ts`）、文档主题（`theme.ts`）、调色板（`tokens.css`）与 `.stage` 正文。
+  - `shell/`：浮层外壳——浮球、面板、四个 tab、设置、用量，以及浮层里的对话、过程行、任务与会话。只依赖 React 和自身；样式只消费页面的 token，不定义调色板（ADR-0057）。
 - `dist/`：产物根，一个包一个目录；`dist/cell-host/shell/` 是外壳。
 - `data/`：记忆。会话 JSONL 与 `attachments/`（图片附件），明文，可以清空；进 `.gitignore`。
 - `agent.json`：清单（`manifestVersion: 2`），入口 `dist/cell-host/main.js`。
@@ -50,7 +51,8 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 
 ## 房子规矩
 
-- 界面分两层。用户说「页面」默认指 `App.tsx` 的 `.stage` 正文，不是浮层里的第四个 tab；只有用户说「浮层 / 面板 / tab」时才去 `ui/shell/`。
+- 界面分两层。用户说「页面」默认指 `App.tsx` 的 `.stage` 正文，不是浮层里的第四个 tab；只有用户说「浮层 / 面板 / tab」时才去 `packages/shell/src/`。
+- 前端依赖单向：`cell-host/ui` 可以 import `@softlet/shell`，反过来不行。主题归页面（`data-theme` + `theme.ts`），shell 只渲染控件；调色板只在 `ui/tokens.css` 定义，shell 的样式只消费变量。边界由 `packages/shell/src/boundary.test.ts` 锁住。
 - `App.tsx` 的 `.stage` 要能随时被整个换掉：里面不放 harness 的自述（名字、版本、使用说明、欢迎屏），那些属于设置页；空着的正文才是可改的正文。
 - 端口在 `config.json`（gitignored），`agent.json` 只放身份与入口契约；保存设置不会脏工作树。
 - 模型默认值在文件夹外：`<home>/.config/softlet/models.json`（服务与模型目录）与 `settings.json`（默认 provider/model/thinkingLevel）。cell 的 `config.json` 只放**完整** pin；没有 `model` 就跟随本机默认，半截的 pin 视为错误。

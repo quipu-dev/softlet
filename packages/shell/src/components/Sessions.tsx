@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { SessionSummary } from "../api.js";
+import type { SessionSummary } from "../types.js";
 import { writeClipboard } from "../clipboard.js";
 import { filterSessions, unreadableNotice } from "../sessions.js";
 

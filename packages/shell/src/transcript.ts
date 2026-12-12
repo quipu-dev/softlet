@@ -3,7 +3,7 @@
  * one-line summaries. The same function runs for a live turn and for a
  * reloaded session, so both render identically.
  */
-import type { Item, ToolImage } from "./api.js";
+import type { Item, ToolImage } from "./types.js";
 
 export type ThinkingRow = { kind: "thinking"; text: string; summary: string; time?: number };
 export type NarrationRow = { kind: "narration"; text: string; time?: number };

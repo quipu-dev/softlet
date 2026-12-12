@@ -1,4 +1,4 @@
-import { formatTokens, type ContextUsage } from "../usage.js";
+import { formatTokens, type ContextUsage } from "./usage.js";
 
 /**
  * What the ball shows in the middle while the host is healthy.

@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { Item } from "../api.js";
-import { cacheHitRate, contextUsage, formatExact, formatTokens, usageTotals } from "../usage.js";
+import type { Item } from "./types.js";
+import { cacheHitRate, contextUsage, formatExact, formatTokens, usageTotals } from "./usage.js";
 
 /** Ring geometry: 14px viewBox, 2px stroke. */
 const RADIUS = 5.5;

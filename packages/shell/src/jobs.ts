@@ -2,7 +2,7 @@
  * Pure helpers for the background-task view: ordering, counts, duration copy.
  * Kept out of the component so the same rules can be tested without a DOM.
  */
-import type { JobStatus, JobSummary } from "./api.js";
+import type { JobStatus, JobSummary } from "./types.js";
 
 export function isJobRunning(job: JobSummary): boolean {
   return job.status === "running" || job.status === "stopping";

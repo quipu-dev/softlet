@@ -1,20 +1,23 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
   Catalog,
   Config,
   Defaults,
   Item,
+  JobOutput,
   JobSummary,
   ModelProfile,
   ModelTestResult,
-  SessionSummary
-} from "../api.js";
-import { Chat } from "../components/Chat.js";
-import { Jobs } from "../components/Jobs.js";
-import { Sessions } from "../components/Sessions.js";
-import type { HostStatus } from "../host-status.js";
-import { contextUsage } from "../usage.js";
+  SessionSummary,
+  Theme,
+  ToolImage
+} from "./types.js";
+import { Chat } from "./components/Chat.js";
+import { Jobs } from "./components/Jobs.js";
+import { Sessions } from "./components/Sessions.js";
+import type { HostStatus } from "./host-status.js";
+import { contextUsage } from "./usage.js";
 import { FloatingBall } from "./FloatingBall.js";
 import { nextBallActivity } from "./activity.js";
 import { contextReadout } from "./ball.js";
@@ -25,21 +28,10 @@ import { dockStyle, type Viewport } from "./geometry.js";
 import { useDock } from "./useDock.js";
 import "./shell.css";
 
-type Theme = "dark" | "light";
-
 const STORAGE = {
   open: "cell.panel",
-  tab: "cell.tab",
-  theme: "cell.theme"
+  tab: "cell.tab"
 } as const;
-
-function readTheme(): Theme {
-  try {
-    return localStorage.getItem(STORAGE.theme) === "light" ? "light" : "dark";
-  } catch {
-    return "dark";
-  }
-}
 
 function readOpen(): boolean {
   try {
@@ -83,6 +75,9 @@ function useViewport(): Viewport {
 
 export type CellShellProps = {
   config?: Config;
+  /** The document theme; the page owns it and the settings tab renders it. */
+  theme: Theme;
+  onTheme: (theme: Theme) => void;
   catalog?: Catalog;
   chat: {
     sessionId: string;
@@ -91,6 +86,8 @@ export type CellShellProps = {
     /** The host's per-session flag; `undefined` until the page has sampled it. */
     running?: boolean;
     onSend: (text: string) => Promise<void>;
+    /** Admit one picture into the cell; the page owns the transport. */
+    onAttach: (file: File, name?: string) => Promise<ToolImage>;
     onStop: () => void;
     /** Continue the stopped turn instead of starting a new one. */
     onResume: () => void;
@@ -106,6 +103,8 @@ export type CellShellProps = {
     jobs: JobSummary[];
     /** Shell foreground budget, shown in the empty state. */
     foregroundSeconds: number;
+    /** Read one job log tail; the page owns the transport. */
+    onJobOutput: (id: string, offset?: number) => Promise<JobOutput>;
     onStop: (id: string) => Promise<void>;
     onClear: () => Promise<void>;
   };
@@ -127,18 +126,12 @@ export type CellShellProps = {
 export function CellShell(props: CellShellProps) {
   const [open, setOpen] = useState(readOpen);
   const [tab, setTab] = useState<ShellTab>(readTab);
-  const [theme, setTheme] = useState<Theme>(readTheme);
   const [focusJob, setFocusJob] = useState<string | undefined>(undefined);
   const [mounted, setMounted] = useState(false);
   const viewport = useViewport();
   const dock = useDock(useCallback(() => setOpen((current) => !current), []));
 
   useEffect(() => setMounted(true), []);
-
-  useLayoutEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    write(localStorage, STORAGE.theme, theme);
-  }, [theme]);
 
   useEffect(() => write(sessionStorage, STORAGE.open, String(open)), [open]);
   useEffect(() => write(sessionStorage, STORAGE.tab, tab), [tab]);
@@ -218,6 +211,7 @@ export function CellShell(props: CellShellProps) {
             running={props.chat.running}
             active={open && tab === "chat"}
             onSend={props.chat.onSend}
+            onAttach={props.chat.onAttach}
             onStop={props.chat.onStop}
             onResume={props.chat.onResume}
             onOpenJob={openJob}
@@ -237,6 +231,7 @@ export function CellShell(props: CellShellProps) {
             jobs={props.jobs.jobs}
             active={open && tab === "jobs"}
             foregroundSeconds={props.jobs.foregroundSeconds}
+            onJobOutput={props.jobs.onJobOutput}
             {...(focusJob === undefined ? {} : { focusId: focusJob })}
             onFocusConsumed={() => setFocusJob(undefined)}
             onStop={props.jobs.onStop}
@@ -248,8 +243,8 @@ export function CellShell(props: CellShellProps) {
           <SettingsPane
             config={props.config}
             catalog={props.catalog}
-            theme={theme}
-            onTheme={setTheme}
+            theme={props.theme}
+            onTheme={props.onTheme}
             onSave={props.onSaveModel}
             onFollowDefault={props.onFollowDefault}
             onSaveDefaults={props.onSaveDefaults}

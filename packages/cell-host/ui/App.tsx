@@ -1,9 +1,19 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  CellShell,
+  hostStatus,
+  staleAfter,
+  type HealthSample,
+  type StaleReason,
+  type Theme
+} from "@softlet/shell";
+import {
+  attachImage,
   clearJobs as clearJobsRequest,
   followDefault as followDefaultRequest,
   getCatalog,
   getJobs,
+  getJobOutput,
   getJson,
   postJson,
   stopJob as stopJobRequest,
@@ -24,9 +34,7 @@ import {
   type SessionSummary,
   type ToolImage
 } from "./api.js";
-import { hostStatus } from "./host-status.js";
-import { staleAfter, type HealthSample, type StaleReason } from "./stale.js";
-import { CellShell } from "./shell/CellShell.js";
+import { applyTheme, readTheme, saveTheme } from "./theme.js";
 
 function itemOf(record: Record<string, unknown>): Item | undefined {
   const kind = record.kind;
@@ -104,6 +112,8 @@ function isImage(value: unknown): value is ToolImage {
 
 export function App() {
   const [config, setConfig] = useState<Config | undefined>(undefined);
+  /** The document theme; the page owns it and the shell renders the control. */
+  const [theme, setTheme] = useState<Theme>(readTheme);
   const [catalog, setCatalog] = useState<Catalog | undefined>(undefined);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [current, setCurrent] = useState("");
@@ -124,6 +134,11 @@ export function App() {
   /** When the reader asked for a restart, so the shell can say it is in flight. */
   const [restartingSince, setRestartingSince] = useState<number | undefined>(undefined);
   const [now, setNow] = useState(() => Date.now());
+
+  useLayoutEffect(() => {
+    applyTheme(theme);
+    saveTheme(theme);
+  }, [theme]);
 
   const refreshSessions = useCallback(async () => {
     const body = await getJson<{ current?: string; sessions?: SessionSummary[] }>("/api/sessions").catch(() => undefined);
@@ -425,6 +440,8 @@ export function App() {
 
       <CellShell
         config={config}
+        theme={theme}
+        onTheme={setTheme}
         catalog={catalog}
         chat={{
           sessionId: current,
@@ -432,6 +449,7 @@ export function App() {
           streaming,
           running,
           onSend: send,
+          onAttach: attachImage,
           onStop: stop,
           onResume: resume
         }}
@@ -445,6 +463,7 @@ export function App() {
         jobs={{
           jobs,
           foregroundSeconds: jobForegroundSeconds,
+          onJobOutput: getJobOutput,
           onStop: stopJob,
           onClear: clearJobs
         }}

@@ -8,7 +8,7 @@
 
 ```text
 <cell>/
-  packages/        # 唯一源码实体：kernel、planner、session、cell-host
+  packages/        # 唯一源码实体：kernel、planner、session、cell-host、shell
   dist/            # 唯一产物根；一个目录一个包，可随时删除重建
   data/            # 记忆：会话与附件，明文
   node_modules/    # 依赖；平铺的真实文件，@softlet/* 是 cell 内相对链接
@@ -83,6 +83,8 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
   指定产物位置；启动器不认识 `tsc`，也不认识 Vite。
 - 默认产物落到 `dist/<包名>/`；`dist/<包名>/package.json` 保留包名，`exports` 指向编译后的入口。
 - `cell-host` 的 `build` 先 `tsc` 再 `vite build`，外壳落到 `dist/cell-host/shell/`。
+- `shell` 是源码包：没有独立产物，页面把它的源码打进同一个 bundle（`dist/cell-host/shell/`），
+  Vite 与 TypeScript 各自通过 alias / `paths` 指向 `packages/shell/src`。
 - `node_modules/@softlet/*` 在 `pnpm install` 后指向 `packages/*`；`start.js` 启动时把它们重指到
   `../../dist/*`，Node 因此加载产物而不是源码。两种链接都在 cell 内，复制后都能用。
 - 源码比产物新即重建；构建失败时错误进入 `.softlet/run.log`，进程以非零码退出。

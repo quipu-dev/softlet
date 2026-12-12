@@ -4,7 +4,7 @@ description: 回合运行中在过程行下方显示模型已工作时长，结�
 
 # turn clock
 
-入口：`packages/cell-host/ui/components/Turn.tsx` 的 `RunningClock`；格式化在 `transcript.ts` 的 `formatElapsed`。
+入口：`packages/shell/src/components/Turn.tsx` 的 `RunningClock`；格式化在 `transcript.ts` 的 `formatElapsed`。
 
 - 计时从用户消息的时间起算，包含首 token 之前的等待；起点由 `Turn.startedAt` 提供。
 - 只在宿主确认本轮仍在运行（`streaming` 或 `running === true`）时出现；刷新页面不会给已完成回合补一段假计时。

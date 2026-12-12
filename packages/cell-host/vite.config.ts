@@ -8,6 +8,25 @@ export default defineConfig({
   root: resolve(import.meta.dirname, "ui"),
   base: "/",
   plugins: [react()],
+  // The shell is a source package: the page bundles it, so the browser keeps
+  // one artifact and one React. TypeScript resolves the same specifier through
+  // `tsconfig.ui.json` paths.
+  resolve: {
+    alias: {
+      "@softlet/shell": resolve(import.meta.dirname, "../shell/src/index.ts")
+    }
+  },
+  // The source package lives outside the Vite root; allow the workspace.
+  server: {
+    fs: {
+      allow: [resolve(import.meta.dirname, "../..")]
+    },
+    // `pnpm dev:shell` runs on its own port; the host keeps the cell's API.
+    proxy: {
+      "/api": "http://127.0.0.1:4319",
+      "/health": "http://127.0.0.1:4319"
+    }
+  },
   build: {
     // Relative to this file, not to the shell that ran the build: a manual
     // `vite build` from anywhere must land in the same artifact root.

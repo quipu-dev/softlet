@@ -4,7 +4,7 @@ description: 浮球用四段全弧显示工作、未读、任务与宿主状态
 
 # 浮球
 
-入口：`packages/cell-host/ui/shell/FloatingBall.tsx`、`ball.ts`、`activity.ts`；状态由 `CellShell.tsx` 从回合、上下文和宿主状态推导。
+入口：`packages/shell/src/FloatingBall.tsx`、`ball.ts`、`activity.ts`；状态由 `CellShell.tsx` 从回合、上下文和宿主状态推导。
 
 - 固定 48px 的扁平面：外圈就是球的边界，没有阴影、渐变、图标和角标。
 - 外圈分成四个固定 90° 扇区：左上工作、右上宿主、右下未读、左下任务；未点亮的扇区显示空态色，四段各占 25%，不互相覆盖。

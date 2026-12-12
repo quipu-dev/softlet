@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { getJobOutput, type JobSummary } from "../api.js";
+import type { JobOutput, JobSummary } from "../types.js";
 import { isJobRunning, jobCounts, jobDetail, jobStatusLabel, sortJobs } from "../jobs.js";
 
 /** How long an armed stop / clear waits for its confirming press. */
@@ -23,6 +23,8 @@ export function Jobs(props: {
   /** A job the reader asked to see from the transcript; consumed once. */
   focusId?: string;
   onFocusConsumed?: () => void;
+  /** Read one job log tail; the page owns the transport. */
+  onJobOutput: (id: string, offset?: number) => Promise<JobOutput>;
   onStop: (id: string) => Promise<void>;
   onClear: () => Promise<void>;
 }) {
@@ -72,7 +74,7 @@ export function Jobs(props: {
     let alive = true;
     let timer: number | undefined;
     const load = async (): Promise<void> => {
-      const body = await getJobOutput(expanded).catch(() => undefined);
+      const body = await props.onJobOutput(expanded).catch(() => undefined);
       if (!alive || body === undefined) return;
       setOutput({ id: expanded, text: body.text, bytes: body.bytes, truncated: body.truncated });
     };

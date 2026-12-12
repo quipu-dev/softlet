@@ -4,7 +4,7 @@ description: 按回合统计 token 与费用，浮层显示累计用量
 
 # usage
 
-入口：`packages/cell-host/ui/usage.ts`、`packages/cell-host/ui/shell/UsageBar.tsx`；桶由内核保留（ADR-0037）。
+入口：`packages/shell/src/usage.ts`、`packages/shell/src/UsageBar.tsx`；桶由内核保留（ADR-0037）。
 
 - 每轮把 provider 返回的用量累加；页面在浮层显示本轮与累计。
 - 没有声明 `contextWindow` 时不给占用率；不按年龄裁剪历史。

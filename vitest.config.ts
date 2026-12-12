@@ -8,7 +8,8 @@ export default defineConfig({
     alias: {
       "@softlet/kernel": fileURLToPath(new URL("./packages/kernel/src/index.ts", import.meta.url)),
       "@softlet/planner": fileURLToPath(new URL("./packages/planner/src/index.ts", import.meta.url)),
-      "@softlet/session": fileURLToPath(new URL("./packages/session/src/index.ts", import.meta.url))
+      "@softlet/session": fileURLToPath(new URL("./packages/session/src/index.ts", import.meta.url)),
+      "@softlet/shell": fileURLToPath(new URL("./packages/shell/src/index.ts", import.meta.url))
     }
   },
   test: {

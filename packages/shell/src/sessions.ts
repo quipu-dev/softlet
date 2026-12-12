@@ -5,7 +5,7 @@
  * is stored under. Both are searched, case-insensitively; an empty query keeps
  * everything, so the list never depends on the field having focus.
  */
-import type { SessionSummary } from "./api.js";
+import type { SessionSummary } from "./types.js";
 
 /**
  * One line about the sessions this build cannot read. It states what happened

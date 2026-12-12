@@ -14,8 +14,8 @@ pnpm dev                 # the same host from source (tsx), no build
 ```
 
 Layout, manifest, build and runtime contract: [docs/cell-v2.md](docs/cell-v2.md).
-`packages/` holds every source (agent kernel, planner, session log, cell host and
-its shell); `dist/` is the artifact root; `data/` is memory. There is no `app/`
+`packages/` holds every source (agent kernel, planner, session log, cell host
+and the shell package); `dist/` is the artifact root; `data/` is memory. There is no `app/`
 directory and no instance manager — the folder is the software.
 
 ## What you can do

@@ -4,7 +4,7 @@ description: 多会话切换、按标题搜索、二次确认删除
 
 # sessions
 
-入口：`packages/cell-host/src/history.ts`、`packages/cell-host/ui/components/Sessions.tsx`；记录在 `data/` 下的会话 JSONL。
+入口：`packages/cell-host/src/history.ts`、`packages/shell/src/components/Sessions.tsx`；记录在 `data/` 下的会话 JSONL。
 
 - 一个 cell 多个会话，显式切换；切换不改变源码。
 - 首条用户消息落盘时自动取名（折叠空白后的前 20 个码点）。

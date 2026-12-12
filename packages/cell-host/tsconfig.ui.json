@@ -9,7 +9,11 @@
     "noUncheckedIndexedAccess": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    "baseUrl": ".",
+    "paths": {
+      "@softlet/shell": ["../shell/src/index.ts"]
+    }
   },
   "include": ["ui/**/*.ts", "ui/**/*.tsx"]
 }

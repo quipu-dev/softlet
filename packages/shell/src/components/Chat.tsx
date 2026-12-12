@@ -1,5 +1,5 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import { attachImage, type Item, type ToolImage } from "../api.js";
+import type { Item, ToolImage } from "../types.js";
 import { groupTurns } from "../transcript.js";
 import { usePersistentState } from "../hooks/usePersistentState.js";
 import { isNearBottom } from "../scroll.js";
@@ -13,6 +13,8 @@ export function Chat(props: {
   running?: boolean;
   active: boolean;
   onSend: (text: string, images?: ToolImage[]) => Promise<void>;
+  /** Admit one picture into the cell; the page owns the transport. */
+  onAttach: (file: File, name?: string) => Promise<ToolImage>;
   onStop: () => void;
   /** Continue the stopped turn the reader is looking at. */
   onResume: () => void;
@@ -85,7 +87,7 @@ export function Chat(props: {
     setAttachError(undefined);
     try {
       for (const file of pictures) {
-        const image = await attachImage(file, file.name);
+        const image = await props.onAttach(file, file.name);
         setPending((current) => [...current, image]);
       }
     } catch (error) {
