@@ -134,6 +134,8 @@ export class SessionFile {
   readonly path: string;
   #records?: SessionRecord[];
   #eventIds?: Set<string>;
+  /** File size the cache was built from, so another writer can be noticed. */
+  #size = -1;
   #torn = 0;
   /** A crash left the last line without a newline; the next append starts fresh. */
   #tailBroken = false;
@@ -151,6 +153,29 @@ export class SessionFile {
   records(): SessionRecord[] {
     if (this.#records === undefined) this.#load();
     return [...(this.#records ?? [])];
+  }
+
+  /**
+   * Adopt records another writer appended to this file.
+   *
+   * Two generations can share one log: a process that is leaving finishes a
+   * turn while its successor has already cached the file, and without this the
+   * successor would serve a transcript missing exactly the answer being
+   * written. The log is append-only, so a full re-read is safe; a file that has
+   * not grown costs one `stat`.
+   */
+  refresh(): void {
+    if (this.#records === undefined) {
+      this.#load();
+      return;
+    }
+    let size = -1;
+    try {
+      size = statSync(this.path).size;
+    } catch {
+      return;
+    }
+    if (size !== this.#size) this.#load();
   }
 
   /** Title lives in the record stream so the header stays immutable. */
@@ -173,7 +198,9 @@ export class SessionFile {
     };
     if (options.eventId !== undefined) record.eventId = options.eventId;
 
-    appendFileSync(this.path, `${this.#tailBroken ? "\n" : ""}${JSON.stringify(record)}\n`);
+    const line = `${this.#tailBroken ? "\n" : ""}${JSON.stringify(record)}\n`;
+    appendFileSync(this.path, line);
+    this.#size += Buffer.byteLength(line);
     this.#tailBroken = false;
     records.push(record);
     this.#eventIds?.add(record.eventId ?? "");
@@ -235,6 +262,12 @@ export class SessionFile {
     this.#records = records;
     this.#eventIds = eventIds;
     this.#torn = torn;
+    // What the cache was built from; `refresh` compares against it.
+    try {
+      this.#size = statSync(this.path).size;
+    } catch {
+      this.#size = 0;
+    }
   }
 }
 

@@ -66,17 +66,27 @@ export function historyItems(records: SessionRecord[]): HistoryItem[] {
   let batch: string[] = [];
   /** Results still waiting for the `message/tool` that names them, in order. */
   const unnamed: HistoryItem[] = [];
+  /**
+   * The last answer text this projection emitted. A finished assistant message
+   * and the turn's final `turn/assistant` carry the same words; the transcript
+   * shows them once. Scoped to one turn, so two turns may answer identically.
+   */
+  let lastAnswer = "";
 
   for (const record of records) {
     if (record.type === "turn/start") {
       resumed = false;
       batch = [];
+      lastAnswer = "";
       continue;
     }
     if (record.type === "turn/resume") {
       resumed = true;
       continue;
     }
+    // Older logs may have a prompt without `turn/start`; the prompt still
+    // marks a new turn, so a repeated answer is not swallowed as a duplicate.
+    if (record.type === "turn/user") lastAnswer = "";
     if (record.type === "assistant/partial") {
       const key = typeof record.data.draftId === "string" ? record.data.draftId : "";
       if (key === "" || finished.has(key)) continue;
@@ -119,12 +129,30 @@ export function historyItems(records: SessionRecord[]): HistoryItem[] {
     }
 
     // Reasoning rides on the finished message; the reader sees it before the
-    // answer, the same way it appeared while the turn was running. This holds
-    // even when the message itself has no history item of its own.
+    // answer, the same way it appeared while the turn was running.
     if (record.type === "message/assistant") {
       const reasoning = typeof record.data.reasoning === "string" ? record.data.reasoning : "";
       if (reasoning !== "") items.push({ kind: "thinking", text: reasoning, time: record.time });
+      // The message's own text used to reach the transcript only through the
+      // turn's final `turn/assistant`; text spoken between two tool calls had
+      // no carrier at all and vanished on reload. Every message speaks once.
+      const text = typeof record.data.text === "string" ? record.data.text : "";
+      if (text.trim() !== "") {
+        items.push({ kind: "assistant", text, time: record.time });
+        lastAnswer = text;
+      }
       batch = batchIds(record.data.toolCalls);
+      continue;
+    }
+    // A turn that was cut off has no `turn/assistant`; when it does have one it
+    // repeats the last message, which is already above.
+    if (record.type === "turn/assistant") {
+      const text = typeof record.data.text === "string" ? record.data.text : "";
+      if (text !== "" && text !== lastAnswer) {
+        items.push({ kind: "assistant", text, time: record.time });
+        lastAnswer = text;
+      }
+      continue;
     }
     // The results are written together first, then the messages that name them:
     // pair them in order, preferring the same tool name. A record that already
@@ -182,10 +210,6 @@ function historyItem(record: SessionRecord): HistoryItem | undefined {
       if (text === "" && images === undefined) return undefined;
       return { kind: "user", text, time, ...(images === undefined ? {} : { images }) };
     }
-    case "turn/assistant":
-      return typeof record.data.text === "string" && record.data.text !== ""
-        ? { kind: "assistant", text: record.data.text, time }
-        : undefined;
     case "tool/call":
       return {
         kind: "tool",

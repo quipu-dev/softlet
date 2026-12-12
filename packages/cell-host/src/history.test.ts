@@ -28,12 +28,47 @@ describe("history projection", () => {
     expect(items[0]).toMatchObject({ text: "想一下", draft: true });
   });
 
-  it("drops a draft once its message is written", () => {
+  it("shows the message once, and drops the draft it replaced", () => {
     const items = historyItems([
       record("assistant/partial", { draftId: "r:0", text: "半截", thinking: "" }, 1),
       record("message/assistant", { text: "完整答案", draftId: "r:0" }, 2)
     ]);
-    expect(items.map((item) => item.kind)).toEqual([]);
+    expect(items.map((item) => item.kind)).toEqual(["assistant"]);
+    expect(items[0]).toMatchObject({ text: "完整答案" });
+    expect(items[0]?.draft).toBeUndefined();
+  });
+
+  it("keeps what the model said between two tool calls", () => {
+    // This is the text a reload used to lose: it only ever existed in the
+    // message, and the projection showed a message only through its turn.
+    const items = historyItems([
+      record("message/assistant", { text: "先看目录" }, 1),
+      record("tool/call", { name: "shell", arguments: { command: "ls" } }, 2),
+      record("tool/result", { name: "shell", ok: true, preview: "a b" }, 3),
+      record("message/assistant", { text: "目录里有 a 和 b" }, 4),
+      record("turn/assistant", { text: "目录里有 a 和 b" }, 5)
+    ]);
+    expect(items.map((item) => item.kind)).toEqual(["assistant", "tool", "tool", "assistant"]);
+    expect(items.map((item) => item.text ?? item.preview)).toEqual(["先看目录", undefined, "a b", "目录里有 a 和 b"]);
+  });
+
+  it("shows an interrupted turn's answer even without turn/assistant", () => {
+    const items = historyItems([
+      record("message/assistant", { text: "写到一半", draftId: "r:0" }, 1),
+      record("message/notice", { text: "这一轮已停止" }, 2)
+    ]);
+    expect(items.map((item) => item.kind)).toEqual(["assistant", "notice"]);
+    expect(items[0]).toMatchObject({ text: "写到一半" });
+  });
+
+  it("does not swallow an identical answer in the next turn", () => {
+    const items = historyItems([
+      record("turn/start", { turnId: "t1" }, 1),
+      record("turn/assistant", { text: "好的" }, 2),
+      record("turn/start", { turnId: "t2" }, 3),
+      record("turn/assistant", { text: "好的" }, 4)
+    ]);
+    expect(items.map((item) => item.text)).toEqual(["好的", "好的"]);
   });
 
   it("keeps a later draft when an earlier message finished", () => {
@@ -44,8 +79,9 @@ describe("history projection", () => {
       record("tool/result", { name: "write", ok: true, preview: "ok" }, 4),
       record("assistant/partial", { draftId: "r:1", text: "新", thinking: "" }, 5)
     ]);
-    expect(items.map((item) => item.kind)).toEqual(["tool", "tool", "assistant"]);
-    expect(items[2]).toMatchObject({ text: "新", draft: true });
+    expect(items.map((item) => item.kind)).toEqual(["assistant", "tool", "tool", "assistant"]);
+    expect(items[0]).toMatchObject({ text: "旧答案" });
+    expect(items[3]).toMatchObject({ text: "新", draft: true });
   });
 
   it("survives a turn that stopped mid-stream", () => {

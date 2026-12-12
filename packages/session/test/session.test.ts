@@ -224,6 +224,25 @@ describe("format boundary", () => {
     ]);
   });
 
+  it("adopts records another writer appended after it cached the file", () => {
+    // Two generations can share one log while a turn is finishing; the
+    // survivor must not serve a transcript without the other's records.
+    const dir = instance();
+    const first = createSession(dir, "demo", { id: "sess-shared" });
+    first.append("turn/start", { turnId: "t1", text: "开始" });
+    expect(first.records()).toHaveLength(1);
+
+    const second = openSession(dir, "sess-shared");
+    second.append("turn/assistant", { text: "上一个进程写的答案" });
+    expect(first.records().some((record) => record.type === "turn/assistant")).toBe(false);
+
+    first.refresh();
+    expect(first.records().at(-1)).toMatchObject({ type: "turn/assistant" });
+    // Its own appends keep landing after the adopted ones.
+    first.append("turn/end", { turnId: "t1", status: "completed" });
+    expect(first.records().map((record) => record.type)).toEqual(["turn/start", "turn/assistant", "turn/end"]);
+  });
+
   it("starts a new session past an unreadable current one, and keeps the old file listed", () => {
     const dir = instance();
     const path = raw(dir, "sess-future", {

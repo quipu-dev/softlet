@@ -125,9 +125,16 @@ for (const summary of listSessions(dataDir)) {
 
 /** The session a request names, or the current one when it names none. */
 function sessionOf(id: unknown): SessionFile {
-  if (typeof id !== "string" || id === "") return session;
+  if (typeof id !== "string" || id === "") {
+    session.refresh();
+    return session;
+  }
   const known = sessions.get(id);
-  if (known !== undefined) return known;
+  if (known !== undefined) {
+    // Another generation may have appended after this one cached the file.
+    known.refresh();
+    return known;
+  }
   try {
     return register(openSession(dataDir, id));
   } catch (error) {
@@ -461,6 +468,9 @@ async function reclaimInterruptedTurns(): Promise<void> {
       console.warn(`[cell] cannot open session ${summary.id}: ${error instanceof Error ? error.message : String(error)}`);
       continue;
     }
+    // A generation that was still leaving may have appended after this one
+    // cached the file; recovery has to judge the log on disk, not the cache.
+    file.refresh();
 
     let turn = lastTurn(file.records());
     if (turn === undefined) continue;
