@@ -67,3 +67,4 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 - 开子 cell 时不要复制父代的 `config.json`，也不要给子代写 `model`；让它跟随本机默认（见 `machines/`），否则子代可能被悄悄 pin 到官方端点。
 - 子代是 peer：`cell:new` 复制出独立的一份，身份由它自己的 `agent.json` 决定，初始提交是它的基线。修复在外部完成——读源码改好，或 `git checkout -- <file>` 回到基线。
 - 能力变化与 `catalog/` 同一次提交：加、删、改一个能力，就加、删、改对应文件；不建索引、不做 lint、不写跨分支指针。
+- 迁移能力前读 `docs/horizontal-migration.md`。
