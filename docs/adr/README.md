@@ -64,3 +64,4 @@
 | [0056](0056-floating-ball-four-sector.md) | 浮球改为四段全弧的扁平仪表 | 已接受 |
 | [0057](0057-shell-package-boundary.md) | 外壳独立成包，主题归页面 | 已接受 |
 | [0058](0058-forced-restart-resume.md) | 主动重启有独立的续跑预算，通知说明中断原因 | 已接受 |
+| [0059](0059-machine-agents-instructions.md) | 机器级 `AGENTS.md` 先于 cell 自己的约定进入提示词 | 已接受 |

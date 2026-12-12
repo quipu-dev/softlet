@@ -56,6 +56,7 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 - `App.tsx` 的 `.stage` 要能随时被整个换掉：里面不放 harness 的自述（名字、版本、使用说明、欢迎屏），那些属于设置页；空着的正文才是可改的正文。
 - 端口在 `config.json`（gitignored），`agent.json` 只放身份与入口契约；保存设置不会脏工作树。
 - 模型默认值在文件夹外：`<home>/.config/softlet/models.json`（服务与模型目录）与 `settings.json`（默认 provider/model/thinkingLevel）。cell 的 `config.json` 只放**完整** pin；没有 `model` 就跟随本机默认，半截的 pin 视为错误。
+- 机器级约定在 `<home>/.config/softlet/AGENTS.md`：它先于 cell 自己的 `AGENTS.md` 进入系统提示词，随会话冻结；改动要重载提示词或新会话才生效。
 - 写进去就是当前状态：改 `packages/` 直接生效，写错了再改。
 - 改完 `packages/` 用 `apply` 生效（对话里让 agent 调，或 `POST /api/apply`）；它重建产物并把构建日志返回。页面不自动刷新，只在界面里提示「界面已更新」，由使用者点刷新。
 - 后台任务归宿主：`job` 跨回合存在，`shell` 默认在前台等 60 秒、超过就转后台并返回 `jobId`；浮层的「任务」tab 看输出/停止，重启会结束它们；模型要结果用 `job wait`，不要 `sleep` 轮询。

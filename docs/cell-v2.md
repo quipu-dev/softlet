@@ -94,7 +94,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 ## 提示词与工具
 
 系统提示词按段拼装，并在会话首次运行时冻结成一条 `session/prompt` 记录：之后每轮原样重发，
-不再重读 `AGENTS.md`。会话中途的改动要显式 `POST /api/system/reload` 才生效（设置页“项目指令”
+不再重读磁盘上的项目指令。会话中途的改动要显式 `POST /api/system/reload` 才生效（设置页“项目指令”
 里有按钮，并写明下一轮会重读整段历史）。这样做是因为提示词是请求的第一个 token，改写它会让
 前缀缓存整段失效。
 
@@ -106,8 +106,12 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 | `tools` | 每个工具一行，从工具定义生成 |
 | `rules` | 每工具的规则 + 通用规则，去重 |
 | `cell` | 名字、根目录、入口、记忆目录（来自 `agent.json`） |
-| `project` | `AGENTS.md` 包成 `<project_instructions path="AGENTS.md">` |
+| `machine` | `<home>/.config/softlet/AGENTS.md` 包成 `<machine_instructions path="…">`；机器级约定 |
+| `project` | cell 自己的 `AGENTS.md` 包成 `<project_instructions path="AGENTS.md">` |
 | `docs` | 契约与决策记录的路径，以及“什么时候读” |
+
+两处项目指令各读各的文件，各自上限 40k 字符；文件不存在时整段省略。`machine` 先于 `project`
+出现：通用约定在前，cell 自己的约定在后。提示词不强制冲突时的优先级，只固定这个顺序。
 
 除 `preamble` 外每段都有同名标签，段与段之间空一行；提示词因此可以逐段替换与 diff。
 工具清单以 `packages/cell-host/src/tools.ts` 的 `CELL_TOOL_NAMES` 为准；`/health.tools`、

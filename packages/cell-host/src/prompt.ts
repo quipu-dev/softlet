@@ -5,10 +5,13 @@
  * Tool semantics come from `tools.ts` and the cell's identity comes from
  * `agent.json`, so the prompt cannot drift from what the model can actually do.
  * `AGENTS.md` is a project section, not the preamble — it is the cell's own
- * convention, and it is loaded as project instructions.
+ * convention, and it is loaded as project instructions. The machine's
+ * `<home>/.config/softlet/AGENTS.md` is loaded first, so conventions shared by
+ * every cell do not have to be copied into each one.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { configHome } from "./machine.js";
 import { CELL_TOOL_NAMES, TOOL_PROMPTS } from "./tools.js";
 
 export type PromptInput = {
@@ -16,6 +19,8 @@ export type PromptInput = {
   name: string;
   /** Tools the model is offered; defaults to every declared tool. */
   tools?: readonly string[];
+  /** The machine config directory; tests pass a temp one instead of the real home. */
+  configHome?: string;
 };
 
 export type Sections = Record<string, string>;
@@ -56,7 +61,13 @@ export function buildSections(input: PromptInput): Sections {
     "- 界面：由入口和源码决定；不要假设一定存在浏览器外壳或某个固定的页面文件。"
   ].join("\n");
 
-  const convention = readConvention(input.cellRoot);
+  const machinePath = join(input.configHome ?? configHome(), "AGENTS.md");
+  const machine = readInstructions(machinePath);
+  if (machine !== "") {
+    sections.machine = `<machine_instructions path="${machinePath}">\n${machine}\n</machine_instructions>`;
+  }
+
+  const convention = readInstructions(join(input.cellRoot, "AGENTS.md"));
   if (convention !== "") {
     sections.project = `<project_instructions path="AGENTS.md">\n${convention}\n</project_instructions>`;
   }
@@ -117,9 +128,9 @@ function readManifest(cellRoot: string): { entry?: string; data?: string } {
   }
 }
 
-function readConvention(cellRoot: string): string {
+function readInstructions(path: string): string {
   try {
-    const text = readFileSync(join(cellRoot, "AGENTS.md"), "utf8").trim();
+    const text = readFileSync(path, "utf8").trim();
     return text.length > MAX_CONVENTION ? `${text.slice(0, MAX_CONVENTION)}\n…（已截断）` : text;
   } catch {
     return "";
