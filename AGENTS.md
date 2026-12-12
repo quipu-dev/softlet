@@ -52,7 +52,7 @@ pnpm cell:detach <dir>                   # 复制到别处、遮住仓库、证�
 ## 房子规矩
 
 - 界面分两层。用户说「页面」默认指 `App.tsx` 的 `.stage` 正文，不是浮层里的第四个 tab；只有用户说「浮层 / 面板 / tab」时才去 `packages/shell/src/`。
-- 前端依赖单向：`cell-host/ui` 可以 import `@softlet/shell`，反过来不行。主题归页面（`data-theme` + `theme.ts`），shell 只渲染控件；调色板只在 `ui/tokens.css` 定义，shell 的样式只消费变量。边界由 `packages/shell/src/boundary.test.ts` 锁住。
+- 前端依赖单向：`cell-host/ui` 可以 import `@softlet/shell`，反过来不行。主题归页面（`data-theme` + `theme.ts`），shell 只渲染控件；调色板只在 `ui/tokens.css` 定义，shell 的样式只消费变量。边界由 `packages/shell/src/boundary.test.ts` 与 `packages/cell-host/src/boundary.test.ts` 锁住：前者管 shell 不反向依赖页面，后者管宿主侧（`src/`，Node）与页面侧（`ui/`，浏览器）互不越界，浏览器依赖也不再挂在宿主清单上。
 - `App.tsx` 的 `.stage` 要能随时被整个换掉：里面不放 harness 的自述（名字、版本、使用说明、欢迎屏），那些属于设置页；空着的正文才是可改的正文。
 - 端口在 `config.json`（gitignored），`agent.json` 只放身份与入口契约；保存设置不会脏工作树。
 - 模型默认值在文件夹外：`<home>/.config/softlet/models.json`（服务与模型目录）与 `settings.json`（默认 provider/model/thinkingLevel）。cell 的 `config.json` 只放**完整** pin；没有 `model` 就跟随本机默认，半截的 pin 视为错误。
