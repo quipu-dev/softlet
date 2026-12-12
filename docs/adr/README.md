@@ -61,3 +61,4 @@
 | [0053](0053-session-format-identity.md) | 会话格式用 ULID 身份，不保证跨格式可读 | 已接受 |
 | [0054](0054-host-owned-background-jobs.md) | 后台任务归宿主，前台 60 秒后转后台 | 已接受 |
 | [0055](0055-kernel-is-a-fork.md) | 内核是 fork，上游是 donor，不再保证字节一致 | 已接受 |
+| [0056](0056-floating-ball-four-sector.md) | 浮球改为四段全弧的扁平仪表 | 已接受 |

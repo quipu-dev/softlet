@@ -25,8 +25,8 @@ export function nextBallActivity(
 ): BallActivity {
   return {
     working,
-    // Opening the chat is "looking"; that clears the dot. A working → idle
-    // edge while closed is a completion. Anything else keeps the dot.
+    // Opening the chat is "looking"; that clears the sector. A working → idle
+    // edge while closed is a completion. Anything else keeps the sector lit.
     unseen: looking ? false : previous.unseen || (previous.working && !working)
   };
 }

@@ -15,74 +15,106 @@
   width: 48px;
   height: 48px;
   border-radius: 50%;
-  border: 1px solid var(--line);
-  background: var(--card);
+  border: 0;
+  background: var(--ball-surface);
   color: var(--fg);
   cursor: grab;
   display: grid;
   place-items: center;
-  box-shadow: var(--shadow);
   pointer-events: auto;
   touch-action: none;
   user-select: none;
   z-index: 2;
-  transition: box-shadow 140ms ease, transform 140ms ease, border-color 140ms ease;
+  transition: background 140ms ease;
 }
 
-.cell-ball:hover { transform: translateY(-1px); }
-.cell-ball:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.cell-ball[data-open="true"] {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent), var(--shadow);
+@media (hover: hover) {
+  .cell-ball:hover { background: var(--ball-surface-hover); }
 }
+.cell-ball:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.cell-ball[data-open="true"] { outline: 2px solid var(--accent); outline-offset: 3px; }
 .cell-ball[data-dragging="true"] {
   cursor: grabbing;
   transform: scale(1.04);
   transition: none;
 }
-.cell-ball svg { width: 22px; height: 22px; }
 
-/* A running turn gets a thin rotating ring and a breathing icon: motion that
-   reads as "busy" from across the page, without changing the ball's shape. */
-.cell-ball[data-working="true"] {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-}
-.cell-ball[data-working="true"]::before {
-  content: "";
+/* The ring is the ball's border: four fixed 90° sectors over an empty base.
+   Work and jobs share one breathing rhythm; host trouble pulses only while a
+   restart is in flight. Colors, not gaps, mark the boundaries. */
+.cell-ball-ring {
   position: absolute;
-  inset: -5px;
-  border-radius: 50%;
-  border: 2px solid transparent;
-  border-top-color: var(--accent);
-  border-right-color: var(--accent);
-  animation: cell-ball-spin 1.1s linear infinite;
-  pointer-events: none;
-}
-.cell-ball[data-working="true"] svg {
-  color: var(--accent);
-  animation: cell-ball-breathe 1.8s ease-in-out infinite;
-}
-
-/* A turn finished while the chat was closed. The running-jobs badge owns the
-   upper-right corner, so the completion dot sits opposite it. */
-.cell-ball-unseen {
-  position: absolute;
-  right: 5px;
-  bottom: 5px;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--ok);
-  box-shadow: 0 0 0 2px var(--card);
+  inset: -3%;
+  width: 106%;
+  height: 106%;
+  overflow: visible;
   pointer-events: none;
 }
 
-@keyframes cell-ball-spin {
-  to { transform: rotate(360deg); }
+.cell-ball-ring circle {
+  fill: none;
+  stroke-width: 4.2;
+  stroke-linecap: butt;
 }
+
+.cell-ball-base { stroke: var(--ball-empty); }
+
+.cell-ball-sector {
+  stroke-dasharray: 25 75;
+  transform-origin: 50% 50%;
+}
+.cell-ball-sector.work {
+  stroke: var(--ball-work);
+  transform: rotate(180deg);
+  animation: cell-ball-breathe 2.2s ease-in-out infinite;
+}
+.cell-ball-sector.host {
+  stroke: var(--ball-host);
+  transform: rotate(270deg);
+}
+.cell-ball-sector.host.pulse { animation: cell-ball-host-pulse 1.4s ease-in-out infinite; }
+.cell-ball-sector.unread {
+  stroke: var(--ball-unread);
+  transform: rotate(0deg);
+}
+.cell-ball-sector.jobs {
+  stroke: var(--ball-jobs);
+  transform: rotate(90deg);
+  animation: cell-ball-breathe 2.2s ease-in-out infinite;
+}
+
+.cell-ball-readout {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  line-height: 1;
+  font-weight: 650;
+  font-size: 16px;
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+.cell-ball-readout.compact { font-size: 14px; }
+.cell-ball-readout.host { color: var(--ball-host); }
+
+.cell-ball-icon {
+  width: 23px;
+  height: 23px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 @keyframes cell-ball-breathe {
+  0%, 100% { opacity: 0.58; }
+  50% { opacity: 1; }
+}
+@keyframes cell-ball-host-pulse {
   0%, 100% { opacity: 1; }
-  50% { opacity: 0.45; }
+  50% { opacity: 0.25; }
 }
 
 .cell-panel {
@@ -402,8 +434,7 @@
   .cell-ball,
   .cell-ball:hover,
   .cell-ball[data-dragging="true"] { transition: none; transform: none; }
-  .cell-ball[data-working="true"]::before,
-  .cell-ball[data-working="true"] svg { animation: none; }
+  .cell-ball-sector { animation: none !important; }
 }
 
 /* The host's one status line: a rebuild or a restart never reloads the page. */
@@ -424,27 +455,6 @@
 .cell-stale span { flex: 1; min-width: 0; }
 .cell-stale .cell-button { flex: none; }
 
-/* The ball carries the same news while the panel is closed; the panel repeats
-   it in words, because a bare coloured dot cannot be read. */
-.cell-ball[data-status]::after {
-  content: "";
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--warn);
-  box-shadow: 0 0 0 2px var(--card);
-}
-.cell-ball[data-status="live"]::after,
-.cell-ball[data-status="running"]::after { content: none; }
-.cell-ball[data-status="restarting"]::after,
-.cell-ball[data-status="stale"]::after,
-.cell-ball[data-status="offline"]::after {
-  animation: pulse 1.6s ease-in-out infinite;
-}
-
 /* The jobs tab badge: running tasks only, so it never means "finished". */
 .cell-tab-count {
   display: inline-block;
@@ -459,22 +469,4 @@
   line-height: 16px;
   text-align: center;
   vertical-align: 1px;
-}
-
-/* The ball keeps the count visible while the panel is closed. */
-.cell-ball-jobs {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 4px;
-  border: 2px solid var(--card);
-  border-radius: 9px;
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: 10px;
-  line-height: 13px;
-  text-align: center;
-  pointer-events: none;
 }

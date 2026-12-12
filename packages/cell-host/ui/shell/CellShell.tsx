@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useReducer, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
   Catalog,
@@ -13,13 +13,15 @@ import type {
 import { Chat } from "../components/Chat.js";
 import { Jobs } from "../components/Jobs.js";
 import { Sessions } from "../components/Sessions.js";
+import type { HostStatus } from "../host-status.js";
+import { contextUsage } from "../usage.js";
 import { FloatingBall } from "./FloatingBall.js";
 import { nextBallActivity } from "./activity.js";
+import { contextReadout } from "./ball.js";
 import { Overlay, type ShellTab } from "./Overlay.js";
 import { SettingsPane } from "./SettingsPane.js";
 import { UsageBar } from "./UsageBar.js";
 import { dockStyle, type Viewport } from "./geometry.js";
-import type { HostStatus } from "../host-status.js";
 import { useDock } from "./useDock.js";
 import "./shell.css";
 
@@ -166,14 +168,22 @@ export function CellShell(props: CellShellProps) {
   const runningJobs = props.jobs.jobs.filter((job) => job.status === "running" || job.status === "stopping").length;
 
   // The ball is the only surface that stays visible when the panel is closed:
-  // a turn in flight makes it move, and a turn that ends while the chat is not
-  // on screen leaves a dot until the reader opens the chat.
+  // a turn in flight breathes its sector, and a turn that ends while the chat
+  // is not on screen lights the unread sector until the reader opens it.
   const working = props.chat.streaming || props.chat.running === true;
   const looking = open && tab === "chat";
   const [activity, reflectActivity] = useReducer(nextBallActivity, { working, unseen: false });
   useEffect(() => {
     reflectActivity({ working, looking });
   }, [working, looking]);
+
+  // The ball's centre reads the newest request, not cumulative spend: it
+  // answers "how much room is left" at a glance. The scan starts at the tail.
+  const context = useMemo(
+    () => contextUsage(props.chat.items, props.config?.contextWindow),
+    [props.chat.items, props.config?.contextWindow]
+  );
+  const contextText = contextReadout(context);
 
   if (!mounted) return null;
 
@@ -187,6 +197,7 @@ export function CellShell(props: CellShellProps) {
         working={activity.working}
         unseen={activity.unseen}
         runningJobs={runningJobs}
+        contextText={contextText}
       />
       <Overlay
         open={open}

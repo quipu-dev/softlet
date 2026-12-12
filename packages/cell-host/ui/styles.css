@@ -10,6 +10,14 @@
   --warn: #f0a35e;
   --ok: #63c48a;
   --shadow: 0 18px 50px rgb(0 0 0 / 0.32);
+  /* The floating ball is its own flat instrument: four fixed ring sectors. */
+  --ball-surface: #181f28;
+  --ball-surface-hover: #1e2631;
+  --ball-empty: #2b3442;
+  --ball-work: #5b8cff;
+  --ball-unread: #eef3fb;
+  --ball-jobs: #93a4bc;
+  --ball-host: #ff7a5c;
 }
 
 :root[data-theme="light"] {
@@ -24,6 +32,13 @@
   --warn: #b45309;
   --ok: #15803d;
   --shadow: 0 18px 50px rgb(0 0 0 / 0.16);
+  --ball-surface: #ffffff;
+  --ball-surface-hover: #eef3f9;
+  --ball-empty: #d8e0ea;
+  --ball-work: #2563eb;
+  --ball-unread: #0f1a2b;
+  --ball-jobs: #6f839f;
+  --ball-host: #d9542f;
 }
 
 * { box-sizing: border-box; }
