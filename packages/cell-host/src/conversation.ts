@@ -28,6 +28,34 @@ export function projectConversation(
   return sanitize(messages);
 }
 
+/**
+ * The half-written text the log ends on, if any. Mirrors the draft rules in
+ * {@link fromMessages}: a new turn abandons it, a finished message owns it, and
+ * an interrupted turn keeps it for the continuation.
+ */
+export function trailingDraft(records: readonly SessionRecord[]): string {
+  let draft = "";
+  for (const record of records) {
+    switch (record.type) {
+      case "assistant/partial":
+        draft += string(record.data.text);
+        break;
+      case "turn/start":
+        draft = "";
+        break;
+      case "turn/end":
+        if (string(record.data.status) !== "interrupted") draft = "";
+        break;
+      case "message/assistant":
+        draft = "";
+        break;
+      default:
+        break;
+    }
+  }
+  return draft;
+}
+
 function fromMessages(records: readonly SessionRecord[], model: string | undefined, onDrop: () => void): ConversationMessage[] {
   const messages: ConversationMessage[] = [];
   /** Text streamed since the last finished message; the turn's unfinished tail. */

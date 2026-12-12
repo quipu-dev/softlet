@@ -63,3 +63,4 @@
 | [0055](0055-kernel-is-a-fork.md) | 内核是 fork，上游是 donor，不再保证字节一致 | 已接受 |
 | [0056](0056-floating-ball-four-sector.md) | 浮球改为四段全弧的扁平仪表 | 已接受 |
 | [0057](0057-shell-package-boundary.md) | 外壳独立成包，主题归页面 | 已接受 |
+| [0058](0058-forced-restart-resume.md) | 主动重启有独立的续跑预算，通知说明中断原因 | 已接受 |

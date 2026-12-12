@@ -10,7 +10,7 @@
  * `main.ts`; `contract.test.ts` asserts the facts that are easy to drift.
  */
 import { CELL_LIMITS } from "./tools.js";
-import { MAX_AUTO_RESUME } from "./turn.js";
+import { MAX_AUTO_RESUME, MAX_FORCE_RESUME } from "./turn.js";
 
 export const CONTRACT_VERSION = 1;
 
@@ -56,7 +56,7 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: "POST", path: "/api/stop", request: "session?", response: "ok, session, turnId" },
   { method: "POST", path: "/api/apply", response: "ok, revision, log" },
   { method: "POST", path: "/api/system/reload", response: "changed, hash, frozenAt?" },
-  { method: "POST", path: "/api/restart", response: "ok, note" }
+  { method: "POST", path: "/api/restart", request: "resume?, session?, turnId?", response: "ok, note, resume, durable, turns" }
 ];
 
 const EVENTS: readonly EventDescription[] = [
@@ -76,7 +76,12 @@ export type Contract = {
     turns: "per-session";
     sameSession: "409";
     autoResume: "all";
+    /** Continuations after an unexpected interruption (crash / plain restart). */
     maxAttemptsPerTurn: number;
+    /** Continuations explicitly requested by `POST /api/restart {resume:"force"}`. */
+    maxForcedAttemptsPerTurn: number;
+    /** Manual resumes are the reader's choice and are not capped. */
+    resumeModes: readonly ("auto" | "force" | "manual")[];
   };
   endpoints: readonly Endpoint[];
   events: readonly EventDescription[];
@@ -98,7 +103,9 @@ export function buildContract(input: ContractInput): Contract {
       turns: "per-session",
       sameSession: "409",
       autoResume: "all",
-      maxAttemptsPerTurn: MAX_AUTO_RESUME
+      maxAttemptsPerTurn: MAX_AUTO_RESUME,
+      maxForcedAttemptsPerTurn: MAX_FORCE_RESUME,
+      resumeModes: ["auto", "force", "manual"]
     },
     endpoints: ENDPOINTS,
     events: EVENTS,

@@ -16,12 +16,14 @@ describe("cell contract", () => {
     expect(contract.tools).toEqual([...CELL_TOOL_NAMES]);
   });
 
-  it("describes per-session turns and all-session auto-resume", () => {
+  it("describes per-session turns, automatic resume and the separate forced budget", () => {
     expect(contract.concurrency).toEqual({
       turns: "per-session",
       sameSession: "409",
       autoResume: "all",
-      maxAttemptsPerTurn: 2
+      maxAttemptsPerTurn: 2,
+      maxForcedAttemptsPerTurn: 8,
+      resumeModes: ["auto", "force", "manual"]
     });
   });
 

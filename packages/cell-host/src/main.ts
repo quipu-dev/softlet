@@ -10,7 +10,7 @@ import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { promisify } from "node:util";
-import { createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -24,6 +24,7 @@ import {
   type SessionFile
 } from "@softlet/session";
 import { parseModelProfile } from "@softlet/planner";
+import type { JsonObject } from "@softlet/kernel";
 import { historyItems } from "./history.js";
 import { JobService, type JobSummary } from "./jobs.js";
 import { listModels, parsePort, readManifest, type CellManifest } from "./models.js";
@@ -49,7 +50,30 @@ import {
 } from "./machine.js";
 import { credentialName, resolveCredential, type Credential } from "./credentials.js";
 import { CellRunner, type CellProfile } from "./runner.js";
-import { danglingCalls, INTERRUPTED_RESULT, isOpen, isResumable, lastTurn, MAX_AUTO_RESUME, type TurnState } from "./turn.js";
+import {
+  canResume,
+  danglingCalls,
+  INTERRUPTED_RESULT,
+  isOpen,
+  isResumable,
+  lastTurn,
+  MAX_AUTO_RESUME,
+  MAX_FORCE_RESUME,
+  resumeCount,
+  resumeLimit,
+  type ResumeMode,
+  type ResumeReason,
+  type TurnState
+} from "./turn.js";
+import {
+  resumeModeFor,
+  readRestartIntent,
+  removeRestartIntent,
+  writeRestartIntent,
+  type RestartResume,
+  type RestartTurnRef
+} from "./restart.js";
+import { trailingDraft } from "./conversation.js";
 import { buildContract } from "./contract.js";
 import { CELL_TOOL_NAMES, SHELL_FOREGROUND_SECONDS, type ApplyResult } from "./tools.js";
 import { createAttachmentStore } from "./attachments.js";
@@ -172,7 +196,13 @@ const RESTART_EXIT = 75;
  * same session never does. This is a correctness boundary, not a concurrency
  * limit: every open turn is restored after a restart.
  */
-type ActiveTurn = { controller: AbortController; turnId: string; startedAt: number };
+type ActiveTurn = {
+  controller: AbortController;
+  turnId: string;
+  startedAt: number;
+  /** A restart tool asked this turn to stop so the new generation continues it. */
+  restartRequested?: boolean;
+};
 const turns = new Map<string, ActiveTurn>();
 
 /**
@@ -224,10 +254,68 @@ function applyBuild(): Promise<ApplyResult> {
   return next;
 }
 
-let runner = new CellRunner({ name: manifest.name, apiKey, profile, jobs, onApply: applyBuild, attachments });
+/**
+ * The restart tool's host side. The marker and the exit belong to the host, so
+ * the tool cannot forget them; the small delay lets the kernel record this
+ * tool's observation before the process leaves.
+ */
+async function restartFromTool(input: {
+  resume: boolean;
+  sessionId: string;
+  turnId?: string;
+}): Promise<JsonObject> {
+  const resume: RestartResume = input.resume ? "force" : "auto";
+  const scope: RestartTurnRef[] =
+    resume === "force" && input.turnId !== undefined
+      ? [{ session: input.sessionId, turnId: input.turnId }]
+      : [];
+  writeRestartIntent(CELL_ROOT, { requestedAt: new Date().toISOString(), resume, turns: scope });
+  const active = turns.get(input.sessionId);
+  const target =
+    active !== undefined && (input.turnId === undefined || active.turnId === input.turnId)
+      ? active
+      : undefined;
+  if (target !== undefined) {
+    target.restartRequested = true;
+    // The kernel records this tool's observation in the current microtask
+    // chain; the next macrotask stops the run before it asks the model for
+    // another step in a generation that is already leaving.
+    setTimeout(() => target.controller.abort(), 0);
+  }
+  setTimeout(() => {
+    void jobs.shutdown().finally(() => process.exit(RESTART_EXIT));
+  }, 500);
+  return {
+    ok: true,
+    restarting: true,
+    resume,
+    note:
+      resume === "force"
+        ? "重启中；新进程会继续这个回合，不需要再发一次。"
+        : "重启中；这个回合会按普通中断处理。"
+  };
+}
+
+let runner = new CellRunner({
+  name: manifest.name,
+  apiKey,
+  profile,
+  jobs,
+  onApply: applyBuild,
+  onRestart: restartFromTool,
+  attachments
+});
 
 function rebuildRunner(): void {
-  runner = new CellRunner({ name: manifest.name, apiKey, profile, jobs, onApply: applyBuild, attachments });
+  runner = new CellRunner({
+    name: manifest.name,
+    apiKey,
+    profile,
+    jobs,
+    onApply: applyBuild,
+    onRestart: restartFromTool,
+    attachments
+  });
 }
 
 /**
@@ -274,24 +362,59 @@ function modelUnavailable(): string | undefined {
   return undefined;
 }
 
+/** Why the log says this turn stopped, for the continuation notice. */
+function interruptionReason(turn: TurnState, mode: ResumeMode): ResumeReason {
+  if (turn.end?.reason === "user") return "user";
+  if (turn.end?.reason === "restart") return "restart";
+  if (turn.end?.reason === "crash") return "crash";
+  // A manual resume after a budget stopped the automatic one is its own case:
+  // the model should know it is not simply being retried again.
+  if (mode === "manual" && (turn.autoResumes >= MAX_AUTO_RESUME || turn.forceResumes >= MAX_FORCE_RESUME)) {
+    return "limit";
+  }
+  if (turn.interrupted === "restart") return "restart";
+  if (turn.interrupted === "crash") return "crash";
+  return "unknown";
+}
+
 /**
  * Continue an interrupted turn, without a reader attached. Events are still
  * recorded in the session, so a page that polls `/api/history` sees the run.
  *
  * Every open turn gets its own task; one failure must not stop the others.
  */
-async function resumeTurn(file: SessionFile, turn: TurnState): Promise<void> {
+async function resumeTurn(file: SessionFile, turn: TurnState, mode: ResumeMode): Promise<void> {
   refreshCredential();
   if (turns.has(file.id) || !modelReady()) return;
   const controller = new AbortController();
   turns.set(file.id, { controller, turnId: turn.turnId, startedAt: Date.now() });
+  const reason = interruptionReason(turn, mode);
+  const counted = mode !== "manual";
+  const modeAttempt = counted ? resumeCount(turn, mode) + 1 : undefined;
+  let limit = counted ? resumeLimit(mode) : undefined;
+  let budget: "auto" | "force" | undefined;
+  if (reason === "limit") {
+    budget = turn.forceResumes >= MAX_FORCE_RESUME ? "force" : "auto";
+    limit = resumeLimit(budget);
+  }
   try {
     await runner.run(turn.text, {
       session: file,
       cellRoot: CELL_ROOT,
       emit: () => {},
       signal: controller.signal,
-      resume: { turnId: turn.turnId, attempt: turn.attempts + 1 }
+      turnId: turn.turnId,
+      interruptedReason: () => (turns.get(file.id)?.restartRequested === true ? "restart" : "user"),
+      resume: {
+        turnId: turn.turnId,
+        attempt: turn.attempts + 1,
+        mode,
+        reason,
+        hasDraft: trailingDraft(file.records()) !== "",
+        ...(modeAttempt === undefined ? {} : { modeAttempt }),
+        ...(limit === undefined ? {} : { limit }),
+        ...(budget === undefined ? {} : { budget })
+      }
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -323,12 +446,11 @@ async function resumeTurn(file: SessionFile, turn: TurnState): Promise<void> {
  * the state the user had; the host restores it, it does not choose among it.
  */
 async function reclaimInterruptedTurns(): Promise<void> {
-  const restartMarker = join(CELL_ROOT, ".softlet", "restart");
-  let reason: "restart" | "crash" = "crash";
-  if (existsSync(restartMarker)) {
-    reason = "restart";
-    rmSync(restartMarker, { force: true });
-  }
+  // Read the intent before deciding anything: its existence means a requested
+  // restart, and a fresh `force` names the turns that must continue past the
+  // automatic budget. It is one-shot: the next boot does not inherit it.
+  const intent = readRestartIntent(CELL_ROOT);
+  const reason: "restart" | "crash" = intent === undefined ? "crash" : "restart";
 
   for (const summary of listSessions(dataDir)) {
     let file: SessionFile;
@@ -363,11 +485,22 @@ async function reclaimInterruptedTurns(): Promise<void> {
     if (!isResumable(turn)) continue;
     // A stop is the reader's brake: it is resumable by hand, never on boot.
     if (turn.end?.reason === "user") continue;
-    if (turn.attempts >= MAX_AUTO_RESUME) {
+    // `force` is scoped to the turns that were active when the restart was
+    // asked for; every other open turn is an ordinary interruption.
+    const mode: ResumeMode = resumeModeFor(intent, summary.id, turn.turnId);
+    const budget = canResume(turn, mode);
+    if (!budget.ok) {
+      const eventId =
+        mode === "force" ? `${turn.turnId}:resume-force-limit` : `${turn.turnId}:resume-limit`;
       file.append(
         "message/notice",
-        { text: `自动续跑已停止：这个回合已经续跑 ${turn.attempts} 次。` },
-        { eventId: `${turn.turnId}:resume-limit` }
+        {
+          text:
+            mode === "force"
+              ? `强制续跑已停止：这个回合已经强制续跑 ${budget.limit} 次。可以手动继续。`
+              : `自动续跑已停止：这个回合已经自动续跑 ${budget.limit} 次。可以手动继续。`
+        },
+        { eventId }
       );
       continue;
     }
@@ -375,14 +508,19 @@ async function reclaimInterruptedTurns(): Promise<void> {
     if (!modelReady()) {
       file.append(
         "message/notice",
-        { text: `自动续跑跳过：${modelUnavailable() ?? "模型不可用"}` },
+        {
+          text: `${mode === "force" ? "强制续跑" : "自动续跑"}跳过：${modelUnavailable() ?? "模型不可用"}`
+        },
         { eventId: `${turn.turnId}:resume-no-key` }
       );
       continue;
     }
-    console.log(`[cell] continuing interrupted turn ${turn.turnId} in ${summary.id} (attempt ${turn.attempts + 1})`);
-    void resumeTurn(file, turn);
+    console.log(
+      `[cell] continuing interrupted turn ${turn.turnId} in ${summary.id} (${mode} ${resumeCount(turn, mode) + 1}/${resumeLimit(mode) ?? "∞"})`
+    );
+    void resumeTurn(file, turn, mode);
   }
+  if (intent !== undefined) removeRestartIntent(CELL_ROOT);
 }
 
 /**
@@ -542,7 +680,9 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
       emit,
       signal: controller.signal,
       images,
-      turnId
+      turnId,
+      interruptedReason: () =>
+        turns.get(target.id)?.restartRequested === true ? "restart" : "user"
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -555,6 +695,27 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (held?.controller === controller) turns.delete(target.id);
     if (!res.writableEnded) res.end();
   }
+}
+
+/**
+ * Which active turns a forced restart must continue. With an explicit
+ * session/turn the turn has to be running; without one, the intent covers
+ * every turn the restart will interrupt. A plain restart needs no scope.
+ */
+function restartScope(body: Record<string, unknown> | undefined, resume: RestartResume): RestartTurnRef[] {
+  if (resume !== "force") return [];
+  const requestedSession = typeof body?.session === "string" ? body.session : "";
+  const requestedTurn = typeof body?.turnId === "string" ? body.turnId : "";
+  if (requestedSession === "" && requestedTurn === "") {
+    return [...turns.entries()].map(([session, turn]) => ({ session, turnId: turn.turnId }));
+  }
+  const found = [...turns.entries()].find(
+    ([session, turn]) =>
+      (requestedSession === "" || session === requestedSession) &&
+      (requestedTurn === "" || turn.turnId === requestedTurn)
+  );
+  if (found === undefined) throw new HttpError(409, "turn_not_running");
+  return [{ session: found[0], turnId: found[1].turnId }];
 }
 
 async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -906,8 +1067,8 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const turn = lastTurn(target.records());
     if (turn === undefined || !isResumable(turn)) throw new HttpError(409, "nothing_to_resume");
     // The run outlives this request, exactly like a chat turn: the reply only
-    // says the continuation started.
-    void resumeTurn(target, turn);
+    // says the continuation started. A reader's resume never spends a budget.
+    void resumeTurn(target, turn, "manual");
     send(res, 200, { ok: true, session: target.id, turnId: turn.turnId });
     return;
   }
@@ -1003,15 +1164,43 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     // other way, exit 75 is just an exit. The marker is how the next boot tells
     // a requested restart from a crash; do not abort the turns here, or their
     // `turn/end` would say "user" and auto-resume would skip them.
+    const body = await readJson(req);
+    const requested = body?.resume;
+    if (requested !== undefined && requested !== "auto" && requested !== "force") {
+      throw new HttpError(400, "invalid_resume");
+    }
+    const resume: RestartResume = requested === "force" ? "force" : "auto";
+    // Validate the named turn before doing anything irreversible.
+    const turnsToContinue = restartScope(body, resume);
+    // Write the evidence first: a shutdown that hangs must not turn a requested
+    // restart into a crash.
+    let durable = true;
     try {
-      mkdirSync(join(CELL_ROOT, ".softlet"), { recursive: true });
-      writeFileSync(join(CELL_ROOT, ".softlet", "restart"), `${new Date().toISOString()}\n`);
+      writeRestartIntent(CELL_ROOT, {
+        requestedAt: new Date().toISOString(),
+        resume,
+        turns: turnsToContinue
+      });
     } catch (error) {
+      durable = false;
       console.warn(`[cell] could not write restart marker: ${error instanceof Error ? error.message : String(error)}`);
     }
     // Background processes belong to this generation; a restart ends them.
     await jobs.shutdown();
-    send(res, 200, { ok: true, note: "restarting; the launcher rebuilds and comes back" });
+    // A failed marker write leaves the next boot no evidence of `force`; the
+    // response must say so instead of promising a continuation that will not
+    // happen.
+    const effective: RestartResume = durable ? resume : "auto";
+    send(res, 200, {
+      ok: true,
+      note:
+        effective === "force"
+          ? "restarting; the launcher rebuilds and the named turns continue"
+          : "restarting; the launcher rebuilds and comes back",
+      resume: effective,
+      durable,
+      turns: effective === "force" ? turnsToContinue : []
+    });
     setTimeout(() => process.exit(RESTART_EXIT), 50);
     return;
   }

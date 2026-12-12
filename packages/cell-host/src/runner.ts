@@ -7,6 +7,7 @@ import {
   type Agent,
   type AgentEvent,
   type AgentResult,
+  type JsonObject,
   type Planner
 } from "@softlet/kernel";
 import {
@@ -23,7 +24,8 @@ import { CELL_TOOL_NAMES, createCellTools, type ApplyResult } from "./tools.js";
 import { projectConversation } from "./conversation.js";
 import { ensureSessionTitle } from "./title.js";
 import { ensurePrompt } from "./prompt-snapshot.js";
-import { INTERRUPTED_RESULT } from "./turn.js";
+import { resumeNotice } from "./resume-notice.js";
+import { INTERRUPTED_RESULT, type ResumeMode, type ResumeReason } from "./turn.js";
 import type { AttachmentStore } from "./attachments.js";
 import type { JobService } from "./jobs.js";
 
@@ -46,6 +48,7 @@ export class CellRunner {
   readonly #name: string;
   readonly #profile: CellProfile;
   readonly #onApply?: () => Promise<ApplyResult>;
+  readonly #onRestart?: (input: { resume: boolean; sessionId: string; turnId?: string }) => Promise<JsonObject>;
   readonly #attachments?: AttachmentStore;
   readonly #jobs: JobService;
 
@@ -55,6 +58,7 @@ export class CellRunner {
     profile: CellProfile;
     jobs: JobService;
     onApply?: () => Promise<ApplyResult>;
+    onRestart?: (input: { resume: boolean; sessionId: string; turnId?: string }) => Promise<JsonObject>;
     attachments?: AttachmentStore;
   }) {
     this.#name = options.name;
@@ -62,6 +66,7 @@ export class CellRunner {
     this.#profile = options.profile;
     this.#jobs = options.jobs;
     this.#onApply = options.onApply;
+    this.#onRestart = options.onRestart;
     this.#attachments = options.attachments;
   }
 
@@ -79,9 +84,28 @@ export class CellRunner {
       /** Pictures the reader attached to this prompt, already admitted. */
       images?: ImageRef[];
       /** Continue a turn that was interrupted instead of starting a new one. */
-      resume?: { turnId: string; attempt: number };
+      resume?: {
+        turnId: string;
+        /** Total continuations so far, for the record. */
+        attempt: number;
+        mode: ResumeMode;
+        reason: ResumeReason;
+        /** Which continuation of this mode this is, for the notice. */
+        modeAttempt?: number;
+        /** The mode's ceiling, for the notice. */
+        limit?: number;
+        /** Which budget stopped the turn, for a manual resume after a limit. */
+        budget?: "auto" | "force";
+        /** Whether the log ends on half-written assistant text. */
+        hasDraft?: boolean;
+      };
       /** The host's turn id, so health can report it before the run settles. */
       turnId?: string;
+      /**
+       * Why an abort happened. The restart tool stops the run on purpose, and
+       * the log must not call that a reader's stop.
+       */
+      interruptedReason?: () => "user" | "restart";
     }
   ): Promise<CellRunResult> {
     const apiKey = this.#apiKey;
@@ -108,9 +132,6 @@ export class CellRunner {
       draftThinking = "";
     };
 
-    /** What the model is told when a turn continues after an interruption. */
-    const RESUME_NOTICE = "上一轮在写到一半时被打断，现在接着写完。不要重复已经写过的内容，也不要重述开头。";
-
     const history = projectConversation(session.records(), {
       model: profile.model,
       onDropReasoning: (count) => session.append("reasoning/dropped", { count, model: profile.model })
@@ -126,12 +147,25 @@ export class CellRunner {
       // Continuing an interrupted turn: its prompt is already in the log, so
       // only the continuation and the reminder are written. The half-written
       // text is already projected from `assistant/partial` as the last message.
-      session.append("turn/resume", { turnId, attempt: options.resume.attempt });
-      session.append("message/notice", { text: RESUME_NOTICE });
+      const notice = resumeNotice({
+        reason: options.resume.reason,
+        mode: options.resume.mode,
+        hasDraft: options.resume.hasDraft === true,
+        ...(options.resume.modeAttempt === undefined ? {} : { attempt: options.resume.modeAttempt }),
+        ...(options.resume.limit === undefined ? {} : { limit: options.resume.limit }),
+        ...(options.resume.budget === undefined ? {} : { budget: options.resume.budget })
+      });
+      session.append("turn/resume", {
+        turnId,
+        attempt: options.resume.attempt,
+        mode: options.resume.mode,
+        reason: options.resume.reason
+      });
+      session.append("message/notice", { text: notice });
       // The projection above ran before these records were written, so the
       // notice is not in it. Put it on the history as the last user turn: the
       // model continues the draft instead of restarting from the prompt.
-      history.push({ role: "user", text: `（运行时通知）${RESUME_NOTICE}` });
+      history.push({ role: "user", text: `（运行时通知）${notice}` });
     }
 
     const persist = (record: ConversationRecord): void => {
@@ -202,6 +236,7 @@ export class CellRunner {
       sessionId: options.session.id,
       ...(options.turnId === undefined ? {} : { turnId: options.turnId }),
       ...(this.#onApply === undefined ? {} : { onApply: this.#onApply }),
+      ...(this.#onRestart === undefined ? {} : { onRestart: this.#onRestart }),
       ...(this.#attachments === undefined ? {} : { attachments: this.#attachments })
     });
     const engine = createAgentEngine({
@@ -372,13 +407,19 @@ export class CellRunner {
     // The engine reports an aborted run as `failed` with reason `aborted`, so
     // the signal is the reliable way to tell a stop from a real failure.
     const stopped = signal?.aborted === true || result.status === "stopped";
+    const interrupted = stopped ? (options.interruptedReason?.() ?? "user") : undefined;
     const answer = output ?? (stopped || error === undefined ? "" : `（这一轮失败：${error}）`);
     if (answer !== "") session.append("turn/assistant", { text: answer });
     if (result.status !== "completed") {
       // Failures and aborts are visible in `.softlet/run.log`, not only in the browser.
       console.warn(`[cell] turn ${stopped ? "stopped" : "failed"}: ${error ?? result.status}`);
       session.append("message/notice", {
-        text: stopped ? `这一轮已停止：${error ?? "stopped"}` : `这一轮未完成：${error ?? result.status}`
+        text:
+          interrupted === "restart"
+            ? "这一轮因重启结束；新进程会从断开处继续。"
+            : stopped
+              ? `这一轮已停止：${error ?? "stopped"}`
+              : `这一轮未完成：${error ?? result.status}`
       });
     }
     emit({ type: "done", status: result.status, text: answer });
@@ -388,7 +429,7 @@ export class CellRunner {
     session.append("turn/end", {
       turnId,
       status: stopped ? "interrupted" : result.status === "completed" ? "done" : "failed",
-      ...(stopped ? { reason: "user" } : {})
+      ...(interrupted === undefined ? {} : { reason: interrupted })
     });
     return {
       status: result.status,

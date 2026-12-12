@@ -9,12 +9,27 @@
 import type { SessionRecord } from "@softlet/session";
 
 /**
- * How many times one turn may be continued automatically before it stops.
+ * How many times one turn may be continued after an unexpected interruption
+ * (a crash, or a restart nobody marked as "keep going").
  * This is a per-turn crash-loop bound, not a concurrency policy: every open
  * turn is restored; a turn that already crashed the process twice is closed
  * with a notice and left for the reader to resume by hand.
  */
 export const MAX_AUTO_RESUME = 2;
+
+/**
+ * How many times one turn may be continued because a caller explicitly asked
+ * the restart to keep it going. Kept separate from {@link MAX_AUTO_RESUME} so
+ * an intentional restart does not spend the crash budget, while a boot loop
+ * still cannot run forever.
+ */
+export const MAX_FORCE_RESUME = 8;
+
+/** Why a turn is being continued. `manual` is the reader pressing "continue". */
+export type ResumeMode = "auto" | "force" | "manual";
+
+/** What the log says interrupted the turn, when that is known. */
+export type ResumeReason = "restart" | "crash" | "user" | "limit" | "unknown";
 
 export type TurnEnd = { status: string; reason?: string };
 
@@ -23,13 +38,24 @@ export type TurnState = {
   /** The prompt this turn answers; a resume replays it. */
   text: string;
   startedAt: number;
-  /** Continuations so far, so a crash loop cannot run forever. */
+  /** Every continuation so far, whatever its mode. */
   attempts: number;
+  /** Automatic continuations after an unexpected interruption. */
+  autoResumes: number;
+  /** Continuations explicitly requested by a restart. */
+  forceResumes: number;
+  /** Continuations the reader asked for. */
+  manualResumes: number;
   /** Undefined while the turn is still open. */
   end?: TurnEnd;
   /** Why it was interrupted, when an interrupt record exists. */
   interrupted?: string;
 };
+
+/** The mode a stored `turn/resume` record names; old records mean `auto`. */
+function resumeModeOf(value: unknown): ResumeMode {
+  return value === "force" || value === "manual" ? value : "auto";
+}
 
 function string(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -43,11 +69,24 @@ export function lastTurn(records: readonly SessionRecord[]): TurnState | undefin
       case "turn/start": {
         const turnId = string(record.data.turnId);
         if (turnId === "") break;
-        turn = { turnId, text: string(record.data.text), startedAt: record.time, attempts: 0 };
+        turn = {
+          turnId,
+          text: string(record.data.text),
+          startedAt: record.time,
+          attempts: 0,
+          autoResumes: 0,
+          forceResumes: 0,
+          manualResumes: 0
+        };
         break;
       }
       case "turn/resume": {
-        if (turn !== undefined && string(record.data.turnId) === turn.turnId) turn.attempts += 1;
+        if (turn === undefined || string(record.data.turnId) !== turn.turnId) break;
+        turn.attempts += 1;
+        const mode = resumeModeOf(record.data.mode);
+        if (mode === "force") turn.forceResumes += 1;
+        else if (mode === "manual") turn.manualResumes += 1;
+        else turn.autoResumes += 1;
         break;
       }
       case "turn/interrupt": {
@@ -106,8 +145,36 @@ export function isOpen(turn: TurnState | undefined): boolean {
   return turn !== undefined && turn.end === undefined;
 }
 
-/** A turn worth continuing: open, or closed as interrupted by a stop. */
+/** A turn worth continuing: open, or closed as interrupted (stop, crash, restart). */
 export function isResumable(turn: TurnState | undefined): boolean {
   if (turn === undefined) return false;
   return turn.end === undefined || turn.end.status === "interrupted";
+}
+
+/** How many continuations of this mode the turn has already had. */
+export function resumeCount(turn: TurnState, mode: ResumeMode): number {
+  if (mode === "force") return turn.forceResumes;
+  if (mode === "manual") return turn.manualResumes;
+  return turn.autoResumes;
+}
+
+/** The per-turn ceiling for a mode, or undefined when the mode is unbounded. */
+export function resumeLimit(mode: ResumeMode): number | undefined {
+  if (mode === "force") return MAX_FORCE_RESUME;
+  if (mode === "manual") return undefined;
+  return MAX_AUTO_RESUME;
+}
+
+/**
+ * Whether another continuation is allowed. Manual continuations are the
+ * reader's explicit choice and are never capped.
+ */
+export function canResume(
+  turn: TurnState | undefined,
+  mode: ResumeMode
+): { ok: true; limit?: number } | { ok: false; limit: number } {
+  const limit = resumeLimit(mode);
+  if (turn === undefined) return { ok: false, limit: limit ?? 0 };
+  if (limit === undefined) return { ok: true };
+  return resumeCount(turn, mode) < limit ? { ok: true, limit } : { ok: false, limit };
 }

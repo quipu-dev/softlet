@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionRecord } from "@softlet/session";
-import { danglingCalls, isOpen, isResumable, lastTurn } from "./turn.js";
+import { canResume, danglingCalls, isOpen, isResumable, lastTurn, MAX_AUTO_RESUME, MAX_FORCE_RESUME } from "./turn.js";
 
 let seq = 0;
 function record(type: string, data: Record<string, unknown>): SessionRecord {
@@ -38,7 +38,34 @@ describe("turn state", () => {
       record("turn/resume", { turnId: "t1", attempt: 2 })
     ]);
     expect(turn?.attempts).toBe(2);
+    // Records written before modes existed mean an automatic resume.
+    expect(turn?.autoResumes).toBe(2);
+    expect(turn?.forceResumes).toBe(0);
+    expect(turn?.manualResumes).toBe(0);
     expect(turn?.interrupted).toBe("crash");
+  });
+
+  it("spends the automatic and forced budgets apart", () => {
+    const turn = lastTurn([
+      record("turn/start", { turnId: "t1", text: "一" }),
+      record("turn/resume", { turnId: "t1", attempt: 1, mode: "auto" }),
+      record("turn/resume", { turnId: "t1", attempt: 2, mode: "auto" }),
+      record("turn/resume", { turnId: "t1", attempt: 3, mode: "force" })
+    ]);
+    expect(turn).toMatchObject({ attempts: 3, autoResumes: 2, forceResumes: 1, manualResumes: 0 });
+    expect(canResume(turn, "auto")).toEqual({ ok: false, limit: MAX_AUTO_RESUME });
+    expect(canResume(turn, "force")).toEqual({ ok: true, limit: MAX_FORCE_RESUME });
+  });
+
+  it("caps forced resumes and never caps a manual one", () => {
+    const forced = lastTurn([
+      record("turn/start", { turnId: "t1", text: "一" }),
+      ...Array.from({ length: MAX_FORCE_RESUME }, (_, index) =>
+        record("turn/resume", { turnId: "t1", attempt: index + 1, mode: "force" })
+      )
+    ]);
+    expect(canResume(forced, "force")).toEqual({ ok: false, limit: MAX_FORCE_RESUME });
+    expect(canResume(forced, "manual")).toEqual({ ok: true });
   });
 
   it("keeps a stopped turn resumable until it is closed as done", () => {

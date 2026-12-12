@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionRecord } from "@softlet/session";
-import { projectConversation } from "./conversation.js";
+import { projectConversation, trailingDraft } from "./conversation.js";
 
 let seq = 0;
 function record(type: string, data: Record<string, unknown>): SessionRecord {
@@ -119,6 +119,38 @@ describe("projectConversation", () => {
       { model: "model-a" }
     );
     expect(messages[0]).toMatchObject({ role: "assistant", reasoning: "同模型" });
+  });
+
+  it("reports the trailing draft the resume will continue", () => {
+    expect(
+      trailingDraft([
+        record("turn/start", { turnId: "t1", text: "写" }),
+        record("assistant/partial", { text: "第一句。" }),
+        record("assistant/partial", { text: "第二句" })
+      ])
+    ).toBe("第一句。第二句");
+
+    // A completed message owns its draft; the log does not end on half text.
+    expect(
+      trailingDraft([
+        record("assistant/partial", { text: "半截" }),
+        record("message/assistant", { text: "完整答案" })
+      ])
+    ).toBe("");
+
+    // An interrupted turn keeps its draft; a new turn abandons it.
+    expect(
+      trailingDraft([
+        record("assistant/partial", { text: "半截" }),
+        record("turn/end", { turnId: "t1", status: "interrupted", reason: "crash" })
+      ])
+    ).toBe("半截");
+    expect(
+      trailingDraft([
+        record("assistant/partial", { text: "半截" }),
+        record("turn/start", { turnId: "t2", text: "算了" })
+      ])
+    ).toBe("");
   });
 
   it("falls back to turn records for old sessions", () => {

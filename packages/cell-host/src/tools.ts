@@ -10,7 +10,7 @@ import { ToolRegistry, type JsonObject, type ToolContext } from "@softlet/kernel
 import { mediaTypeOfBuffer, type AttachmentStore } from "./attachments.js";
 import { JOB_TAIL_BYTES, MAX_RUNNING_JOBS, type JobService } from "./jobs.js";
 
-export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell", "job", "apply"] as const;
+export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell", "job", "apply", "restart"] as const;
 
 export type CellToolName = (typeof CELL_TOOL_NAMES)[number];
 
@@ -55,8 +55,16 @@ export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: s
     snippet: "重建产物；返回构建日志。改完 packages/ 后调用；构建失败时旧产物继续服务。",
     guidelines: [
       "改完一批源码再调用 apply，它会把构建错误原样返回；失败时旧产物继续服务。",
-      "apply 只重建产物；改了宿主入口或路由要再重启，重启方式由界面提供。",
+      "apply 只重建产物；改了宿主入口或路由要再重启，用 restart。",
       "apply 串行执行：另一个构建在进行时，它会等前一个结束。"
+    ]
+  },
+  restart: {
+    snippet: "重启这个 cell：本代进程退出，启动器重建并起下一代，当前回合默认在新进程里继续。改了宿主入口、路由或启动期逻辑后用它。",
+    guidelines: [
+      "只重建产物用 apply；需要加载新的服务端代码才用 restart。",
+      "restart 默认让当前回合续跑；请求已经发出后不要再重启一次确认。",
+      "新代码启动不起来时没有下一代可续跑；不确定就先 apply，构建错误会回到上下文。"
     ]
   }
 };
@@ -97,6 +105,8 @@ export type CellToolsOptions = {
   shellForegroundMs?: number;
   /** Rebuild the artifacts and bump the revision the page watches. */
   onApply?: () => Promise<ApplyResult>;
+  /** Ask the host to restart; the host owns the marker and the exit. */
+  onRestart?: (input: { resume: boolean; sessionId: string; turnId?: string }) => Promise<JsonObject>;
   /** Durable image storage; read admits pictures here before they reach history. */
   attachments?: AttachmentStore;
 };
@@ -275,6 +285,28 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     execute: async () => {
       if (options.onApply === undefined) throw new Error("apply_unavailable");
       return (await options.onApply()) as unknown as JsonObject;
+    }
+  });
+
+  registry.register({
+    name: "restart",
+    description: "重启这个 cell：本代进程以 75 退出，启动器重建并起下一代；默认让当前回合在新进程里继续。改了宿主入口、路由或启动期逻辑后调用。只重建产物用 apply。",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        resume: { type: "boolean", description: "是否让当前回合在新进程里强制续跑，默认 true；新代码启动失败时没有下一代可续跑。" }
+      }
+    },
+    sideEffectLevel: "destructive",
+    requiredScopes: [],
+    execute: async (args) => {
+      if (options.onRestart === undefined) throw new Error("restart_unavailable");
+      return options.onRestart({
+        resume: args.resume !== false,
+        sessionId,
+        ...(turnId === undefined ? {} : { turnId })
+      });
     }
   });
 

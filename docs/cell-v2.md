@@ -114,7 +114,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 `allowedTools` 与提示词都从它派生。文案在同文件的 `TOOL_PROMPTS`，测试比对注册表与清单、
 清单与文案，三者不会各自漂移。
 
-模型拿到的工具是 `read`、`write`、`edit`、`shell`、`job`、`apply`，作用域是整个 cell 根目录——
+模型拿到的工具是 `read`、`write`、`edit`、`shell`、`job`、`apply`、`restart`，作用域是整个 cell 根目录——
 `packages/`、`agent.json`、`start.js` 都能读写。相对路径从 cell 根算起，绝对路径原样
 使用，所以一个 cell 可以直接读写另一个 cell 的源码（修复坏掉的细胞）。
 
@@ -166,7 +166,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；构建串行排队，运行中的回合继续使用旧产物，新产物由下一次启动加载；页面靠 `/health.revision` 判断要不要提示刷新；
 - `POST /api/stop`：停止指定（缺省当前）session 的回合；该 session 没有回合在跑时返回 409；
 - `POST /api/sessions/resume`：继续指定（缺省当前）session 被停止的回合；没有可续跑的回合、或该 session 已有回合在跑时返回 409；不同 session 可以同时续跑；
-- `POST /api/restart`：以 `75` 退出，启动器据此重建并起下一代；被别的进程直接启动时，就只是一次退出。页面把请求记成“重启中”，等 `/health.bootId` 变化后提示刷新；
+- `POST /api/restart`：以 `75` 退出，启动器据此重建并起下一代；被别的进程直接启动时，就只是一次退出。body 可带 `resume: "force"`（缺省 `"auto"`），以及可选的 `session` / `turnId` 把强制续跑限定到某个活动回合；响应 `{ok, note, resume, durable, turns}`。页面把请求记成“重启中”，等 `/health.bootId` 变化后提示刷新；
 - `GET /api/attachment/<id>`：按内容 id 返回附件字节，可长期缓存（同一 id 的字节永不改变）；
 - `POST /api/attach`：接收图片字节，规范化并存为附件，返回引用；聊天时用 `{text, images: [id]}` 引用它；
 - `GET /api/raw?path=`：把 cell 里的普通文件按类型返回；路径必须落在 cell 根目录内；
@@ -177,13 +177,17 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 一个宿主进程里，每个 session 最多一个活动回合；不同 session 各自独立，不共享全局 `busy`。
 
 **回合有生命周期**：`turn/start` 开启，`message/*`、`tool/*`、`assistant/partial` 归它，`turn/end`
-关闭；被中断另有 `turn/interrupt`（`user` / `restart` / `crash`），续跑写 `turn/resume`。记录只增
+关闭；被中断另有 `turn/interrupt`（`user` / `restart` / `crash`），续跑写 `turn/resume`（`mode: auto | force | manual`，以及 `reason`）。记录只增
 不改，旧代码读新日志仍能工作。`POST /api/stop` 是**暂停**：`turn/end` 记 `interrupted`，页面给
 「继续」，用户停掉的回合宿主不自动续跑。进程被杀或崩溃留下的未闭合回合，下次启动补一条
 `turn/interrupt` 并自动续跑；`restart` / `crash` 的所有 open 回合都会恢复，不设全局并发上限、
-不排队（同一回合最多 2 次，这是崩溃重试上限，不是并发策略）。`POST /api/restart` 在退出 75 前
-写 `.softlet/restart`，下次启动据此区分 `restart` 与 `crash`。续跑时未写完的正文是最后一条
-assistant 消息，后面跟一条 `role: "user"` 的运行时通知，原 prompt 不重发。未配对的工具调用补一条「结果未知」的工具结果，恢复因此是**至多
+不排队。续跑按触发方式分开计数：崩溃/普通重启的自动续跑每回合最多 2 次；`POST /api/restart`
+带 `resume: "force"` 时，它打断的回合按强制续跑计数，每回合最多 8 次，不占崩溃预算；手动
+`POST /api/sessions/resume` 不设上限。`POST /api/restart` 在退出 75 前把意图原子写进
+`.softlet/restart`，下次启动据此区分 `restart` 与 `crash`，并只对标记里点名的活动回合强制
+续跑一次；意图不粘滞，下一次重启要重新声明。续跑时未写完的正文是最后一条 assistant 消息，
+后面跟一条 `role: "user"` 的运行时通知，通知会说明中断原因（请求重启 / 崩溃 / 用户停止 /
+达到上限）以及是续写半截还是继续回合，原 prompt 不重发。未配对的工具调用补一条「结果未知」的工具结果，恢复因此是**至多
 一次**（ADR-0024 无事务），不承诺恰好一次。
 
 **回复的渲染**：assistant 气泡按 GFM 渲染 markdown（raw HTML 保持文本，链接新开页），带完成时间
