@@ -1,3 +1,4 @@
+// Modified from @agentic-kernel/core 0.9.0: trimmed for this cell (ADR-0060).
 import type { Agent, AgentState, ExecutionLogEntry, HostContext, Task } from "./contracts.js";
 import { AGENT_KERNEL_SCHEMA_VERSION } from "./contracts.js";
 import { AgentKernelError } from "./errors.js";
@@ -60,8 +61,7 @@ export type InMemoryStateStoreOptions = {
  * Snapshot a state for storage or hand-out. Actions/observations/messages are
  * immutable once appended (the kernel always replaces the arrays and never
  * mutates elements), so snapshots share the elements and copy only the
- * containers plus the mutable leaves (`variables`, `pendingApproval`,
- * `tokenUsage`). This keeps every save/load O(count) pointer work instead of
+ * containers plus the mutable leaves (`variables`, `tokenUsage`). This keeps every save/load O(count) pointer work instead of
  * deep-cloning the whole growing transcript each round (O(N²) per run).
  */
 function snapshotState(state: AgentState): AgentState {
@@ -75,9 +75,6 @@ function snapshotState(state: AgentState): AgentState {
   };
   if (state.tokenUsage !== undefined) {
     snapshot.tokenUsage = structuredClone(state.tokenUsage);
-  }
-  if (state.pendingApproval !== undefined) {
-    snapshot.pendingApproval = structuredClone(state.pendingApproval);
   }
   return snapshot;
 }

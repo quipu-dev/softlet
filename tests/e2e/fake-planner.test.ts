@@ -1,8 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   BasicPolicy,
-  FakePlanner,
-  InMemoryObserver,
   InMemoryStateStore,
   NoopMemory,
   ToolRegistry,
@@ -16,11 +14,21 @@ import {
  */
 describe("kernel end to end", () => {
   it("walks a fake planner from task_started to task_completed", async () => {
-    const observer = new InMemoryObserver();
+    const events: AgentEvent[] = [];
+    const observer = {
+      emit: async (event: AgentEvent): Promise<void> => {
+        events.push(event);
+      }
+    };
     const engine = createAgentEngine({
-      planner: new FakePlanner([
-        { id: "action-1", type: "final_answer", content: "grown", createdAt: "2026-12-07T00:00:00.000Z" }
-      ]),
+      planner: {
+        plan: async () => ({
+          id: "action-1",
+          type: "final_answer" as const,
+          content: "grown",
+          createdAt: "2026-12-07T00:00:00.000Z"
+        })
+      },
       policy: new BasicPolicy({ maxSteps: 4, allowedTools: [] }),
       stateStore: new InMemoryStateStore(),
       toolRegistry: new ToolRegistry(),
@@ -53,12 +61,12 @@ describe("kernel end to end", () => {
       expect(result.output).toBe("grown");
     }
 
-    const types: AgentEvent["type"][] = observer.events.map((event) => event.type);
+    const types: AgentEvent["type"][] = events.map((event) => event.type);
     expect(types[0]).toBe("task_started");
     expect(types).toContain("action_selected");
     expect(types.at(-1)).toBe("task_completed");
 
-    // The run is replayable from the store's log alone.
-    expect(observer.events.every((event) => event.runId === result.state.runId)).toBe(true);
+    // Every emitted event belongs to the run that produced it.
+    expect(events.every((event) => event.runId === result.state.runId)).toBe(true);
   });
 });

@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import {
   BasicPolicy,
-  FakePlanner,
   InMemoryStateStore,
   ToolExecutor,
   ToolRegistry,
@@ -204,10 +203,15 @@ describe("SchemaValidator seam", () => {
     const registry = new ToolRegistry();
     registry.register(echoTool());
     const engine = createAgentEngine({
-      planner: new FakePlanner([
-        toolCall({ text: "hi" }),
-        { id: "f", type: "final_answer", content: "done", createdAt: NOW }
-      ]),
+      planner: {
+        plan: (() => {
+          let round = 0;
+          return async () =>
+            round++ === 0
+              ? toolCall({ text: "hi" })
+              : { id: "f", type: "final_answer", content: "done", createdAt: NOW };
+        })()
+      },
       policy: new BasicPolicy({ maxSteps: 5, allowedTools: ["echo"] }),
       stateStore: new InMemoryStateStore(),
       toolRegistry: registry,

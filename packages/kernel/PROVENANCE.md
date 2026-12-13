@@ -41,6 +41,13 @@ At import time, only packaging changed, never kernel behaviour:
 a fork: changes are allowed, and the diff against the import commit is the
 record of what this project changed.
 
+The largest change so far is a trim (ADR-0060): the action set is down to
+`tool_call` and `final_answer`, and the approval, delegation, scheduling, goal,
+compaction, memory-governance, reflection, replay, session, migration and
+capability-registry machinery is gone, along with its tests. `src/` went from
+6343 to ~3100 lines. Upstream remains a donor only; porting a fix from it now
+means reading its diff by hand.
+
 ## Upstream
 
 Upstream is a donor. There is no sync tool and no tracked upstream ref. If a

@@ -1,3 +1,4 @@
+// Modified from @agentic-kernel/core 0.9.0: trimmed for this cell (ADR-0060).
 import {
   isTerminalStatus,
   type Action,
@@ -13,29 +14,17 @@ import {
   type PlannerChunk,
   type PolicyDecision,
   type Principal,
-  type RunBudget,
   type RuntimeControl,
-  type ScheduleAction,
-  type ScheduleRequest,
   type Task,
   type TokenUsage,
   type ToolCallAction
 } from "./contracts.js";
-import type { ApprovalProvider } from "./approval.js";
-import type { CapabilityRegistry } from "./capabilities.js";
 import { ContextBuilder } from "./context.js";
-import { isDelegationAction, type DelegationManager } from "./delegation.js";
 import { AgentKernelError } from "./errors.js";
-import { openGoalCount } from "./goals.js";
 import type { Clock, IdGenerator } from "./ids.js";
 import { createDefaultClock, createRandomIdGenerator } from "./ids.js";
-import type {
-  ContextCompactionResult,
-  MemoryGovernanceInput,
-  MemoryGovernor,
-  MemoryManager
-} from "./memory.js";
-import { CompositeObserver, StreamingObserver, type Observer } from "./observer.js";
+import type { MemoryManager } from "./memory.js";
+import type { Observer } from "./observer.js";
 import type { Planner } from "./planner.js";
 import type { PolicyManager } from "./policy.js";
 import { InMemoryStateStore, type CreateStateInput, type StateStore } from "./state.js";
@@ -47,7 +36,6 @@ export type AgentRunInput = {
   host: HostContext;
   runtime?: RuntimeControl;
   observer?: Observer;
-  budget?: RunBudget;
 };
 
 export type AgentStepInput = AgentRunInput & {
@@ -56,21 +44,6 @@ export type AgentStepInput = AgentRunInput & {
 
 export type AgentResumeInput = AgentRunInput & {
   runId: string;
-  /**
-   * Answer a `waiting_for_user` run (the reply to its `ask_user` question, or
-   * mid-task guidance). The kernel stamps it as a durable user Message, emits a
-   * `user_message` event (replay-covered), and continues the loop. Ignored for
-   * any other run status.
-   */
-  userMessage?: string;
-};
-
-export type ApprovalResolutionInput = AgentResumeInput & {
-  approvalId: string;
-  decision: "approved" | "rejected";
-  approver: Principal;
-  reason?: string;
-  modifiedAction?: Action;
 };
 
 export type AgentStepCompletedResult = {
@@ -85,52 +58,21 @@ export type AgentEngineOptions = {
   policy: PolicyManager;
   stateStore?: StateStore;
   memory?: MemoryManager;
-  compactor?: RuntimeCompactor;
   toolRegistry?: ToolRegistry;
   /**
    * Pluggable JSON-Schema validator for tool input/output. Defaults to an
-   * eval-free validator that runs under strict CSP (browser/MV3/edge workers).
-   * Hosts may inject an alternative (e.g. ajv) for compiled speed / custom
-   * keywords. See {@link SchemaValidator}.
+   * eval-free validator that runs under strict CSP.
    */
   validator?: SchemaValidator;
   /**
    * Observer for runtime events. Emission ownership: the RUNTIME always emits
    * events (regardless of whether a custom `stateStore` is supplied). Do NOT
-   * additionally wire this same observer into any store you pass in (e.g.
-   * FileStateStore/PostgresStateStore `observer` option), or events double-emit.
-   * Store-level observers are for STANDALONE store use only.
+   * additionally wire this same observer into any store you pass in, or events
+   * double-emit. Store-level observers are for STANDALONE store use only.
    */
   observer?: Observer;
-  memoryGovernor?: MemoryGovernor;
-  approvalProvider?: ApprovalProvider;
-  capabilityRegistry?: CapabilityRegistry;
-  delegationManager?: DelegationManager;
   clock?: Clock;
   idGenerator?: IdGenerator;
-  runBudget?: RunBudget;
-  /**
-   * What a policy "deny" does to the run (default "observe"): the denial is
-   * recorded as a FAILED OBSERVATION (error `policy_denied: <reason>`, no tool
-   * executed, failureCount+1) and the loop continues so the planner can adapt —
-   * bounded by maxFailures and the repeated-action detector. "fail" restores
-   * the pre-0.9 semantics where one denial terminates the run.
-   */
-  denyBehavior?: "observe" | "fail";
-  /**
-   * Override the self-correction nudge injected when a run stalls in `reflect`
-   * mode. The kernel owns the stall DETECTION; the wording is a host concern
-   * (locale, domain). Defaults to a generic English message.
-   */
-  reflectionMessage?: (state: AgentState) => string;
-  /**
-   * On resume, reconcile a `tool_call` whose observation never landed (a crash
-   * between execution and persistence) by recording a synthetic FAILED
-   * observation, so the planner sees an explicit unknown-result instead of a
-   * silently dangling action. Default true. Hosts with exactly-once tool
-   * receipts can disable it. See at-least-once delivery semantics.
-   */
-  reconcileDanglingToolCalls?: boolean;
   /**
    * How many recent actions/observations/messages the planner context carries.
    * Omitted keeps the kernel default (10). Hosts that send a complete message
@@ -139,21 +81,14 @@ export type AgentEngineOptions = {
   contextLimit?: number;
   /**
    * Hard upper bound on planning rounds applied to EVERY run as a last-resort
-   * safety net, even when no `runBudget`/`budget` is configured. An explicit
-   * `maxIterations` (per-run `budget` or `runBudget`) overrides it. Bounded
-   * autonomy must not be opt-in: without this, a planner stuck emitting only
-   * non-progress actions (e.g. `thought`) would loop forever. Defaults to
-   * {@link KERNEL_DEFAULT_MAX_ITERATIONS}.
+   * safety net. An unproductive planner must not be able to loop forever.
+   * Defaults to {@link KERNEL_DEFAULT_MAX_ITERATIONS}.
    */
   defaultMaxIterations?: number;
 };
 
 /** Last-resort kernel iteration ceiling when a host configures no budget. */
 export const KERNEL_DEFAULT_MAX_ITERATIONS = 1000;
-
-export type RuntimeCompactor = {
-  compact(input: MemoryGovernanceInput): Promise<ContextCompactionResult>;
-};
 
 /** The optional usage buckets a provider may report. */
 type Bucket = "cacheReadTokens" | "cacheWriteTokens" | "uncachedInputTokens" | "reasoningTokens";
@@ -164,18 +99,10 @@ export class AgentEngine {
   readonly #stateStore: StateStore;
   readonly #contextBuilder: ContextBuilder;
   readonly #toolScheduler: ToolScheduler;
-  readonly #compactor?: RuntimeCompactor;
   readonly #clock: Clock;
   readonly #idGenerator: IdGenerator;
   readonly #observer?: Observer;
-  readonly #approvalProvider?: ApprovalProvider;
-  readonly #delegationManager?: DelegationManager;
-  readonly #memoryGovernor?: MemoryGovernor;
-  readonly #defaultBudget?: RunBudget;
   readonly #defaultMaxIterations: number;
-  readonly #denyBehavior: "observe" | "fail";
-  readonly #reflectionMessage?: (state: AgentState) => string;
-  readonly #reconcileDanglingToolCalls: boolean;
   readonly #emitObserverDirectly: boolean;
 
   constructor(options: AgentEngineOptions) {
@@ -186,18 +113,10 @@ export class AgentEngine {
     this.#clock = options.clock ?? createDefaultClock();
     this.#idGenerator = options.idGenerator ?? createRandomIdGenerator("event");
     this.#observer = options.observer;
-    this.#approvalProvider = options.approvalProvider;
-    this.#delegationManager = options.delegationManager;
-    this.#memoryGovernor = options.memoryGovernor;
-    this.#defaultBudget = options.runBudget;
     this.#defaultMaxIterations = Math.max(
       1,
       Math.floor(options.defaultMaxIterations ?? KERNEL_DEFAULT_MAX_ITERATIONS)
     );
-    this.#compactor = options.compactor;
-    this.#denyBehavior = options.denyBehavior ?? "observe";
-    this.#reflectionMessage = options.reflectionMessage;
-    this.#reconcileDanglingToolCalls = options.reconcileDanglingToolCalls ?? true;
     // The runtime is the SOLE owner of observer emission. It never wires the
     // observer into the (default) store, so behavior does not silently flip based
     // on whether a custom store was supplied. Hosts must likewise NOT wire this
@@ -207,7 +126,6 @@ export class AgentEngine {
     this.#contextBuilder = new ContextBuilder({
       memory: options.memory,
       tools: toolRegistry,
-      capabilityRegistry: options.capabilityRegistry,
       policy: this.#policy,
       ...(options.contextLimit === undefined ? {} : { recentLimit: options.contextLimit })
     });
@@ -234,27 +152,6 @@ export class AgentEngine {
     }
   }
 
-  async *runStream(input: AgentRunInput): AsyncIterable<AgentEvent> {
-    const stream = new StreamingObserver();
-    const compositeInput: AgentRunInput = {
-      ...input,
-      observer: input.observer ? new CompositeObserver([input.observer, stream]) : stream
-    };
-
-    // Run in background and complete stream when done
-    const runPromise = this.run(compositeInput)
-      .then(() => stream.complete())
-      .catch((err) => {
-        // Errors are usually reported via task_failed event,
-        // but we ensure the stream ends.
-        stream.complete();
-        throw err;
-      });
-
-    yield* stream;
-    await runPromise; // Ensure any background work/errors are handled
-  }
-
   async step(input: AgentStepInput): Promise<AgentStepResult> {
     const state = input.runId
       ? await this.#loadBoundState(input.runId, input)
@@ -265,18 +162,7 @@ export class AgentEngine {
 
   async resume(input: AgentResumeInput): Promise<AgentResult> {
     let state = await this.#loadBoundState(input.runId, input);
-
-    if (this.#reconcileDanglingToolCalls) {
-      state = await this.#reconcileToolTail(state, input);
-    }
-
-    // Accept operator input on ANY non-terminal run — a reply to `ask_user`,
-    // or mid-run steering ("skip that section") on a running/parked run. When
-    // the run still owes an approval, record the message but do NOT resume the
-    // loop (approval is the gating event, not the message).
-    if (input.userMessage !== undefined && !isTerminalStatus(state.status)) {
-      state = await this.#acceptUserMessage(state, input, input.userMessage);
-    }
+    state = await this.#reconcileToolTail(state, input);
 
     while (true) {
       const result = await this.#stepExisting(state, input);
@@ -286,80 +172,6 @@ export class AgentEngine {
 
       state = result.state;
     }
-  }
-
-  async resolveApproval(input: ApprovalResolutionInput): Promise<AgentStepResult> {
-    let state = await this.#loadBoundState(input.runId, input);
-    const approval = state.pendingApproval;
-    if (state.status !== "waiting_for_approval" || approval === undefined) {
-      return {
-        status: "failed",
-        error: "approval_not_pending",
-        state
-      };
-    }
-
-    if (approval.id !== input.approvalId) {
-      return {
-        status: "failed",
-        error: "approval_id_mismatch",
-        state
-      };
-    }
-
-    if (input.decision === "rejected") {
-      const reason = input.reason ?? "rejected";
-      const stopped = await this.#saveStatus(state, "stopped");
-      await this.#appendEvent(stopped, input, "approval_resolved", {
-        approvalId: approval.id,
-        decision: "rejected",
-        approverId: input.approver.id,
-        reason
-      });
-      await this.#appendEvent(stopped, input, "task_stopped", {
-        reason: `approval_rejected:${reason}`
-      });
-      await this.#notifyApprovalProvider(approval.id, "rejected", input.approver, reason);
-
-      return {
-        status: "stopped",
-        reason: `approval_rejected:${reason}`,
-        state: stopped
-      };
-    }
-
-    if (input.modifiedAction !== undefined && !sameJson(input.modifiedAction, approval.action)) {
-      return {
-        status: "failed",
-        error: "approval_modified_action_not_supported",
-        state
-      };
-    }
-
-    state = await this.#stateStore.save({
-      ...withoutPendingApproval(state),
-      status: "running"
-    });
-    await this.#appendEvent(state, input, "approval_resolved", {
-      approvalId: approval.id,
-      decision: "approved",
-      approverId: input.approver.id
-    });
-    await this.#notifyApprovalProvider(approval.id, "approved", input.approver, input.reason);
-
-    const decision: PolicyDecision = {
-      decision: "allow",
-      reason: "approval_granted",
-      sources: ["approval"]
-    };
-    await this.#appendEvent(
-      state,
-      input,
-      "policy_decision",
-      policyPayload(approval.action, decision)
-    );
-
-    return this.#dispatchAction(state, approval.action, decision, input);
   }
 
   async stop(runId: string, reason = "stopped"): Promise<AgentResult> {
@@ -425,23 +237,16 @@ export class AgentEngine {
         return this.#stopState(state, input, aborted);
       }
 
-      const budget = this.#withDefaultCeiling(input.budget ?? this.#defaultBudget);
-      const reflected = await this.#maybeReflect(state, budget, input);
-      if (reflected !== undefined) {
-        return { status: "step_completed", state: reflected };
-      }
-      const exhausted = this.#budgetExhausted(state, budget);
-      if (exhausted !== undefined) {
+      if (state.step >= this.#defaultMaxIterations) {
         await this.#appendEvent(state, input, "budget_exhausted", {
-          budget: exhausted,
+          budget: "iterations",
           iterations: state.actions.length,
           toolCallCount: state.toolCallCount,
           failureCount: state.failureCount
         });
-        return this.#stopState(state, input, `budget_exhausted:${exhausted}`);
+        return this.#stopState(state, input, "budget_exhausted:iterations");
       }
 
-      state = await this.#compactIfNeeded(state, input);
       const context = await this.#contextBuilder.build({
         agent: input.agent,
         task: input.task,
@@ -451,13 +256,7 @@ export class AgentEngine {
       await this.#appendEvent(state, input, "context_built", {
         step: state.step,
         remainingSteps: context.budgets.remainingSteps,
-        availableTools: context.availableTools.map((tool) => tool.name),
-        ...(context.deniedCapabilities !== undefined
-          ? { deniedCapabilities: context.deniedCapabilities.map((denial) => ({ ...denial })) }
-          : {}),
-        ...(context.missingCapabilities !== undefined
-          ? { missingCapabilities: [...context.missingCapabilities] }
-          : {})
+        availableTools: context.availableTools.map((tool) => tool.name)
       });
       if (context.retrievedMemory.length > 0) {
         const memoryPayload = {
@@ -522,9 +321,6 @@ export class AgentEngine {
       await this.#appendEvent(state, input, "policy_decision", policyPayload(action, decision));
 
       if (decision.decision === "deny") {
-        if (this.#denyBehavior === "fail") {
-          return this.#failState(state, input, decision.reason);
-        }
         return {
           status: "step_completed",
           state: await this.#observeDenial(state, action, decision.reason, input)
@@ -533,11 +329,6 @@ export class AgentEngine {
 
       if (decision.decision === "stop") {
         return this.#stopState(state, input, decision.reason);
-      }
-
-      if (decision.decision === "require_approval") {
-        state = await this.#recordAction(state, action);
-        return this.#waitForApproval(state, input, decision.approvalRequest, input.host);
       }
 
       state = await this.#recordAction(state, action);
@@ -557,81 +348,6 @@ export class AgentEngine {
     }
   }
 
-  async #compactIfNeeded(state: AgentState, input: AgentRunInput): Promise<AgentState> {
-    if (this.#compactor === undefined) {
-      return state;
-    }
-
-    await this.#appendEvent(state, input, "compaction_started", {
-      step: state.step
-    });
-    const sourceEventIds = await this.#sourceEventIds(state.runId);
-
-    let result: ContextCompactionResult;
-    try {
-      result = await this.#compactor.compact({
-        agent: input.agent,
-        task: input.task,
-        host: input.host,
-        state,
-        sourceEventIds
-      });
-    } catch (error) {
-      // Compaction failures are non-fatal: count the failure so the compactor's
-      // circuit breaker can open, and continue the run with the uncompacted state.
-      const consecutiveFailures = numberVariable(state.variables.__compactionFailures) + 1;
-      const updated = await this.#stateStore.save({
-        ...state,
-        variables: {
-          ...state.variables,
-          __compactionFailures: consecutiveFailures
-        }
-      });
-      await this.#appendEvent(updated, input, "compaction_completed", {
-        status: "failed",
-        reason: errorMessage(error),
-        consecutiveFailures
-      });
-      return updated;
-    }
-
-    if (result.status !== "compacted") {
-      await this.#appendEvent(state, input, "compaction_completed", {
-        status: "skipped",
-        reason: result.reason
-      });
-      return state;
-    }
-
-    // A successful compaction breaks any failure streak. Only touch the counter
-    // when it was already set, so untroubled runs keep `variables` pristine
-    // (important for replay equivalence).
-    const compactedVariables: JsonObject = {
-      ...state.variables,
-      compactedContext: {
-        summary: result.summary,
-        boundary: structuredClone(result.boundary) as JsonObject
-      }
-    };
-    if (numberVariable(state.variables.__compactionFailures) > 0) {
-      compactedVariables.__compactionFailures = 0;
-    }
-    const compacted = await this.#stateStore.save({
-      ...state,
-      variables: compactedVariables
-    });
-    await this.#appendEvent(compacted, input, "compaction_completed", {
-      status: "compacted",
-      summaryBytes: textBytes(result.summary)
-    });
-    await this.#appendEvent(compacted, input, "compact_boundary", {
-      summary: result.summary,
-      boundary: structuredClone(result.boundary) as JsonObject
-    });
-
-    return compacted;
-  }
-
   /**
    * Single dispatch for an allowed action — shared by the planning step and the
    * approval-resume path so the two can never drift. The action is already
@@ -643,40 +359,11 @@ export class AgentEngine {
     decision: PolicyDecision,
     input: AgentRunInput
   ): Promise<AgentStepResult> {
-    if (action.type === "tool_call") {
-      return this.#executeToolAction(state, action, input.host, input.runtime, decision, input);
-    }
-
-    if (isDelegationAction(action)) {
-      return this.#executeDelegationAction(
-        state,
-        action,
-        input.agent,
-        input.task,
-        input.host,
-        input.runtime,
-        decision,
-        input
-      );
-    }
-
     switch (action.type) {
-      case "thought":
-      case "push_goal":
-      case "complete_goal":
-        // Planning-only actions: no tool, no step increment. Goals are derived
-        // from the action history (see goals.ts) and surfaced on the next context.
-        return { status: "step_completed", state };
+      case "tool_call":
+        return this.#executeToolAction(state, action, input.host, input.runtime, decision, input);
       case "final_answer":
         return this.#complete(state, input, action.content);
-      case "ask_user":
-        return this.#waitForUser(state, action.question);
-      case "schedule":
-        return this.#waitForSchedule(state, action, input);
-      case "stop":
-        return this.#stopState(state, input, action.reason);
-      case "delegate":
-        return this.#failState(state, input, "Delegate actions are not supported by core runtime");
     }
   }
 
@@ -774,9 +461,6 @@ export class AgentEngine {
 
     const denied = decisions.find((decision) => decision.decision === "deny");
     if (denied !== undefined) {
-      if (this.#denyBehavior === "fail") {
-        return this.#failState(state, input, denied.reason);
-      }
       // One denied member fails the whole batch as a single recoverable round:
       // every action is recorded (the log is honest) and each gets a failed
       // policy_denied observation; nothing executes.
@@ -790,10 +474,6 @@ export class AgentEngine {
     if (stopped !== undefined) {
       return this.#stopState(state, input, stopped.reason);
     }
-    if (decisions.some((decision) => decision.decision === "require_approval")) {
-      return this.#failState(state, input, "batch_requires_approval");
-    }
-
     let recorded = await this.#recordActions(state, toolActions);
 
     for (const action of toolActions) {
@@ -841,89 +521,6 @@ export class AgentEngine {
     };
   }
 
-  async #executeDelegationAction(
-    state: AgentState,
-    action: Extract<Action, { type: "spawn_subagent" | "join_subagent" | "cancel_subagent" }>,
-    agent: Agent,
-    task: Task,
-    host: HostContext,
-    runtime: RuntimeControl | undefined,
-    decision: PolicyDecision,
-    input: AgentRunInput
-  ): Promise<AgentStepResult> {
-    await this.#appendEvent(state, input, "delegation_started", {
-      actionId: action.id,
-      actionType: action.type,
-      action: structuredClone(action) as JsonObject
-    });
-
-    if (this.#delegationManager === undefined) {
-      await this.#appendEvent(state, input, "delegation_failed", {
-        actionId: action.id,
-        actionType: action.type,
-        error: "delegation_manager_not_configured"
-      });
-      return this.#failState(state, input, "delegation_manager_not_configured");
-    }
-
-    const observation = await this.#delegationManager.execute({
-      action,
-      parent: {
-        agent,
-        task,
-        state,
-        host
-      },
-      runtime,
-      policyDecision: decision,
-      observer: input.observer
-    });
-
-    await this.#appendEvent(
-      state,
-      input,
-      observation.success ? "delegation_completed" : "delegation_failed",
-      observationPayload(action, observation)
-    );
-    const saved = await this.#recordObservation(state, observation, {
-      countToolCall: false
-    });
-    await this.#appendEvent(saved, input, "observation_recorded", {
-      actionId: action.id,
-      observationId: observation.id,
-      success: observation.success,
-      observation: structuredClone(observation) as JsonObject
-    });
-
-    return {
-      status: "step_completed",
-      state: saved
-    };
-  }
-
-  async #notifyApprovalProvider(
-    approvalId: string,
-    decision: "approved" | "rejected",
-    approver: Principal,
-    reason: string | undefined
-  ): Promise<void> {
-    if (this.#approvalProvider?.resolve === undefined) {
-      return;
-    }
-
-    try {
-      await this.#approvalProvider.resolve({
-        approvalId,
-        decision,
-        approver,
-        ...(reason !== undefined ? { reason } : {}),
-        resolvedAt: this.#clock.now()
-      });
-    } catch {
-      // Best-effort: AgentState.pendingApproval remains the authoritative source.
-    }
-  }
-
   /**
    * Action identity belongs to the kernel, not the model. Adapters may leave
    * `id`/`createdAt` empty (or a weak model may repeat an old id); every planned
@@ -967,80 +564,15 @@ export class AgentEngine {
     });
   }
 
-  // RunBudget counters are derived from durable state rather than stored, so
-  // replay reconstructs them for free and `variables` is never polluted.
-  // - iterations == number of recorded actions (one per planning round)
-  // - consecutive non-progress == trailing actions that are neither tool_call
-  //   nor delegation (i.e. thought/ask/answer that produced no observation).
-  // Merge the kernel's last-resort iteration ceiling onto whatever the host
-  // configured. An explicit maxIterations always wins; otherwise the default
-  // guarantees no run is truly unbounded.
-  #withDefaultCeiling(budget: RunBudget | undefined): RunBudget {
-    const base = budget ?? {};
-    return {
-      ...base,
-      maxIterations: base.maxIterations ?? this.#defaultMaxIterations
-    };
-  }
-
-  #budgetExhausted(state: AgentState, budget: RunBudget): string | undefined {
-    if (budget.maxIterations !== undefined && state.actions.length >= budget.maxIterations) {
-      return "max_iterations";
-    }
-
-    if (budget.maxConsecutiveNonProgress !== undefined) {
-      // In reflect mode the non-progress bound grows by one threshold per
-      // reflection already spent, so the run only stops once reflections run out.
-      const reflections =
-        budget.onNonProgress === "reflect" ? numberVariable(state.variables.__reflections) : 0;
-      const allowance = budget.maxConsecutiveNonProgress * (reflections + 1);
-      if (trailingNonProgress(state.actions) >= allowance) {
-        return "max_consecutive_non_progress";
-      }
-    }
-
-    if (budget.maxGoalDepth !== undefined && openGoalCount(state.actions) >= budget.maxGoalDepth) {
-      return "max_goal_depth";
-    }
-
-    if (budget.maxToolCalls !== undefined && state.toolCallCount >= budget.maxToolCalls) {
-      return "max_tool_calls";
-    }
-
-    if (budget.maxFailures !== undefined && state.failureCount >= budget.maxFailures) {
-      return "max_failures";
-    }
-
-    if (budget.maxWallClockMs !== undefined) {
-      const elapsed = Date.parse(this.#clock.now()) - Date.parse(state.createdAt);
-      if (Number.isFinite(elapsed) && elapsed >= budget.maxWallClockMs) {
-        return "max_wall_clock_ms";
-      }
-    }
-
-    const usage = state.tokenUsage;
-    if (usage !== undefined) {
-      if (budget.maxTotalTokens !== undefined && usage.totalTokens >= budget.maxTotalTokens) {
-        return "max_total_tokens";
-      }
-      if (budget.maxInputTokens !== undefined && usage.inputTokens >= budget.maxInputTokens) {
-        return "max_input_tokens";
-      }
-      if (budget.maxOutputTokens !== undefined && usage.outputTokens >= budget.maxOutputTokens) {
-        return "max_output_tokens";
-      }
-    }
-
-    return undefined;
-  }
-
+  // RecordBudget counters are derived from durable state rather than stored, so
+  // `variables` is never polluted.
   async #recordObservation(
     state: AgentState,
     observation: Observation,
     options: { countToolCall?: boolean } = { countToolCall: true }
   ): Promise<AgentState> {
     return this.#stateStore.save({
-      ...withoutPendingApproval(state),
+      ...state,
       status: "running",
       observations: [...state.observations, structuredClone(observation)],
       failureCount: state.failureCount + (observation.success ? 0 : 1),
@@ -1153,7 +685,7 @@ export class AgentEngine {
   async #recordObservations(state: AgentState, observations: Observation[]): Promise<AgentState> {
     const failures = observations.filter((observation) => !observation.success).length;
     return this.#stateStore.save({
-      ...withoutPendingApproval(state),
+      ...state,
       status: "running",
       observations: [
         ...state.observations,
@@ -1168,78 +700,11 @@ export class AgentEngine {
   async #complete(state: AgentState, input: AgentRunInput, output: string): Promise<AgentResult> {
     const completed = await this.#saveStatus(state, "completed");
     await this.#appendEvent(completed, input, "task_completed", { output });
-    await this.#governMemory(completed, input);
 
     return {
       status: "completed",
       output,
       state: completed
-    };
-  }
-
-  // Kernel-driven memory governance: on completion, hand the run to the injected
-  // governor and emit the resulting audit event. Best-effort — a governance
-  // failure never undoes an already-completed run.
-  async #governMemory(state: AgentState, input: AgentRunInput): Promise<void> {
-    if (this.#memoryGovernor === undefined) {
-      return;
-    }
-
-    try {
-      const sourceEventIds = await this.#sourceEventIds(state.runId);
-      const outcome = await this.#memoryGovernor.govern({
-        agent: input.agent,
-        task: input.task,
-        host: input.host,
-        state,
-        sourceEventIds
-      });
-
-      if (outcome.status === "written") {
-        await this.#appendEvent(state, input, "memory_written", {
-          memoryId: outcome.item.id,
-          scope: outcome.item.scope,
-          reason: outcome.reason
-        });
-      } else if (outcome.status === "proposed") {
-        await this.#appendEvent(state, input, "memory_write_proposed", {
-          memoryId: outcome.item.id,
-          scope: outcome.item.scope,
-          reason: outcome.reason
-        });
-      }
-    } catch {
-      // Governance is advisory and must not fail a completed run.
-    }
-  }
-
-  async #waitForUser(state: AgentState, question: string): Promise<AgentResult> {
-    const waiting = await this.#saveStatus(state, "waiting_for_user");
-
-    return {
-      status: "waiting_for_user",
-      output: question,
-      state: waiting
-    };
-  }
-
-  async #waitForSchedule(
-    state: AgentState,
-    action: ScheduleAction,
-    input: AgentRunInput
-  ): Promise<AgentResult> {
-    const waiting = await this.#saveStatus(state, "waiting_for_schedule");
-    await this.#appendEvent(waiting, input, "task_scheduled", {
-      actionId: action.id,
-      ...(action.resumeAfterMs !== undefined ? { resumeAfterMs: action.resumeAfterMs } : {}),
-      ...(action.waitForEvent !== undefined ? { waitForEvent: action.waitForEvent } : {}),
-      ...(action.reason !== undefined ? { reason: action.reason } : {})
-    });
-
-    return {
-      status: "waiting_for_schedule",
-      scheduleRequest: scheduleRequestFor(action),
-      state: waiting
     };
   }
 
@@ -1251,11 +716,6 @@ export class AgentEngine {
    * verify rather than assume). No-op when the tail is already reconciled.
    */
   async #reconcileToolTail(state: AgentState, input: AgentRunInput): Promise<AgentState> {
-    // A tool_call awaiting approval is legitimately unobserved — not a crash;
-    // never reconcile the pending-approval action or any parked-approval run.
-    if (state.status === "waiting_for_approval") {
-      return state;
-    }
     const last = state.actions.at(-1);
     if (last === undefined || last.type !== "tool_call") {
       return state;
@@ -1283,119 +743,6 @@ export class AgentEngine {
     return updated;
   }
 
-  /**
-   * Turn 2 and beyond: append the user's reply as a kernel-stamped Message,
-   * emit a `user_message` event (payload carries id/content/createdAt so replay
-   * reconstructs the message exactly), and put the run back to `running`.
-   */
-  async #acceptUserMessage(
-    state: AgentState,
-    input: AgentRunInput,
-    content: string
-  ): Promise<AgentState> {
-    const message: Message = {
-      id: this.#idGenerator.nextId(),
-      role: "user",
-      content,
-      createdAt: this.#clock.now()
-    };
-    // A message never overrides an owed approval; otherwise the run resumes.
-    const nextStatus = state.status === "waiting_for_approval" ? state.status : "running";
-    const updated = await this.#stateStore.save({
-      ...state,
-      status: nextStatus,
-      messages: [...state.messages, message]
-    });
-    await this.#appendEvent(updated, input, "user_message", {
-      messageId: message.id,
-      content: message.content,
-      createdAt: message.createdAt
-    });
-    return updated;
-  }
-
-  /**
-   * Self-correction: when stalled in `reflect` mode, inject a reflection message
-   * so the planner re-strategizes instead of stopping. Returns the updated state
-   * if a reflection was injected (the caller continues the loop with it).
-   */
-  async #maybeReflect(
-    state: AgentState,
-    budget: RunBudget,
-    input: AgentRunInput
-  ): Promise<AgentState | undefined> {
-    if (budget.onNonProgress !== "reflect" || budget.maxConsecutiveNonProgress === undefined) {
-      return undefined;
-    }
-    if (budget.maxReflections === undefined) {
-      return undefined;
-    }
-    const reflections = numberVariable(state.variables.__reflections);
-    if (reflections >= budget.maxReflections) {
-      return undefined;
-    }
-    const boundary = budget.maxConsecutiveNonProgress * (reflections + 1);
-    const trailing = trailingNonProgress(state.actions);
-    if (trailing < boundary) {
-      return undefined;
-    }
-
-    const reflectionMessage: Message = {
-      id: this.#idGenerator.nextId(),
-      role: "user",
-      content:
-        this.#reflectionMessage?.(state) ??
-        "You appear to be stuck: the last several actions made no progress " +
-          "toward the goal. Reflect on why, then choose a different approach (a " +
-          "concrete tool call or a final answer) instead of repeating yourself.",
-      createdAt: this.#clock.now()
-    };
-    const saved = await this.#stateStore.save({
-      ...state,
-      variables: { ...state.variables, __reflections: reflections + 1 },
-      messages: [...state.messages, reflectionMessage]
-    });
-    // The payload carries the full message so `state.messages` stays replay-covered.
-    await this.#appendEvent(saved, input, "reflection_injected", {
-      reflection: reflections + 1,
-      trailingNonProgress: trailing,
-      messageId: reflectionMessage.id,
-      content: reflectionMessage.content,
-      createdAt: reflectionMessage.createdAt
-    });
-    return saved;
-  }
-
-  async #waitForApproval(
-    state: AgentState,
-    input: AgentRunInput,
-    approvalRequest: NonNullable<AgentState["pendingApproval"]>,
-    host: HostContext
-  ): Promise<AgentResult> {
-    const waiting = await this.#stateStore.save({
-      ...state,
-      status: "waiting_for_approval",
-      pendingApproval: structuredClone(approvalRequest)
-    });
-    await this.#appendEvent(waiting, input, "approval_requested", {
-      approvalId: approvalRequest.id,
-      actionId: approvalRequest.action.id,
-      reason: approvalRequest.reason,
-      approvalRequest: structuredClone(approvalRequest) as JsonObject
-    });
-    await this.#approvalProvider?.submit({
-      runId: waiting.runId,
-      request: approvalRequest,
-      host
-    });
-
-    return {
-      status: "waiting_for_approval",
-      approvalRequest,
-      state: waiting
-    };
-  }
-
   async #stopState(state: AgentState, input: AgentRunInput, reason: string): Promise<AgentResult> {
     const stopped = await this.#saveStatus(state, "stopped");
     await this.#appendEvent(stopped, input, "task_stopped", { reason });
@@ -1420,7 +767,7 @@ export class AgentEngine {
 
   async #saveStatus(state: AgentState, status: AgentState["status"]): Promise<AgentState> {
     return this.#stateStore.save({
-      ...withoutPendingApproval(state),
+      ...state,
       status
     });
   }
@@ -1450,39 +797,6 @@ export class AgentEngine {
           error: "already_failed",
           state
         };
-      case "waiting_for_user": {
-        const question = findLast(state.actions, (action) => action.type === "ask_user");
-
-        return {
-          status: "waiting_for_user",
-          output: question?.type === "ask_user" ? question.question : "",
-          state
-        };
-      }
-      case "waiting_for_approval":
-        if (state.pendingApproval !== undefined) {
-          return {
-            status: "waiting_for_approval",
-            approvalRequest: state.pendingApproval,
-            state
-          };
-        }
-
-        return {
-          status: "failed",
-          error: "waiting_for_approval state is missing pendingApproval",
-          state
-        };
-      case "waiting_for_schedule": {
-        const schedule = findLast(state.actions, (action) => action.type === "schedule");
-
-        return {
-          status: "waiting_for_schedule",
-          scheduleRequest:
-            schedule?.type === "schedule" ? scheduleRequestFor(schedule) : { actionId: "" },
-          state
-        };
-      }
       case "running":
         return {
           status: "step_completed",
@@ -1706,16 +1020,6 @@ export class AgentEngine {
     }
   }
 
-  async #sourceEventIds(runId: string): Promise<string[]> {
-    try {
-      if (this.#stateStore.listLogIds !== undefined) {
-        return await this.#stateStore.listLogIds(runId);
-      }
-      return (await this.#stateStore.listLog(runId)).map((entry) => entry.id);
-    } catch {
-      return [];
-    }
-  }
 }
 
 export function createAgentEngine(options: AgentEngineOptions): AgentEngine {
@@ -1787,11 +1091,6 @@ function policyPayload(action: Action, decision: PolicyDecision): JsonObject {
     payload.violations = [...decision.violations];
   }
 
-  if (decision.decision === "require_approval") {
-    payload.approvalId = decision.approvalRequest.id;
-    payload.approvalRequest = structuredClone(decision.approvalRequest) as JsonObject;
-  }
-
   if (decision.metadata !== undefined) {
     payload.metadata = structuredClone(decision.metadata);
   }
@@ -1817,12 +1116,6 @@ function observationPayload(action: Action, observation: Observation): JsonObjec
   return payload;
 }
 
-function withoutPendingApproval(state: AgentState): AgentState {
-  const next = { ...state };
-  delete next.pendingApproval;
-
-  return next;
-}
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) {
@@ -1832,21 +1125,7 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
-function sameJson(left: unknown, right: unknown): boolean {
-  return JSON.stringify(left) === JSON.stringify(right);
-}
 
-function findLast<T extends { type: string }>(
-  items: T[],
-  predicate: (item: T) => boolean
-): T | undefined {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (predicate(items[index]!)) {
-      return items[index];
-    }
-  }
-  return undefined;
-}
 
 const textEncoder = new TextEncoder();
 
@@ -1854,30 +1133,8 @@ function textBytes(value: string): number {
   return textEncoder.encode(value).byteLength;
 }
 
-function numberVariable(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) ? value : 0;
-}
 
-function scheduleRequestFor(action: ScheduleAction): ScheduleRequest {
-  return {
-    actionId: action.id,
-    resumeAfterMs: action.resumeAfterMs,
-    waitForEvent: action.waitForEvent,
-    reason: action.reason
-  };
-}
 
-function trailingNonProgress(actions: Action[]): number {
-  let count = 0;
-  for (let index = actions.length - 1; index >= 0; index -= 1) {
-    const action = actions[index]!;
-    if (action.type === "tool_call" || isDelegationAction(action)) {
-      break;
-    }
-    count += 1;
-  }
-  return count;
-}
 
 function abortReason(signal: AbortSignal | undefined): string | undefined {
   if (signal?.aborted !== true) {

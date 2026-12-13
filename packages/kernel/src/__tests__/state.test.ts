@@ -1,12 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
+import { incrementalIds } from "./helpers.js";
 import {
   AGENT_KERNEL_SCHEMA_VERSION,
-  ConsoleObserver,
-  InMemoryObserver,
   InMemoryStateStore,
   NoopObserver,
-  createDefaultClock,
-  createIncrementingIdGenerator
+  createDefaultClock
 } from "../index.js";
 
 const host = {
@@ -22,7 +20,7 @@ const host = {
 
 describe("state store and observer", () => {
   it("creates state and appends versioned execution log entries", async () => {
-    const ids = createIncrementingIdGenerator("id");
+    const ids = incrementalIds("id");
     const clock = createDefaultClock();
     const store = new InMemoryStateStore({ idGenerator: ids, clock });
     const state = await store.create({
@@ -67,7 +65,7 @@ describe("state store and observer", () => {
 
     const action = {
       id: "action-1",
-      type: "thought" as const,
+      type: "final_answer" as const,
       content: "thinking",
       createdAt: state.createdAt
     };
@@ -108,7 +106,12 @@ describe("state store and observer", () => {
   });
 
   it("records observer events in order", async () => {
-    const observer = new InMemoryObserver();
+    const events: { id: string }[] = [];
+    const observer = {
+      emit: async (event: { id: string } & Record<string, unknown>) => {
+        events.push(event);
+      }
+    };
     await observer.emit({
       id: "event-1",
       runId: "run-1",
@@ -129,7 +132,7 @@ describe("state store and observer", () => {
       tenantId: "tenant-1",
       traceId: "trace-1"
     });
-    expect(observer.events.map((event) => event.id)).toEqual(["event-1", "event-2"]);
+    expect(events.map((event) => event.id)).toEqual(["event-1", "event-2"]);
   });
 
   it("treats observer failures as best-effort for state and log writes", async () => {
@@ -237,7 +240,7 @@ describe("state store and observer", () => {
 
   it("queryLogs filters by type, afterSequence, limit, and offset", async () => {
     const store = new InMemoryStateStore({
-      idGenerator: createIncrementingIdGenerator("id"),
+      idGenerator: incrementalIds("id"),
       clock: { now: () => "2026-05-28T00:00:00.000Z" }
     });
     const state = await store.create({
@@ -339,9 +342,5 @@ describe("state store and observer", () => {
     };
 
     await expect(new NoopObserver().emit(event)).resolves.toBeUndefined();
-    await new ConsoleObserver().emit(event);
-
-    expect(info).toHaveBeenCalledWith(JSON.stringify(event));
-    info.mockRestore();
   });
 });

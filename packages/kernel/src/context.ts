@@ -1,10 +1,10 @@
+// Modified from @agentic-kernel/core 0.9.0: trimmed for this cell (ADR-0060).
 import type {
   Agent,
   AgentContext,
   AgentContextState,
   AgentState,
   Action,
-  CapabilityDescriptor,
   HostContext,
   JsonObject,
   JsonValue,
@@ -13,8 +13,6 @@ import type {
   Observation,
   Task
 } from "./contracts.js";
-import type { CapabilityDenial, CapabilityRegistry } from "./capabilities.js";
-import { deriveGoals } from "./goals.js";
 import { NoopMemory, type MemoryManager } from "./memory.js";
 import type { PolicyManager } from "./policy.js";
 import { ToolRegistry } from "./tools.js";
@@ -29,7 +27,6 @@ import {
 export type ContextBuilderOptions = {
   memory?: MemoryManager;
   tools?: ToolRegistry;
-  capabilityRegistry?: CapabilityRegistry;
   memoryLimit?: number;
   recentLimit?: number;
   /** When it implements filterTools, the offered toolset is shaped pre-planning. */
@@ -46,7 +43,6 @@ export type ContextBuilderInput = {
 export class ContextBuilder {
   readonly #memory: MemoryManager;
   readonly #tools: ToolRegistry;
-  readonly #capabilityRegistry?: CapabilityRegistry;
   readonly #policy?: PolicyManager;
   readonly #memoryLimit: number;
   readonly #recentLimit: number;
@@ -54,7 +50,6 @@ export class ContextBuilder {
   constructor(options: ContextBuilderOptions = {}) {
     this.#memory = options.memory ?? new NoopMemory();
     this.#tools = options.tools ?? new ToolRegistry();
-    this.#capabilityRegistry = options.capabilityRegistry;
     this.#policy = options.policy;
     this.#memoryLimit = boundedLimit(options.memoryLimit ?? 5);
     this.#recentLimit = boundedLimit(options.recentLimit ?? 10);
@@ -93,13 +88,6 @@ export class ContextBuilder {
       });
     }
 
-    const compactedSummary = extractCompactedSummary(input.state.variables);
-    const resolvedCapabilities = resolveAgentCapabilities(
-      this.#capabilityRegistry,
-      input.agent.capabilities,
-      input.host
-    );
-
     return {
       agent: input.agent,
       task: input.task,
@@ -112,37 +100,12 @@ export class ContextBuilder {
       ),
       retrievedMemory,
       availableTools,
-      capabilities: resolvedCapabilities.capabilities,
-      ...(resolvedCapabilities.denied.length > 0
-        ? { deniedCapabilities: resolvedCapabilities.denied }
-        : {}),
-      ...(resolvedCapabilities.missing.length > 0
-        ? { missingCapabilities: resolvedCapabilities.missing }
-        : {}),
-      ...(() => {
-        const goals = deriveGoals(input.state.actions);
-        return goals.length > 0 ? { goals } : {};
-      })(),
-      ...(compactedSummary !== undefined ? { compactedSummary } : {}),
       budgets: {
         maxSteps,
         remainingSteps: Math.max(0, maxSteps - input.state.step)
       }
     };
   }
-}
-
-function resolveAgentCapabilities(
-  registry: CapabilityRegistry | undefined,
-  ids: string[] | undefined,
-  host: HostContext
-): { capabilities: CapabilityDescriptor[]; denied: CapabilityDenial[]; missing: string[] } {
-  if (registry === undefined || ids === undefined || ids.length === 0) {
-    return { capabilities: [], denied: [], missing: [] };
-  }
-
-  // Surface denied/missing instead of dropping them, so capability gaps are auditable.
-  return registry.resolve({ ids, host });
 }
 
 const RECALL_QUERY_MAX_CHARS = 2000;
@@ -153,7 +116,7 @@ const OBSERVATION_SNIPPET_MAX_CHARS = 200;
  * task. Keeps `task.input` (the standing intent) and adds where the run actually
  * went — the latest user message and recent successful observation snippets —
  * bounded to a char budget. On turn 1 (no messages/observations yet) this returns
- * exactly `task.input`, so turn-1 behavior and existing replay/tests are unchanged.
+ * exactly `task.input`.
  */
 function buildRecallQuery(input: ContextBuilderInput, recentLimit: number): string {
   const parts: string[] = [input.task.input];
@@ -229,10 +192,6 @@ function boundedState(state: AgentState): AgentContextState {
     contextState.workspaceId = state.workspaceId;
   }
 
-  if (state.pendingApproval !== undefined) {
-    contextState.pendingApproval = cloneApprovalRequest(state.pendingApproval);
-  }
-
   return contextState;
 }
 
@@ -257,17 +216,6 @@ function cloneAction(action: Action): Action {
 
 function cloneObservation(observation: Observation): Observation {
   return cloneJsonValue(observation) as Observation;
-}
-
-function cloneApprovalRequest(
-  approvalRequest: NonNullable<AgentContextState["pendingApproval"]>
-): NonNullable<AgentContextState["pendingApproval"]> {
-  return {
-    id: approvalRequest.id,
-    action: cloneAction(approvalRequest.action),
-    reason: approvalRequest.reason,
-    createdAt: approvalRequest.createdAt
-  };
 }
 
 function jsonFriendlyHost(host: HostContext): HostContext {
@@ -404,21 +352,6 @@ function sanitizeJsonValue(value: unknown): JsonValue | undefined {
 
   if (isPlainObject(value)) {
     return sanitizeJsonObject(value);
-  }
-
-  return undefined;
-}
-
-function extractCompactedSummary(variables: JsonObject): string | undefined {
-  const ctx = variables.compactedContext;
-  if (
-    ctx !== null &&
-    typeof ctx === "object" &&
-    !Array.isArray(ctx) &&
-    typeof (ctx as Record<string, unknown>).summary === "string"
-  ) {
-    const summary = (ctx as Record<string, unknown>).summary as string;
-    return summary.length > 0 ? summary : undefined;
   }
 
   return undefined;

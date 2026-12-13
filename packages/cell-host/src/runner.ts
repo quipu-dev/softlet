@@ -391,9 +391,7 @@ export class CellRunner {
       ? undefined
       : result.status === "failed"
         ? result.error
-        : result.status === "stopped"
-          ? result.reason
-          : `status=${result.status}`;
+        : result.reason;
     flushDraft(true);
     // A batch that was cut short still owes its transcript an ending: recording
     // it here keeps the row from showing "running" forever, and the wording

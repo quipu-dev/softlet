@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   BasicPolicy,
-  FakePlanner,
   InMemoryStateStore,
   ToolRegistry,
   createAgentEngine,
   type Action,
+  type AgentContext,
   type FinalAnswerAction,
   type ToolCallAction
 } from "../index.js";
@@ -40,7 +40,13 @@ async function run(contextLimit?: number): Promise<number> {
     ...Array.from({ length: 14 }, (_, index) => call(`call-${index}`)),
     final("final")
   ];
-  const planner = new FakePlanner(actions);
+  const contexts: AgentContext[] = [];
+  const planner = {
+    plan: async (context: AgentContext) => {
+      contexts.push(context);
+      return actions.shift() ?? final("done");
+    }
+  };
   const engine = createAgentEngine({
     planner,
     policy: new BasicPolicy({ maxSteps: Number.POSITIVE_INFINITY, allowedTools: ["echo"] }),
@@ -64,7 +70,7 @@ async function run(contextLimit?: number): Promise<number> {
   });
 
   expect(result.status).toBe("completed");
-  return planner.contexts.at(-1)?.recentObservations.length ?? 0;
+  return contexts.at(-1)?.recentObservations.length ?? 0;
 }
 
 describe("context limit", () => {

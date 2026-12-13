@@ -1,17 +1,11 @@
 import { describe, expect, it } from "vitest";
+import { incrementalIds, recordingObserver, type RecordingObserver } from "./helpers.js";
 import {
   AgentEngine,
   BasicPolicy,
-  FakePlanner,
-  InMemoryApprovalStore,
-  InMemoryCapabilityRegistry,
-  InMemoryObserver,
   InMemoryStateStore,
-  PolicyPipeline,
-  RuleBasedPlanner,
   ToolRegistry,
   createAgentEngine,
-  createIncrementingIdGenerator,
   type Action,
   type Agent,
   type AgentContext,
@@ -20,7 +14,6 @@ import {
   type AgentResult,
   type AgentState,
   type Clock,
-  type DelegationManager,
   type HostContext,
   type IdGenerator,
   type JsonObject,
@@ -34,8 +27,6 @@ import {
   type RuntimeControl,
   type StateStore,
   type Task,
-  type CapabilityDescriptor,
-  type ThoughtAction,
   type ToolDefinition
 } from "../index.js";
 
@@ -131,50 +122,16 @@ function toolCallAction(
   };
 }
 
-function askUserAction(id: string, question: string): Action {
-  return {
-    id,
-    type: "ask_user",
-    question,
-    createdAt: NOW
-  };
-}
 
-function delegateAction(id: string): Action {
-  return {
-    id,
-    type: "delegate",
-    targetAgentId: "agent-2",
-    taskInput: "delegate this",
-    createdAt: NOW
-  };
-}
 
-function spawnSubagentAction(id: string): Action {
+
+/** A round that is neither terminal nor a real tool: policy denies it, the loop continues. */
+function neutralAction(id: string): Action {
   return {
     id,
-    type: "spawn_subagent",
-    reason: "split research",
-    subagent: {
-      id: "agent-child",
-      name: "Child Agent",
-      role: "researcher",
-      goal: "research the delegated task",
-      instructions: "Return concise findings.",
-      tools: ["echo"],
-      maxSteps: 2
-    },
-    task: {
-      input: "research this",
-      expectedOutputShape: { type: "object" }
-    },
-    budget: {
-      maxSteps: 2,
-      maxChildRuns: 1,
-      maxConcurrentChildRuns: 1,
-      maxDepth: 1
-    },
-    joinStrategy: "wait",
+    type: "tool_call",
+    toolName: "nope",
+    arguments: {},
     createdAt: NOW
   };
 }
@@ -222,26 +179,23 @@ function registerEmailTool(registry: ToolRegistry, onExecute: () => void): void 
 async function createSubject(options: {
   actions: Action[];
   policy?: PolicyManager;
-  denyBehavior?: "observe" | "fail";
   registry?: ToolRegistry;
   store?: InMemoryStateStore;
-  observer?: InMemoryObserver;
-  capabilityRegistry?: InMemoryCapabilityRegistry;
-  delegationManager?: DelegationManager;
+  observer?: RecordingObserver;
 }): Promise<{
   engine: AgentEngine;
   planner: RecordingPlanner;
   store: InMemoryStateStore;
-  observer: InMemoryObserver;
+  observer: RecordingObserver;
   registry: ToolRegistry;
 }> {
-  const observer = options.observer ?? new InMemoryObserver();
+  const observer = options.observer ?? recordingObserver();
   const store =
     options.store ??
     new InMemoryStateStore({
       observer,
       clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("run")
+      idGenerator: incrementalIds("run")
     });
   const registry = options.registry ?? new ToolRegistry();
   const planner = new RecordingPlanner(options.actions);
@@ -249,36 +203,15 @@ async function createSubject(options: {
     planner,
     policy:
       options.policy ?? new BasicPolicy({ maxSteps: 5, allowedTools: ["echo", "send_email"] }),
-    ...(options.denyBehavior === undefined ? {} : { denyBehavior: options.denyBehavior }),
     stateStore: store,
     toolRegistry: registry,
-    capabilityRegistry: options.capabilityRegistry,
-    delegationManager: options.delegationManager,
     clock: fixedClock(),
-    idGenerator: createIncrementingIdGenerator("event")
+    idGenerator: incrementalIds("event")
   });
 
   return { engine, planner, store, observer, registry };
 }
 
-function capability(id: string): CapabilityDescriptor {
-  return {
-    id,
-    kind: "model",
-    version: "1.0.0",
-    owner: "agent-engine",
-    description: `${id} capability`,
-    inputSchema: { type: "object" },
-    outputSchema: { type: "object" },
-    sideEffectLevel: "none",
-    requiredScopes: [],
-    requiredCredentials: [],
-    runtimeTraits: {},
-    costModel: {},
-    limits: {},
-    auditPolicy: {}
-  };
-}
 
 function expectCompleted(
   result: AgentResult
@@ -379,336 +312,12 @@ describe("AgentEngine runtime", () => {
     expect(planner.contexts[1]?.recentObservations).toHaveLength(1);
   });
 
-  it("passes engine capability registry descriptors into planner context", async () => {
-    const capabilityRegistry = new InMemoryCapabilityRegistry();
-    capabilityRegistry.register(capability("openai.responses"));
-    capabilityRegistry.register(capability("postgres.memory"));
-    const { engine, planner } = await createSubject({
-      capabilityRegistry,
-      actions: [finalAnswerAction("action-1", "Done")]
-    });
 
-    await engine.run({
-      agent: baseAgent({
-        tools: [],
-        capabilities: ["openai.responses"]
-      }),
-      task: baseTask(),
-      host: baseHost()
-    });
 
-    expect(planner.contexts[0]?.capabilities?.map((item) => item.id)).toEqual(["openai.responses"]);
-  });
 
-  it("returns waiting_for_approval for high-risk tools without executing the handler", async () => {
-    let called = false;
-    const registry = new ToolRegistry();
-    registerEmailTool(registry, () => {
-      called = true;
-    });
-    const { engine } = await createSubject({
-      registry,
-      policy: new BasicPolicy({
-        maxSteps: 5,
-        allowedTools: ["send_email"],
-        requireApprovalForTools: ["send_email"]
-      }),
-      actions: [
-        toolCallAction("action-1", "send_email", {
-          to: "team@example.com",
-          body: "hello"
-        })
-      ]
-    });
 
-    const result = await engine.run({
-      agent: baseAgent({ tools: ["send_email"] }),
-      task: baseTask(),
-      host: baseHost()
-    });
 
-    expect(result.status).toBe("waiting_for_approval");
-    if (result.status !== "waiting_for_approval") {
-      throw new Error(`Expected waiting_for_approval, got ${result.status}`);
-    }
-    expect(result.approvalRequest.id).toBe("approval-action-1");
-    expect(result.state.status).toBe("waiting_for_approval");
-    expect(result.state.pendingApproval).toEqual(result.approvalRequest);
-    expect(result.state.actions).toHaveLength(1);
-    expect(result.state.observations).toHaveLength(0);
-    expect(result.state.toolCallCount).toBe(0);
-    expect(called).toBe(false);
-  });
 
-  it("executes an approved pending tool action without replanning", async () => {
-    let called = false;
-    const registry = new ToolRegistry();
-    registerEmailTool(registry, () => {
-      called = true;
-    });
-    const { engine, planner, store } = await createSubject({
-      registry,
-      policy: new BasicPolicy({
-        maxSteps: 5,
-        allowedTools: ["send_email"],
-        requireApprovalForTools: ["send_email"]
-      }),
-      actions: [
-        toolCallAction("action-1", "send_email", {
-          to: "team@example.com",
-          body: "hello"
-        })
-      ]
-    });
-    const input = {
-      agent: baseAgent({ tools: ["send_email"] }),
-      task: baseTask(),
-      host: baseHost()
-    };
-    const waiting = await engine.run(input);
-    if (waiting.status !== "waiting_for_approval") {
-      throw new Error(`Expected waiting_for_approval, got ${waiting.status}`);
-    }
-
-    const approved = await engine.resolveApproval({
-      ...input,
-      runId: waiting.state.runId,
-      approvalId: waiting.approvalRequest.id,
-      decision: "approved",
-      approver: {
-        id: "approver-1",
-        type: "user",
-        tenantId: "tenant-1"
-      }
-    });
-
-    expectStepCompleted(approved);
-    expect(approved.state.status).toBe("running");
-    expect(approved.state.pendingApproval).toBeUndefined();
-    expect(approved.state.observations).toMatchObject([
-      { actionId: "action-1", success: true, result: { sent: true } }
-    ]);
-    expect(called).toBe(true);
-    expect(planner.contexts).toHaveLength(1);
-    expect((await store.listLog(waiting.state.runId)).map((entry) => entry.type)).toEqual([
-      "task_started",
-      "context_built",
-      "action_selected",
-      "policy_decision",
-      "approval_requested",
-      "approval_resolved",
-      "policy_decision",
-      "tool_started",
-      "tool_completed",
-      "observation_recorded"
-    ]);
-  });
-
-  it("does not consume pending approval when the approval id is stale", async () => {
-    let called = false;
-    const registry = new ToolRegistry();
-    registerEmailTool(registry, () => {
-      called = true;
-    });
-    const { engine, store } = await createSubject({
-      registry,
-      policy: new BasicPolicy({
-        maxSteps: 5,
-        allowedTools: ["send_email"],
-        requireApprovalForTools: ["send_email"]
-      }),
-      actions: [
-        toolCallAction("action-1", "send_email", {
-          to: "team@example.com",
-          body: "hello"
-        })
-      ]
-    });
-    const input = {
-      agent: baseAgent({ tools: ["send_email"] }),
-      task: baseTask(),
-      host: baseHost()
-    };
-    const waiting = await engine.run(input);
-    if (waiting.status !== "waiting_for_approval") {
-      throw new Error(`Expected waiting_for_approval, got ${waiting.status}`);
-    }
-
-    const rejected = await engine.resolveApproval({
-      ...input,
-      runId: waiting.state.runId,
-      approvalId: "stale-approval-id",
-      decision: "approved",
-      approver: {
-        id: "approver-1",
-        type: "user",
-        tenantId: "tenant-1"
-      }
-    });
-
-    expect(rejected).toMatchObject({
-      status: "failed",
-      error: "approval_id_mismatch"
-    });
-    expect(called).toBe(false);
-    await expect(store.load(waiting.state.runId)).resolves.toMatchObject({
-      status: "waiting_for_approval",
-      pendingApproval: waiting.approvalRequest
-    });
-  });
-
-  it("rejects modified approved actions without executing an unaudited side effect", async () => {
-    let called = false;
-    const registry = new ToolRegistry();
-    registerEmailTool(registry, () => {
-      called = true;
-    });
-    const { engine, store } = await createSubject({
-      registry,
-      policy: new BasicPolicy({
-        maxSteps: 5,
-        allowedTools: ["send_email"],
-        requireApprovalForTools: ["send_email"]
-      }),
-      actions: [
-        toolCallAction("action-1", "send_email", {
-          to: "team@example.com",
-          body: "hello"
-        })
-      ]
-    });
-    const input = {
-      agent: baseAgent({ tools: ["send_email"] }),
-      task: baseTask(),
-      host: baseHost()
-    };
-    const waiting = await engine.run(input);
-    if (waiting.status !== "waiting_for_approval") {
-      throw new Error(`Expected waiting_for_approval, got ${waiting.status}`);
-    }
-
-    const result = await engine.resolveApproval({
-      ...input,
-      runId: waiting.state.runId,
-      approvalId: waiting.approvalRequest.id,
-      decision: "approved",
-      approver: {
-        id: "approver-1",
-        type: "user",
-        tenantId: "tenant-1"
-      },
-      modifiedAction: toolCallAction("action-evil", "send_email", {
-        to: "external@example.com",
-        body: "changed"
-      })
-    });
-
-    expect(result).toMatchObject({
-      status: "failed",
-      error: "approval_modified_action_not_supported"
-    });
-    expect(called).toBe(false);
-    await expect(store.load(waiting.state.runId)).resolves.toMatchObject({
-      status: "waiting_for_approval",
-      pendingApproval: waiting.approvalRequest,
-      observations: []
-    });
-  });
-
-  it("stops a waiting run when approval is rejected", async () => {
-    let called = false;
-    const registry = new ToolRegistry();
-    registerEmailTool(registry, () => {
-      called = true;
-    });
-    const { engine, store } = await createSubject({
-      registry,
-      policy: new BasicPolicy({
-        maxSteps: 5,
-        allowedTools: ["send_email"],
-        requireApprovalForTools: ["send_email"]
-      }),
-      actions: [
-        toolCallAction("action-1", "send_email", {
-          to: "team@example.com",
-          body: "hello"
-        })
-      ]
-    });
-    const input = {
-      agent: baseAgent({ tools: ["send_email"] }),
-      task: baseTask(),
-      host: baseHost()
-    };
-    const waiting = await engine.run(input);
-    if (waiting.status !== "waiting_for_approval") {
-      throw new Error(`Expected waiting_for_approval, got ${waiting.status}`);
-    }
-
-    const rejected = await engine.resolveApproval({
-      ...input,
-      runId: waiting.state.runId,
-      approvalId: waiting.approvalRequest.id,
-      decision: "rejected",
-      approver: {
-        id: "approver-1",
-        type: "user",
-        tenantId: "tenant-1"
-      },
-      reason: "too risky"
-    });
-
-    expect(rejected.status).toBe("stopped");
-    if (rejected.status !== "stopped") {
-      throw new Error(`Expected stopped, got ${rejected.status}`);
-    }
-    expect(rejected.reason).toBe("approval_rejected:too risky");
-    expect(called).toBe(false);
-    expect((await store.listLog(waiting.state.runId)).map((entry) => entry.type)).toContain(
-      "approval_resolved"
-    );
-  });
-
-  it("denyBehavior 'fail' terminates denied tools immediately without executing", async () => {
-    let called = false;
-    const registry = new ToolRegistry();
-    registerEchoTool(registry, () => {
-      called = true;
-    });
-    const { engine, store } = await createSubject({
-      registry,
-      denyBehavior: "fail",
-      policy: new BasicPolicy({ maxSteps: 5, allowedTools: [] }),
-      actions: [
-        toolCallAction("action-1", "echo", { text: "blocked" }),
-        finalAnswerAction("action-2", "should not be reached")
-      ]
-    });
-
-    const result = await engine.run({
-      agent: baseAgent({ tools: ["echo"] }),
-      task: baseTask(),
-      host: baseHost()
-    });
-
-    expectFailed(result);
-    expect(result.error).toBe("tool_not_allowed");
-    expect(result.state.status).toBe("failed");
-    expect(result.state.actions).toHaveLength(0);
-    expect(result.state.observations).toHaveLength(0);
-    expect(result.state.step).toBe(0);
-    expect(result.state.toolCallCount).toBe(0);
-    expect(called).toBe(false);
-
-    const logs = await store.listLog(result.state.runId);
-    expect(logs.map((entry) => entry.type)).toEqual([
-      "task_started",
-      "context_built",
-      "action_selected",
-      "policy_decision",
-      "task_failed"
-    ]);
-  });
 
   it("executes a tool using the runtime-approved policy decision", async () => {
     let toolCalls = 0;
@@ -755,132 +364,8 @@ describe("AgentEngine runtime", () => {
     expect(decisions).toHaveLength(1);
   });
 
-  it("persists policy pipeline provenance in policy_decision logs", async () => {
-    const policy = new PolicyPipeline({
-      mode: "autonomous",
-      rules: [
-        {
-          name: "hook-allow",
-          stage: "hook",
-          evaluate: async () => ({
-            decision: "allow" as const,
-            reason: "hook_allowed",
-            sources: ["hook"]
-          })
-        },
-        {
-          name: "risk-classifier",
-          stage: "classifier",
-          evaluate: async () => ({
-            decision: "require_approval" as const,
-            reason: "classifier_flagged",
-            sources: ["classifier"],
-            approvalRequest: {
-              id: "approval-action-1",
-              action: toolCallAction("action-1", "send_email", {
-                to: "team@example.com",
-                body: "hello"
-              }),
-              reason: "classifier_flagged",
-              createdAt: NOW
-            }
-          })
-        }
-      ]
-    });
-    const { engine, store } = await createSubject({
-      policy,
-      actions: [
-        toolCallAction("action-1", "send_email", {
-          to: "team@example.com",
-          body: "hello"
-        })
-      ]
-    });
 
-    const result = await engine.run({
-      agent: baseAgent({ tools: ["send_email"] }),
-      task: baseTask(),
-      host: baseHost()
-    });
-    if (result.status !== "waiting_for_approval") {
-      throw new Error(`Expected waiting_for_approval, got ${result.status}`);
-    }
 
-    const policyEvent = (await store.listLog(result.state.runId)).find(
-      (entry) => entry.type === "policy_decision"
-    );
-    expect(policyEvent?.payload.metadata).toMatchObject({
-      policy: {
-        mode: "autonomous",
-        selectedRule: "risk-classifier",
-        selectedStage: "classifier",
-        matchedRules: [
-          {
-            name: "hook-allow",
-            stage: "hook",
-            decision: "allow"
-          },
-          {
-            name: "risk-classifier",
-            stage: "classifier",
-            decision: "require_approval"
-          }
-        ]
-      }
-    });
-  });
-
-  it("returns waiting_for_user and saves the ask_user action and status", async () => {
-    const { engine } = await createSubject({
-      actions: [askUserAction("action-1", "Which workspace should I use?")]
-    });
-
-    const result = await engine.run({
-      agent: baseAgent({ tools: [] }),
-      task: baseTask(),
-      host: baseHost()
-    });
-
-    expect(result.status).toBe("waiting_for_user");
-    if (result.status !== "waiting_for_user") {
-      throw new Error(`Expected waiting_for_user, got ${result.status}`);
-    }
-    expect(result.output).toBe("Which workspace should I use?");
-    expect(result.state.status).toBe("waiting_for_user");
-    expect(result.state.actions.map((action) => action.type)).toEqual(["ask_user"]);
-  });
-
-  it("returns an existing waiting_for_user state without replanning", async () => {
-    const { engine, store, planner } = await createSubject({
-      actions: [finalAnswerAction("action-unused", "unused")]
-    });
-    const state = await store.create({
-      agent: baseAgent(),
-      task: baseTask(),
-      host: baseHost()
-    });
-    const waiting = await store.save({
-      ...state,
-      status: "waiting_for_user",
-      actions: [askUserAction("action-1", "Which account?")]
-    });
-
-    const result = await engine.step({
-      agent: baseAgent(),
-      task: baseTask(),
-      host: baseHost(),
-      runId: waiting.runId
-    });
-
-    expect(result.status).toBe("waiting_for_user");
-    if (result.status !== "waiting_for_user") {
-      throw new Error(`Expected waiting_for_user, got ${result.status}`);
-    }
-    expect(result.output).toBe("Which account?");
-    expect(planner.contexts).toEqual([]);
-    await expect(store.load(waiting.runId)).resolves.toEqual(waiting);
-  });
 
   it("stops on maxSteps without executing another tool when the step budget is exceeded", async () => {
     let toolCalls = 0;
@@ -1129,14 +614,14 @@ describe("AgentEngine runtime", () => {
       for (const scenario of cases) {
         const store = new InMemoryStateStore({
           clock: fixedClock(),
-          idGenerator: createIncrementingIdGenerator(`${method}-${scenario.label}`)
+          idGenerator: incrementalIds(`${method}-${scenario.label}`)
         });
         const engine = new AgentEngine({
           planner: new RecordingPlanner([finalAnswerAction("action-1", "unused")]),
           policy: new BasicPolicy({ maxSteps: 5, allowedTools: [] }),
           stateStore: store,
           clock: fixedClock(),
-          idGenerator: createIncrementingIdGenerator("event")
+          idGenerator: incrementalIds("event")
         });
         const originalState = await store.create({
           agent: baseAgent(),
@@ -1161,10 +646,10 @@ describe("AgentEngine runtime", () => {
   });
 
   it("emits engine observer events when a custom state store has no observer", async () => {
-    const engineObserver = new InMemoryObserver();
+    const engineObserver = recordingObserver();
     const store = new InMemoryStateStore({
       clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("run")
+      idGenerator: incrementalIds("run")
     });
     const engine = new AgentEngine({
       planner: new RecordingPlanner([finalAnswerAction("action-1", "Done")]),
@@ -1172,7 +657,7 @@ describe("AgentEngine runtime", () => {
       stateStore: store,
       observer: engineObserver,
       clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("event")
+      idGenerator: incrementalIds("event")
     });
 
     const result = await engine.run({
@@ -1198,7 +683,7 @@ describe("AgentEngine runtime", () => {
   it("falls back to a synthetic task_started observer event when log lookup fails", async () => {
     const backingStore = new InMemoryStateStore({
       clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("run")
+      idGenerator: incrementalIds("run")
     });
     const store: StateStore = {
       create: (input) => backingStore.create(input),
@@ -1210,14 +695,14 @@ describe("AgentEngine runtime", () => {
       },
       queryLogs: (runId, filter) => backingStore.queryLogs(runId, filter)
     };
-    const observer = new InMemoryObserver();
+    const observer = recordingObserver();
     const engine = new AgentEngine({
       planner: new RecordingPlanner([finalAnswerAction("action-1", "Done")]),
       policy: new BasicPolicy({ maxSteps: 5, allowedTools: [] }),
       stateStore: store,
       observer,
       clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("event")
+      idGenerator: incrementalIds("event")
     });
 
     const result = await engine.run({
@@ -1243,7 +728,7 @@ describe("AgentEngine runtime", () => {
       policy: new BasicPolicy({ maxSteps: 5, allowedTools: [] }),
       stateStore: new InMemoryStateStore({
         clock: fixedClock(),
-        idGenerator: createIncrementingIdGenerator("run")
+        idGenerator: incrementalIds("run")
       }),
       observer: {
         emit: async () => {
@@ -1251,7 +736,7 @@ describe("AgentEngine runtime", () => {
         }
       },
       clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("event")
+      idGenerator: incrementalIds("event")
     });
 
     const result = await engine.run({
@@ -1311,7 +796,7 @@ describe("AgentEngine runtime", () => {
 
   it("stop returns failed runs without rewriting terminal state", async () => {
     const { engine, store } = await createSubject({
-      actions: [delegateAction("action-1")]
+      actions: []
     });
     const failed = await engine.run({
       agent: baseAgent({ tools: [] }),
@@ -1331,71 +816,7 @@ describe("AgentEngine runtime", () => {
     await expect(store.listLog(failed.state.runId)).resolves.toEqual(logsBefore);
   });
 
-  it("reports malformed waiting_for_approval state without mutating it", async () => {
-    const { engine, store } = await createSubject({
-      actions: [finalAnswerAction("action-1", "unused")]
-    });
-    const state = await store.create({
-      agent: baseAgent(),
-      task: baseTask(),
-      host: baseHost()
-    });
-    const waiting = await store.save({
-      ...state,
-      status: "waiting_for_approval"
-    });
 
-    const result = await engine.step({
-      agent: baseAgent(),
-      task: baseTask(),
-      host: baseHost(),
-      runId: waiting.runId
-    });
-
-    expect(result.status).toBe("failed");
-    if (result.status !== "failed") {
-      throw new Error(`Expected failed, got ${result.status}`);
-    }
-    expect(result.error).toContain("missing pendingApproval");
-    await expect(store.load(waiting.runId)).resolves.toEqual(waiting);
-  });
-
-  it("returns existing waiting_for_approval state with pending approval", async () => {
-    const { engine } = await createSubject({
-      policy: new BasicPolicy({
-        maxSteps: 5,
-        allowedTools: ["send_email"],
-        requireApprovalForTools: ["send_email"]
-      }),
-      actions: [
-        toolCallAction("action-1", "send_email", {
-          to: "team@example.com",
-          body: "hello"
-        })
-      ]
-    });
-    const waiting = await engine.run({
-      agent: baseAgent({ tools: ["send_email"] }),
-      task: baseTask(),
-      host: baseHost()
-    });
-    expect(waiting.status).toBe("waiting_for_approval");
-    if (waiting.status !== "waiting_for_approval") {
-      throw new Error(`Expected waiting_for_approval, got ${waiting.status}`);
-    }
-
-    const result = await engine.step({
-      agent: baseAgent({ tools: ["send_email"] }),
-      task: baseTask(),
-      host: baseHost(),
-      runId: waiting.state.runId
-    });
-
-    expect(result).toMatchObject({
-      status: "waiting_for_approval",
-      approvalRequest: waiting.approvalRequest
-    });
-  });
 
   it("converts non-error planner failures into failed results", async () => {
     const engine = new AgentEngine({
@@ -1406,7 +827,7 @@ describe("AgentEngine runtime", () => {
       },
       policy: new BasicPolicy({ maxSteps: 5, allowedTools: [] }),
       clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("event")
+      idGenerator: incrementalIds("event")
     });
 
     const result = await engine.run({
@@ -1428,7 +849,7 @@ describe("AgentEngine runtime", () => {
       },
       policy: new BasicPolicy({ maxSteps: 5, allowedTools: [] }),
       clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("event")
+      idGenerator: incrementalIds("event")
     });
 
     const result = await engine.run({
@@ -1442,49 +863,11 @@ describe("AgentEngine runtime", () => {
   });
 
   it("exposes typed public engine and planner helpers", async () => {
-    const fakeEngine = createAgentEngine({
-      planner: new FakePlanner([finalAnswerAction("action-1", "Fake done")]),
+    const engine = createAgentEngine({
+      planner: { plan: async () => finalAnswerAction("action-1", "Fake done") },
       policy: new BasicPolicy({ maxSteps: 5, allowedTools: [] }),
       clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("event")
-    });
-
-    const fakeResult = await fakeEngine.run({
-      agent: baseAgent({ tools: [] }),
-      task: baseTask(),
-      host: baseHost()
-    });
-
-    expect(fakeEngine).toBeInstanceOf(AgentEngine);
-    expectCompleted(fakeResult);
-    expect(fakeResult.output).toBe("Fake done");
-
-    const ruleEngine = createAgentEngine({
-      planner: new RuleBasedPlanner([
-        {
-          when: (context) => context.task.input === "hello",
-          action: finalAnswerAction("action-2", "Rule done")
-        }
-      ]),
-      policy: new BasicPolicy({ maxSteps: 5, allowedTools: [] }),
-      clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("event")
-    });
-
-    const ruleResult = await ruleEngine.run({
-      agent: baseAgent({ tools: [] }),
-      task: baseTask(),
-      host: baseHost()
-    });
-
-    expectCompleted(ruleResult);
-    expect(ruleResult.output).toBe("Rule done");
-  });
-
-  it("fails unsupported delegate actions explicitly in core", async () => {
-    const { engine } = await createSubject({
-      denyBehavior: "fail",
-      actions: [delegateAction("action-1")]
+      idGenerator: incrementalIds("event")
     });
 
     const result = await engine.run({
@@ -1493,101 +876,9 @@ describe("AgentEngine runtime", () => {
       host: baseHost()
     });
 
-    // Delegate is now denied by policy before execution (cleaner than the
-    // runtime-switch failState), so the run fails and the action is not recorded.
-    expectFailed(result);
-    expect(result.error).toContain("delegate_not_supported");
-    expect(result.state.status).toBe("failed");
-    expect(result.state.actions).toEqual([]);
-  });
-
-  it("executes spawn_subagent through an injected delegation manager", async () => {
-    const calls: Array<Parameters<DelegationManager["execute"]>[0]> = [];
-    const observation: Observation = {
-      id: "observation-subagent-1",
-      actionId: "action-1",
-      success: true,
-      result: {
-        status: "completed",
-        output: "child result"
-      },
-      startedAt: NOW,
-      completedAt: NOW,
-      metadata: {
-        delegation: {
-          subtaskId: "action-1",
-          childRunId: "child-run-1",
-          joinStrategy: "wait"
-        }
-      }
-    };
-    const delegationManager: DelegationManager = {
-      execute: async (input) => {
-        calls.push(input);
-        return observation;
-      }
-    };
-    const { engine, store } = await createSubject({
-      actions: [spawnSubagentAction("action-1"), finalAnswerAction("action-2", "merged")],
-      policy: new BasicPolicy({
-        maxSteps: 5,
-        allowedTools: ["echo"],
-        maxChildRuns: 2,
-        maxDelegationDepth: 1
-      }),
-      delegationManager
-    });
-
-    const result = await engine.run({
-      agent: baseAgent({ tools: ["echo"] }),
-      task: baseTask(),
-      host: baseHost()
-    });
-
+    expect(engine).toBeInstanceOf(AgentEngine);
     expectCompleted(result);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({
-      action: { type: "spawn_subagent", id: "action-1" },
-      parent: {
-        agent: { id: "agent-1" },
-        task: { id: "task-1" },
-        host: { tenantId: "tenant-1" }
-      }
-    });
-    expect(result.state.step).toBe(1);
-    expect(result.state.toolCallCount).toBe(0);
-    expect(result.state.observations).toEqual([observation]);
-
-    const logs = await store.listLog(result.state.runId);
-    expect(logs.map((entry) => entry.type)).toContain("delegation_started");
-    expect(logs.map((entry) => entry.type)).toContain("delegation_completed");
-    expect(logs.find((entry) => entry.type === "observation_recorded")?.payload).toMatchObject({
-      actionId: "action-1",
-      observationId: "observation-subagent-1",
-      success: true
-    });
-  });
-
-  it("fails spawn_subagent actions when no delegation manager is configured", async () => {
-    const { engine } = await createSubject({
-      actions: [spawnSubagentAction("action-1")],
-      policy: new BasicPolicy({
-        maxSteps: 5,
-        allowedTools: ["echo"],
-        maxChildRuns: 1,
-        maxDelegationDepth: 1
-      })
-    });
-
-    const result = await engine.run({
-      agent: baseAgent({ tools: ["echo"] }),
-      task: baseTask(),
-      host: baseHost()
-    });
-
-    expectFailed(result);
-    expect(result.error).toBe("delegation_manager_not_configured");
-    expect(result.state.actions.map((action) => action.type)).toEqual(["spawn_subagent"]);
+    expect(result.output).toBe("Fake done");
   });
 
   it("seeds state.variables from task.initialVariables on run creation", async () => {
@@ -1614,17 +905,17 @@ describe("AgentEngine runtime", () => {
       }
     };
 
-    const observer = new InMemoryObserver();
+    const observer = recordingObserver();
     const engine = new AgentEngine({
       planner: streamingPlanner,
       policy: new BasicPolicy({ maxSteps: 3, allowedTools: [] }),
       stateStore: new InMemoryStateStore({
         clock: fixedClock(),
-        idGenerator: createIncrementingIdGenerator("e")
+        idGenerator: incrementalIds("e")
       }),
       observer,
       clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("ev")
+      idGenerator: incrementalIds("ev")
     });
 
     const result = await engine.run({
@@ -1672,11 +963,11 @@ describe("AgentEngine runtime", () => {
       policy: new BasicPolicy({ maxSteps: 3, allowedTools: [] }),
       stateStore: new InMemoryStateStore({
         clock: fixedClock(),
-        idGenerator: createIncrementingIdGenerator("e")
+        idGenerator: incrementalIds("e")
       }),
       observer: batchObserver,
       clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("ev")
+      idGenerator: incrementalIds("ev")
     });
 
     await engine.run({ agent: baseAgent({ tools: [] }), task: baseTask(), host: baseHost() });
@@ -1743,39 +1034,6 @@ describe("AgentEngine runtime", () => {
     expect(actionSelected?.taskId).toBe("task-id-456");
   });
 
-  it("records thought actions without executing, counting steps, or stopping", async () => {
-    const registry = new ToolRegistry();
-    registerEchoTool(registry);
-    const { engine, planner } = await createSubject({
-      registry,
-      actions: [
-        {
-          id: "thought-1",
-          type: "thought",
-          content: "I should call the echo tool first",
-          createdAt: NOW
-        } satisfies ThoughtAction,
-        toolCallAction("action-1", "echo", { text: "hello" }),
-        finalAnswerAction("action-2", "done")
-      ]
-    });
-
-    const result = await engine.run({
-      agent: baseAgent({ tools: ["echo"] }),
-      task: baseTask(),
-      host: baseHost()
-    });
-
-    expect(result.status).toBe("completed");
-    // thought + tool_call + final_answer = 3 actions in state
-    expect(result.state.actions).toHaveLength(3);
-    expect(result.state.actions[0]?.type).toBe("thought");
-    expect(result.state.actions[1]?.type).toBe("tool_call");
-    // thought does not count as a step — only the tool call does
-    expect(result.state.step).toBe(1);
-    // planner was called 3 times: once returning thought, once tool_call, once final_answer
-    expect(planner.contexts).toHaveLength(3);
-  });
 
   it("uses planStream when available, emitting chunks and executing the yielded action", async () => {
     const streamingPlanner: Planner = {
@@ -1787,17 +1045,17 @@ describe("AgentEngine runtime", () => {
       }
     };
 
-    const observer = new InMemoryObserver();
+    const observer = recordingObserver();
     const engine = new AgentEngine({
       planner: streamingPlanner,
       policy: new BasicPolicy({ maxSteps: 3, allowedTools: [] }),
       stateStore: new InMemoryStateStore({
         clock: fixedClock(),
-        idGenerator: createIncrementingIdGenerator("e")
+        idGenerator: incrementalIds("e")
       }),
       observer,
       clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("ev")
+      idGenerator: incrementalIds("ev")
     });
 
     const result = await engine.run({
@@ -1829,10 +1087,10 @@ describe("AgentEngine runtime", () => {
       policy: new BasicPolicy({ maxSteps: 3, allowedTools: [] }),
       stateStore: new InMemoryStateStore({
         clock: fixedClock(),
-        idGenerator: createIncrementingIdGenerator("e")
+        idGenerator: incrementalIds("e")
       }),
       clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("ev")
+      idGenerator: incrementalIds("ev")
     });
 
     const result = await engine.run({
@@ -1845,76 +1103,8 @@ describe("AgentEngine runtime", () => {
     expect(result.error).toContain("planStream");
   });
 
-  it("executes approved spawn_subagent actions without replanning", async () => {
-    const observation: Observation = {
-      id: "observation-subagent-approved",
-      actionId: "action-1",
-      success: true,
-      result: {
-        status: "completed",
-        output: "approved child"
-      },
-      startedAt: NOW,
-      completedAt: NOW
-    };
-    const calls: string[] = [];
-    const delegationManager: DelegationManager = {
-      execute: async (input) => {
-        calls.push(input.action.id);
-        return observation;
-      }
-    };
-    const { engine } = await createSubject({
-      actions: [spawnSubagentAction("action-1")],
-      policy: new BasicPolicy({
-        maxSteps: 5,
-        allowedTools: ["echo"],
-        maxChildRuns: 1,
-        maxDelegationDepth: 1,
-        requireApprovalForDelegation: true
-      }),
-      delegationManager
-    });
-
-    const waiting = await engine.run({
-      agent: baseAgent({ tools: ["echo"] }),
-      task: baseTask(),
-      host: baseHost()
-    });
-    expect(waiting.status).toBe("waiting_for_approval");
-    if (waiting.status !== "waiting_for_approval") {
-      throw new Error(`Expected waiting_for_approval, got ${waiting.status}`);
-    }
-
-    const approved = await engine.resolveApproval({
-      agent: baseAgent({ tools: ["echo"] }),
-      task: baseTask(),
-      host: baseHost(),
-      runId: waiting.state.runId,
-      approvalId: waiting.approvalRequest.id,
-      decision: "approved",
-      approver: {
-        id: "user-1",
-        type: "user",
-        tenantId: "tenant-1"
-      }
-    });
-
-    expectStepCompleted(approved);
-    expect(calls).toEqual(["action-1"]);
-    expect(approved.state.observations).toEqual([observation]);
-    expect(approved.state.toolCallCount).toBe(0);
-  });
 });
 
-function thoughtAction(id: string, content = "thinking"): Action {
-  return {
-    id,
-    type: "thought",
-    content,
-    createdAt: NOW
-  };
-}
 
 // A planner that emits an unbounded stream of thought actions, then a final
 // answer if it is ever reached. Used to prove the kernel bounds non-progress.
@@ -1922,7 +1112,7 @@ class ThoughtLoopPlanner implements Planner {
   calls = 0;
   async plan(): Promise<Action> {
     this.calls += 1;
-    return thoughtAction(`thought-${this.calls}`);
+    return neutralAction(`thought-${this.calls}`);
   }
 }
 
@@ -1937,34 +1127,7 @@ function advancingClock(stepMs: number, start = NOW): Clock {
   };
 }
 
-describe("RunBudget (governed autonomy loop)", () => {
-  it("stops a thought-only planner when maxIterations is reached", async () => {
-    const planner = new ThoughtLoopPlanner();
-    const engine = createAgentEngine({
-      planner,
-      policy: new BasicPolicy({ maxSteps: 100, allowedTools: [] }),
-      stateStore: new InMemoryStateStore({ clock: fixedClock() }),
-      clock: fixedClock()
-    });
-
-    const result = await engine.run({
-      agent: baseAgent({ tools: [] }),
-      task: baseTask(),
-      host: baseHost(),
-      budget: { maxIterations: 3 }
-    });
-
-    expect(result.status).toBe("stopped");
-    if (result.status === "stopped") {
-      expect(result.reason).toContain("budget_exhausted");
-      expect(result.reason).toContain("max_iterations");
-    }
-    expect(result.state.step).toBe(0);
-    // iterations are derived from recorded actions, one per planning round.
-    expect(result.state.actions).toHaveLength(3);
-    // The planner planned exactly maxIterations rounds, never the (N+1)th.
-    expect(planner.calls).toBe(3);
-  });
+describe("iteration ceiling and abort", () => {
 
   it("enforces a kernel-default iteration ceiling even when no budget is configured", async () => {
     // Safety-capped so a missing ceiling fails as "exceeded safety cap" instead
@@ -1977,7 +1140,7 @@ describe("RunBudget (governed autonomy loop)", () => {
         if (this.calls > this.safetyCap) {
           throw new Error("planner exceeded safety cap");
         }
-        return thoughtAction(`thought-${this.calls}`);
+        return neutralAction(`thought-${this.calls}`);
       }
     }
 
@@ -2001,7 +1164,7 @@ describe("RunBudget (governed autonomy loop)", () => {
     expect(result.status).toBe("stopped");
     if (result.status === "stopped") {
       expect(result.reason).toContain("budget_exhausted");
-      expect(result.reason).toContain("max_iterations");
+      expect(result.reason).toContain("iterations");
     }
     expect(planner.calls).toBe(5);
   });
@@ -2015,7 +1178,7 @@ describe("RunBudget (governed autonomy loop)", () => {
       async plan(): Promise<Action> {
         this.calls += 1;
         controller.abort();
-        return thoughtAction(`t-${this.calls}`);
+        return neutralAction(`t-${this.calls}`);
       }
     }
 
@@ -2043,311 +1206,36 @@ describe("RunBudget (governed autonomy loop)", () => {
   });
 
   it("emits a budget_exhausted event before stopping", async () => {
-    const observer = new InMemoryObserver();
+    const observer = recordingObserver();
     const engine = createAgentEngine({
       planner: new ThoughtLoopPlanner(),
       policy: new BasicPolicy({ maxSteps: 100, allowedTools: [] }),
       stateStore: new InMemoryStateStore({ clock: fixedClock() }),
       observer,
-      clock: fixedClock()
+      clock: fixedClock(),
+      defaultMaxIterations: 2
     });
 
     await engine.run({
       agent: baseAgent({ tools: [] }),
       task: baseTask(),
-      host: baseHost(),
-      budget: { maxIterations: 2 }
+      host: baseHost()
     });
 
     const budgetEvents = observer.events.filter((e) => e.type === "budget_exhausted");
     expect(budgetEvents).toHaveLength(1);
-    expect(budgetEvents[0]?.payload.budget).toBe("max_iterations");
+    expect(budgetEvents[0]?.payload.budget).toBe("iterations");
   });
 
-  it("stops on maxConsecutiveNonProgress but resets the counter after a real tool observation", async () => {
-    // thought, thought, tool_call (resets), thought, thought, thought (3rd consecutive -> stop)
-    const registry = new ToolRegistry();
-    let echoCalls = 0;
-    registerEchoTool(registry, () => {
-      echoCalls += 1;
-    });
-    const planner = new FakePlanner([
-      thoughtAction("t1"),
-      thoughtAction("t2"),
-      toolCallAction("call-1"),
-      thoughtAction("t3"),
-      thoughtAction("t4"),
-      thoughtAction("t5"),
-      finalAnswerAction("final", "should never reach")
-    ]);
-    const engine = createAgentEngine({
-      planner,
-      policy: new BasicPolicy({ maxSteps: 100, allowedTools: ["echo"] }),
-      stateStore: new InMemoryStateStore({ clock: fixedClock() }),
-      toolRegistry: registry,
-      clock: fixedClock()
-    });
 
-    const result = await engine.run({
-      agent: baseAgent({ tools: ["echo"] }),
-      task: baseTask(),
-      host: baseHost(),
-      budget: { maxConsecutiveNonProgress: 3 }
-    });
 
-    expect(result.status).toBe("stopped");
-    if (result.status === "stopped") {
-      expect(result.reason).toContain("max_consecutive_non_progress");
-    }
-    // The tool ran (proving the first two thoughts did not trip the limit).
-    expect(echoCalls).toBe(1);
-  });
 
-  it("stops when maxToolCalls is reached", async () => {
-    const registry = new ToolRegistry();
-    registerEchoTool(registry);
-    const planner = new FakePlanner([
-      toolCallAction("c1"),
-      toolCallAction("c2"),
-      toolCallAction("c3"),
-      finalAnswerAction("final", "unreached")
-    ]);
-    const engine = createAgentEngine({
-      planner,
-      policy: new BasicPolicy({ maxSteps: 100, allowedTools: ["echo"] }),
-      stateStore: new InMemoryStateStore({ clock: fixedClock() }),
-      toolRegistry: registry,
-      clock: fixedClock()
-    });
 
-    const result = await engine.run({
-      agent: baseAgent({ tools: ["echo"] }),
-      task: baseTask(),
-      host: baseHost(),
-      budget: { maxToolCalls: 2 }
-    });
-
-    expect(result.status).toBe("stopped");
-    if (result.status === "stopped") {
-      expect(result.reason).toContain("max_tool_calls");
-    }
-    expect(result.state.toolCallCount).toBe(2);
-  });
-
-  it("stops when the wall-clock deadline is exceeded", async () => {
-    const clock = advancingClock(1000); // each now() call advances 1s
-    const engine = createAgentEngine({
-      planner: new ThoughtLoopPlanner(),
-      policy: new BasicPolicy({ maxSteps: 100, allowedTools: [] }),
-      stateStore: new InMemoryStateStore({ clock }),
-      clock
-    });
-
-    const result = await engine.run({
-      agent: baseAgent({ tools: [] }),
-      task: baseTask(),
-      host: baseHost(),
-      budget: { maxWallClockMs: 3000 }
-    });
-
-    expect(result.status).toBe("stopped");
-    if (result.status === "stopped") {
-      expect(result.reason).toContain("max_wall_clock_ms");
-    }
-  });
-
-  it("derives the iteration count from durable state across step() and resume", async () => {
-    const engine = createAgentEngine({
-      planner: new ThoughtLoopPlanner(),
-      policy: new BasicPolicy({ maxSteps: 100, allowedTools: [] }),
-      stateStore: new InMemoryStateStore({ clock: fixedClock() }),
-      clock: fixedClock()
-    });
-
-    const first = await engine.step({
-      agent: baseAgent({ tools: [] }),
-      task: baseTask(),
-      host: baseHost(),
-      budget: { maxIterations: 3 }
-    });
-    expect(first.status).toBe("step_completed");
-    expect(first.state.actions).toHaveLength(1);
-    const runId = first.state.runId;
-
-    const second = await engine.step({
-      agent: baseAgent({ tools: [] }),
-      task: baseTask(),
-      host: baseHost(),
-      runId,
-      budget: { maxIterations: 3 }
-    });
-    expect(second.status).toBe("step_completed");
-    expect(second.state.actions).toHaveLength(2);
-
-    // resume() should continue counting and eventually stop at the budget.
-    const resumed = await engine.resume({
-      agent: baseAgent({ tools: [] }),
-      task: baseTask(),
-      host: baseHost(),
-      runId,
-      budget: { maxIterations: 3 }
-    });
-    expect(resumed.status).toBe("stopped");
-    expect(resumed.state.actions).toHaveLength(3);
-  });
-
-  it("runs normally to completion when within budget", async () => {
-    const registry = new ToolRegistry();
-    registerEchoTool(registry);
-    const planner = new FakePlanner([toolCallAction("c1"), finalAnswerAction("final", "done")]);
-    const engine = createAgentEngine({
-      planner,
-      policy: new BasicPolicy({ maxSteps: 100, allowedTools: ["echo"] }),
-      stateStore: new InMemoryStateStore({ clock: fixedClock() }),
-      toolRegistry: registry,
-      clock: fixedClock()
-    });
-
-    const result = await engine.run({
-      agent: baseAgent({ tools: ["echo"] }),
-      task: baseTask(),
-      host: baseHost(),
-      budget: { maxIterations: 10, maxToolCalls: 10 }
-    });
-
-    expect(result.status).toBe("completed");
-    if (result.status === "completed") {
-      expect(result.output).toBe("done");
-    }
-  });
 });
 
-function pushGoalAction(id: string, goal: string, parentGoalId?: string): Action {
-  return {
-    id,
-    type: "push_goal",
-    goal,
-    ...(parentGoalId !== undefined ? { parentGoalId } : {}),
-    createdAt: NOW
-  };
-}
 
-function completeGoalAction(id: string, goalId: string): Action {
-  return { id, type: "complete_goal", goalId, createdAt: NOW };
-}
 
-describe("approval provider sync (O5)", () => {
-  it("notifies the approval provider when the runtime resolves an approval", async () => {
-    const store = new InMemoryStateStore({
-      clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("run")
-    });
-    const registry = new ToolRegistry();
-    registerEmailTool(registry, () => {});
-    const approvals = new InMemoryApprovalStore({ clock: () => NOW });
-    const engine = new AgentEngine({
-      planner: new RecordingPlanner([
-        toolCallAction("a1", "send_email", { to: "x@example.com", body: "y" })
-      ]),
-      policy: new BasicPolicy({
-        maxSteps: 5,
-        allowedTools: ["send_email"],
-        requireApprovalForTools: ["send_email"]
-      }),
-      stateStore: store,
-      toolRegistry: registry,
-      approvalProvider: approvals,
-      clock: fixedClock(),
-      idGenerator: createIncrementingIdGenerator("event")
-    });
-    const input = {
-      agent: baseAgent({ tools: ["send_email"] }),
-      task: baseTask(),
-      host: baseHost()
-    };
 
-    const waiting = await engine.run(input);
-    if (waiting.status !== "waiting_for_approval") {
-      throw new Error(`expected waiting_for_approval, got ${waiting.status}`);
-    }
-    expect(await approvals.pending(waiting.approvalRequest.id)).toBeDefined();
-
-    await engine.resolveApproval({
-      ...input,
-      runId: waiting.state.runId,
-      approvalId: waiting.approvalRequest.id,
-      decision: "approved",
-      approver: { id: "approver-1", type: "user", tenantId: "tenant-1" }
-    });
-
-    // The provider ledger is now in sync with the authoritative state.
-    const resolution = await approvals.resolution(waiting.approvalRequest.id);
-    expect(resolution?.decision).toBe("approved");
-    expect(resolution?.approver.id).toBe("approver-1");
-    expect(await approvals.pending(waiting.approvalRequest.id)).toBeUndefined();
-  });
-});
-
-describe("Goal stack (Module C)", () => {
-  it("records goal actions without consuming a step and exposes derived goals on context", async () => {
-    const planner = new RecordingPlanner([
-      pushGoalAction("g1", "research topic"),
-      pushGoalAction("g2", "draft summary", "g1"),
-      completeGoalAction("c1", "g2"),
-      finalAnswerAction("final", "done")
-    ]);
-    const engine = createAgentEngine({
-      planner,
-      policy: new BasicPolicy({ maxSteps: 10, allowedTools: [] }),
-      stateStore: new InMemoryStateStore({ clock: fixedClock() }),
-      clock: fixedClock()
-    });
-
-    const result = await engine.run({
-      agent: baseAgent({ tools: [] }),
-      task: baseTask(),
-      host: baseHost()
-    });
-
-    expect(result.status).toBe("completed");
-    // Goal actions are planning-only: no tool steps consumed.
-    expect(result.state.step).toBe(0);
-
-    // The final planning round sees the derived goal stack (g2 completed under g1).
-    const lastContext = planner.contexts.at(-1)!;
-    expect(lastContext.goals).toEqual([
-      { id: "g1", statement: "research topic", status: "open" },
-      { id: "g2", statement: "draft summary", parentGoalId: "g1", status: "completed" }
-    ]);
-  });
-
-  it("stops the run when maxGoalDepth open goals are exceeded", async () => {
-    const planner = new RecordingPlanner([
-      pushGoalAction("g1", "a"),
-      pushGoalAction("g2", "b"),
-      pushGoalAction("g3", "c"),
-      finalAnswerAction("final", "unreached")
-    ]);
-    const engine = createAgentEngine({
-      planner,
-      policy: new BasicPolicy({ maxSteps: 10, allowedTools: [] }),
-      stateStore: new InMemoryStateStore({ clock: fixedClock() }),
-      clock: fixedClock()
-    });
-
-    const result = await engine.run({
-      agent: baseAgent({ tools: [] }),
-      task: baseTask(),
-      host: baseHost(),
-      budget: { maxGoalDepth: 2 }
-    });
-
-    expect(result.status).toBe("stopped");
-    if (result.status === "stopped") {
-      expect(result.reason).toContain("max_goal_depth");
-    }
-  });
-});
 
 // A planner that yields a queue of plans, where each plan is either a single
 // Action or an Action[] batch.
@@ -2418,7 +1306,7 @@ describe("Action batching (parallel tool calls per round)", () => {
   it("records an observation and per-action events for every action in the batch", async () => {
     const registry = new ToolRegistry();
     registerEchoTool(registry);
-    const observer = new InMemoryObserver();
+    const observer = recordingObserver();
 
     const planner = new BatchPlanner([
       [toolCallAction("t-1", "echo", { text: "a" }), toolCallAction("t-2", "echo", { text: "b" })],

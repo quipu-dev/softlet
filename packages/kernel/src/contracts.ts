@@ -1,12 +1,12 @@
-export const AGENT_KERNEL_SCHEMA_VERSION = "2026-07-12.1" as const;
+// Modified from @agentic-kernel/core 0.9.0: trimmed for this cell (ADR-0060).
+/**
+ * The kernel's data contracts. This is a fork of `@agentic-kernel/core` trimmed
+ * to what this cell uses (see ADR-0060): a planner emits `tool_call` and
+ * `final_answer` and nothing else, so the action set, the approval flow, the
+ * delegation/schedule/goal machinery and the capability registry are gone.
+ */
 
-/** Every schema version this kernel has ever written, oldest first — the
- * migration chain in migrate.ts upgrades along this list. */
-export const AGENT_KERNEL_SCHEMA_VERSIONS = [
-  "2026-05-28.1",
-  "2026-07-11.1",
-  "2026-07-12.1"
-] as const;
+export const AGENT_KERNEL_SCHEMA_VERSION = "2026-07-12.1" as const;
 
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
@@ -18,14 +18,7 @@ export type PlannerChunk = {
   index: number;
 };
 
-export type AgentStatus =
-  | "running"
-  | "completed"
-  | "failed"
-  | "stopped"
-  | "waiting_for_user"
-  | "waiting_for_approval"
-  | "waiting_for_schedule";
+export type AgentStatus = "running" | "completed" | "failed" | "stopped";
 
 export function isTerminalStatus(status: AgentStatus): boolean {
   return status === "completed" || status === "failed" || status === "stopped";
@@ -86,17 +79,8 @@ export type RuntimeControl = {
 };
 
 /**
- * Kernel-enforced, planner/policy-independent bounds on a single run.
- *
- * Unlike policy budgets (which only constrain step-consuming actions), RunBudget
- * is checked by the runtime before every planning round, so it also bounds
- * non-progress loops (e.g. a planner that only emits `thought` actions). When a
- * bound is hit the run transitions to `stopped` with reason
- * `budget_exhausted:<bound>` and emits a `budget_exhausted` event.
- */
-/**
  * Token usage for a single model call (e.g. one planning round). The kernel does
- * not produce these numbers — adapters report them (read from the provider
+ * not produce these numbers — planners report them (read from the provider
  * response, or estimated on-device); the runtime records and aggregates them. No
  * pricing/cost lives here: cost is a host concern derived from these counts.
  */
@@ -117,37 +101,8 @@ export type TokenUsage = {
   reasoningTokens?: number;
   /** Model that produced the usage, when known. */
   model?: string;
-  /** Adapter-specific notes, e.g. `{ estimated: true }` for on-device estimates. */
+  /** Planner-specific notes, e.g. `{ estimated: true }` for on-device estimates. */
   metadata?: JsonObject;
-};
-
-export type RunBudget = {
-  /** Max planning rounds, counted regardless of action type. Bounds thought loops. */
-  maxIterations?: number;
-  /** Max successful/failed tool-call observations. */
-  maxToolCalls?: number;
-  /** Max failed observations before stopping. */
-  maxFailures?: number;
-  /** Wall-clock deadline in milliseconds, measured from run creation via the injected Clock. */
-  maxWallClockMs?: number;
-  /** Max consecutive non-progress actions (thought/ask) with no intervening tool or delegation observation. */
-  maxConsecutiveNonProgress?: number;
-  /** Max simultaneously-open self-managed goals (push_goal without complete_goal). */
-  maxGoalDepth?: number;
-  /** Max cumulative total tokens (input + output) reported across the run. */
-  maxTotalTokens?: number;
-  /** Max cumulative input/prompt tokens reported across the run. */
-  maxInputTokens?: number;
-  /** Max cumulative output/completion tokens reported across the run. */
-  maxOutputTokens?: number;
-  /**
-   * Self-correction: on hitting the non-progress bound, `reflect` injects a
-   * reflection message and lets the planner re-strategize (up to `maxReflections`
-   * times, the bound growing each round) instead of stopping. Defaults to `stop`.
-   */
-  onNonProgress?: "stop" | "reflect";
-  /** Max stall reflections before stopping (only used when onNonProgress is "reflect"). */
-  maxReflections?: number;
 };
 
 export type Agent = {
@@ -157,7 +112,6 @@ export type Agent = {
   goal: string;
   instructions: string;
   tools: string[];
-  capabilities?: string[];
   memoryScope?: string;
   maxSteps?: number;
   metadata?: JsonObject;
@@ -181,10 +135,9 @@ export type Message = {
   /**
    * Opaque provider reasoning state that must round-trip VERBATIM for multi-turn
    * continuity (e.g. Claude extended-thinking blocks with their encrypted
-   * signature). The kernel never inspects it; it persists it in the event log
-   * and reconstructs it on replay so a resumed run hands the provider back
-   * exactly what it emitted. Adapters set it; hosts and the kernel treat it as
-   * opaque.
+   * signature). The kernel never inspects it; it persists it in the event log so
+   * a resumed run hands the provider back exactly what it emitted. Planners set
+   * it; hosts and the kernel treat it as opaque.
    */
   providerMetadata?: JsonObject;
 };
@@ -212,157 +165,12 @@ export type FinalAnswerAction = {
   providerMetadata?: JsonObject;
 };
 
-export type AskUserAction = {
-  id: string;
-  type: "ask_user";
-  reason?: string;
-  question: string;
-  expectedResponseShape?: JsonObject;
-  createdAt: string;
-  /** Opaque provider reasoning state (see {@link Message.providerMetadata}). */
-  providerMetadata?: JsonObject;
-};
-
-export type StopAction = {
-  id: string;
-  type: "stop";
-  reason: string;
-  createdAt: string;
-};
-
 /**
- * @deprecated Legacy reserved action. The core runtime does not execute it and
- * the OpenAI adapter no longer emits it; policy denies it explicitly. Use
- * `spawn_subagent`/`join_subagent`/`cancel_subagent` for delegation.
+ * What a planner may ask the runtime to do. Tool calls and a final answer are
+ * the whole vocabulary this cell needs; a planner that wants to say something
+ * without acting says it as the final answer.
  */
-export type DelegateAction = {
-  id: string;
-  type: "delegate";
-  reason?: string;
-  targetAgentId: string;
-  taskInput: string;
-  createdAt: string;
-};
-
-export type SubagentTaskSpec = {
-  id?: string;
-  input: string;
-  initialVariables?: JsonObject;
-  seedMemory?: MemoryItem[];
-  expectedOutputShape?: JsonObject;
-  metadata?: JsonObject;
-};
-
-export type SubagentBudget = {
-  maxSteps?: number;
-  maxToolCalls?: number;
-  maxRuntimeMs?: number;
-  maxChildRuns?: number;
-  maxConcurrentChildRuns?: number;
-  maxDepth?: number;
-};
-
-export type SpawnSubagentAction = {
-  id: string;
-  type: "spawn_subagent";
-  reason?: string;
-  subagent: Agent;
-  task: SubagentTaskSpec;
-  budget?: SubagentBudget;
-  joinStrategy?: "wait" | "async";
-  createdAt: string;
-};
-
-export type JoinSubagentAction = {
-  id: string;
-  type: "join_subagent";
-  reason?: string;
-  subtaskId: string;
-  createdAt: string;
-};
-
-export type CancelSubagentAction = {
-  id: string;
-  type: "cancel_subagent";
-  reason: string;
-  subtaskId: string;
-  createdAt: string;
-};
-
-export type ThoughtAction = {
-  id: string;
-  type: "thought";
-  content: string;
-  model?: string;
-  createdAt: string;
-  /** Opaque provider reasoning state (see {@link Message.providerMetadata}). */
-  providerMetadata?: JsonObject;
-};
-
-export type PushGoalAction = {
-  id: string;
-  type: "push_goal";
-  reason?: string;
-  goal: string;
-  parentGoalId?: string;
-  createdAt: string;
-};
-
-export type CompleteGoalAction = {
-  id: string;
-  type: "complete_goal";
-  reason?: string;
-  goalId: string;
-  createdAt: string;
-};
-
-/**
- * Proactive self-scheduling: pause the run until a delay elapses or an event
- * fires. The kernel only records the intent and surfaces it as
- * `waiting_for_schedule`; a host/scheduler decides when to `resume`.
- */
-export type ScheduleAction = {
-  id: string;
-  type: "schedule";
-  reason?: string;
-  resumeAfterMs?: number;
-  waitForEvent?: string;
-  createdAt: string;
-};
-
-export type Action =
-  | ToolCallAction
-  | FinalAnswerAction
-  | AskUserAction
-  | StopAction
-  | DelegateAction
-  | SpawnSubagentAction
-  | JoinSubagentAction
-  | CancelSubagentAction
-  | ThoughtAction
-  | PushGoalAction
-  | CompleteGoalAction
-  | ScheduleAction;
-
-/** The pending schedule surfaced on a `waiting_for_schedule` result. */
-export type ScheduleRequest = {
-  actionId: string;
-  resumeAfterMs?: number;
-  waitForEvent?: string;
-  reason?: string;
-};
-
-/**
- * A self-managed goal, derived (not stored) from `push_goal`/`complete_goal`
- * actions in the execution history. Exposed on `AgentContext.goals` so a planner
- * can decompose its own work; replay reconstructs it for free from the actions.
- */
-export type GoalFrame = {
-  id: string;
-  statement: string;
-  parentGoalId?: string;
-  status: "open" | "completed";
-};
+export type Action = ToolCallAction | FinalAnswerAction;
 
 /** Structured classification of a failed tool observation. One value per failure branch in the executor. */
 export type ToolFailureCode =
@@ -419,21 +227,7 @@ export type PolicyDecision =
       violations: string[];
       metadata?: JsonObject;
     }
-  | {
-      decision: "require_approval";
-      reason: string;
-      sources: string[];
-      approvalRequest: ApprovalRequest;
-      metadata?: JsonObject;
-    }
   | { decision: "stop"; reason: string; sources: string[]; metadata?: JsonObject };
-
-export type ApprovalRequest = {
-  id: string;
-  action: Action;
-  reason: string;
-  createdAt: string;
-};
 
 export type ExecutionLogEntry = {
   schemaVersion: typeof AGENT_KERNEL_SCHEMA_VERSION;
@@ -445,34 +239,19 @@ export type ExecutionLogEntry = {
     | "context_built"
     | "memory_injected"
     | "memory_retrieved"
-    | "memory_written"
-    | "memory_write_proposed"
-    | "memory_superseded"
-    | "memory_tombstoned"
-    | "compaction_started"
-    | "compaction_completed"
-    | "compact_boundary"
     | "action_selected"
     | "policy_decision"
-    | "approval_requested"
-    | "approval_resolved"
-    | "delegation_started"
-    | "delegation_completed"
-    | "delegation_failed"
     | "tool_started"
     | "tool_progress"
     | "tool_completed"
     | "tool_failed"
     | "observation_recorded"
-    | "coordination_event"
     | "state_snapshot"
     | "task_completed"
     | "task_stopped"
     | "task_failed"
     | "budget_exhausted"
     | "reasoning_chunk"
-    | "reflection_injected"
-    | "task_scheduled"
     | "token_usage"
     | "user_message";
   timestamp: string;
@@ -503,17 +282,12 @@ export type AgentState = {
   messages: Message[];
   actions: Action[];
   observations: Observation[];
-  /**
-   * Durable host/runtime scratch state (e.g. compactedContext, delegation depth).
-   * NOT reconstructable from the execution log — `replayAgentStateFromLog` does
-   * not restore it. Resume must load state via `StateStore.load`, not replay.
-   */
+  /** Durable host/runtime scratch state. Resume loads it via `StateStore.load`. */
   variables: JsonObject;
   failureCount: number;
   toolCallCount: number;
-  /** Cumulative token usage reported by planners/adapters across the run. */
+  /** Cumulative token usage reported by planners across the run. */
   tokenUsage?: TokenUsage;
-  pendingApproval?: ApprovalRequest;
   schemaVersion: typeof AGENT_KERNEL_SCHEMA_VERSION;
   createdAt: string;
   updatedAt: string;
@@ -530,13 +304,6 @@ export type AgentContext = {
   recentObservations: Observation[];
   retrievedMemory: MemoryItem[];
   availableTools: ToolDescription[];
-  capabilities?: CapabilityDescriptor[];
-  /** Declared capabilities the host context was not authorized for (missing credential/environment). */
-  deniedCapabilities?: { id: string; reason: string }[];
-  /** Declared capability ids that are not registered. */
-  missingCapabilities?: string[];
-  goals?: GoalFrame[];
-  compactedSummary?: string;
   budgets: {
     maxSteps: number;
     remainingSteps: number;
@@ -556,7 +323,6 @@ export type AgentContextState = {
   variables: JsonObject;
   failureCount: number;
   toolCallCount: number;
-  pendingApproval?: ApprovalRequest;
   createdAt: string;
   updatedAt: string;
   version: number;
@@ -570,47 +336,7 @@ export type ToolDescription = {
   requiredScopes: string[];
 };
 
-export type CapabilityKind =
-  | "model"
-  | "tool"
-  | "memory"
-  | "planner"
-  | "policy"
-  | "observer"
-  | "environment"
-  | "scheduler"
-  | string;
-
-export type CapabilityDescriptor = {
-  id: string;
-  kind: CapabilityKind;
-  version: string;
-  owner: string;
-  description: string;
-  inputSchema: JsonObject;
-  outputSchema: JsonObject;
-  sideEffectLevel: "none" | "read" | "write" | "destructive";
-  requiredScopes: string[];
-  requiredCredentials: CredentialRef[];
-  runtimeTraits: JsonObject;
-  costModel: JsonObject;
-  limits: JsonObject;
-  auditPolicy: JsonObject;
-  dependencies?: CapabilityRequirement[];
-  requiredEnvironmentKinds?: string[];
-  metadata?: JsonObject;
-};
-
-export type CapabilityRequirement = {
-  id: string;
-  kind?: CapabilityKind;
-  version?: string;
-};
-
 export type AgentResult =
   | { status: "completed"; output: string; state: AgentState }
   | { status: "stopped"; reason: string; state: AgentState }
-  | { status: "failed"; error: string; state: AgentState }
-  | { status: "waiting_for_user"; output: string; state: AgentState }
-  | { status: "waiting_for_approval"; approvalRequest: ApprovalRequest; state: AgentState }
-  | { status: "waiting_for_schedule"; scheduleRequest: ScheduleRequest; state: AgentState };
+  | { status: "failed"; error: string; state: AgentState };

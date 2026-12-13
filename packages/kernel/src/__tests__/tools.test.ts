@@ -741,44 +741,6 @@ describe("ToolExecutor", () => {
     expect(starts.at(-1)).toBe("unsafe_write");
   });
 
-  it("does not execute tools when policy requires approval", async () => {
-    let called = false;
-    const registry = new ToolRegistry();
-    registry.register(
-      echoTool({
-        execute: async () => {
-          called = true;
-          return { ok: true };
-        }
-      })
-    );
-    const policy: PolicyManager = {
-      validate: async ({ action }) => ({
-        decision: "require_approval",
-        reason: "approval_needed",
-        sources: ["test"],
-        approvalRequest: {
-          id: "approval-1",
-          action,
-          reason: "approval_needed",
-          createdAt: action.createdAt
-        }
-      })
-    };
-    const executor = new ToolExecutor({ registry, policy });
-
-    const observation = await executor.execute({
-      action: toolCall("echo"),
-      state,
-      host
-    });
-
-    expect(observation.success).toBe(false);
-    expect(observation.error).toContain("Policy denied");
-    expect(observation.error).toContain("approval_needed");
-    expect(called).toBe(false);
-  });
-
   it("does not execute tools when policy stops execution", async () => {
     let called = false;
     const registry = new ToolRegistry();

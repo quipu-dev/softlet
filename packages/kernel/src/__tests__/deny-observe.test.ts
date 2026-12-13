@@ -1,11 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { incrementalIds, recordingObserver } from "./helpers.js";
 import {
   AgentEngine,
   BasicPolicy,
-  InMemoryObserver,
   InMemoryStateStore,
-  createIncrementingIdGenerator,
-  replayAgentStateFromLog,
   type Action,
   type AgentContext,
   type Planner
@@ -47,16 +45,14 @@ class RecoveringPlanner implements Planner {
   }
 }
 
-function engine(store: InMemoryStateStore, denyBehavior?: "observe" | "fail"): AgentEngine {
+function engine(store: InMemoryStateStore): AgentEngine {
   return new AgentEngine({
     planner: new RecoveringPlanner(),
     policy: new BasicPolicy({ maxSteps: 10, allowedTools: [] }), // nothing allowed
     stateStore: store,
-    observer: new InMemoryObserver(),
-    idGenerator: createIncrementingIdGenerator("id"),
-    clock: { now: () => NOW },
-    ...(denyBehavior === undefined ? {} : { denyBehavior })
-  });
+    observer: recordingObserver(),
+    idGenerator: incrementalIds("id"),
+    clock: { now: () => NOW }  });
 }
 
 describe("policy denial as a recoverable observation", () => {
@@ -80,66 +76,4 @@ describe("policy denial as a recoverable observation", () => {
     expect(result.state.actions.some((a) => a.type === "tool_call")).toBe(true);
   });
 
-  it("replays the deny-observe round to identical state", async () => {
-    const store = new InMemoryStateStore();
-    const result = await engine(store).run({
-      agent: AGENT,
-      task: { id: "t1", input: "x" },
-      host: HOST
-    });
-    const replayed = replayAgentStateFromLog(await store.listLog(result.state.runId), {
-      variables: result.state.variables
-    });
-    expect(replayed.actions.map((a) => a.id)).toEqual(result.state.actions.map((a) => a.id));
-    expect(replayed.observations.map((o) => o.id)).toEqual(
-      result.state.observations.map((o) => o.id)
-    );
-    expect(replayed.toolCallCount).toBe(result.state.toolCallCount);
-    expect(replayed.failureCount).toBe(result.state.failureCount);
-    expect(replayed.status).toBe("completed");
-  });
-
-  it("denyBehavior: 'fail' restores the pre-0.9 terminal semantics", async () => {
-    const store = new InMemoryStateStore();
-    const result = await engine(store, "fail").run({
-      agent: AGENT,
-      task: { id: "t1", input: "x" },
-      host: HOST
-    });
-    expect(result.status).toBe("failed");
-  });
-
-  it("pre-2026-07-12 logs keep the old replay semantics (denied action removed)", () => {
-    const legacy = "2026-07-11.1" as const;
-    const base = { runId: "run-1", timestamp: NOW, principalId: "u", tenantId: "t" };
-    const replayed = replayAgentStateFromLog([
-      {
-        ...base,
-        id: "e1",
-        sequence: 1,
-        type: "task_started",
-        schemaVersion: legacy as never,
-        payload: { agentId: "a", taskId: "t1", effectiveScopes: [] }
-      },
-      {
-        ...base,
-        id: "e2",
-        sequence: 2,
-        type: "action_selected",
-        schemaVersion: legacy as never,
-        payload: {
-          action: { id: "a1", type: "tool_call", toolName: "x", arguments: {}, createdAt: NOW }
-        }
-      },
-      {
-        ...base,
-        id: "e3",
-        sequence: 3,
-        type: "policy_decision",
-        schemaVersion: legacy as never,
-        payload: { decision: "deny", actionId: "a1" }
-      }
-    ]);
-    expect(replayed.actions).toHaveLength(0); // old semantics preserved
-  });
 });

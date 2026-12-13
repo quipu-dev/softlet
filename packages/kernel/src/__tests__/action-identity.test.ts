@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { incrementalIds, recordingObserver } from "./helpers.js";
 import {
   AgentEngine,
   BasicPolicy,
-  InMemoryObserver,
   InMemoryStateStore,
-  createIncrementingIdGenerator,
   type Action,
   type AgentContext,
   type Planner
@@ -42,8 +41,8 @@ function engine(planner: Planner, store: InMemoryStateStore): AgentEngine {
     planner,
     policy: new BasicPolicy({ maxSteps: 20, allowedTools: [] }),
     stateStore: store,
-    observer: new InMemoryObserver(),
-    idGenerator: createIncrementingIdGenerator("stamp"),
+    observer: recordingObserver(),
+    idGenerator: incrementalIds("stamp"),
     clock: { now: () => NOW }
   });
 }
@@ -52,7 +51,7 @@ describe("kernel-stamped action identity", () => {
   it("stamps missing id and createdAt from the engine's generator and clock", async () => {
     const store = new InMemoryStateStore();
     const planner = new ScriptedPlanner([
-      { id: "", type: "thought", content: "thinking", createdAt: "" } as Action,
+      { id: "", type: "tool_call", toolName: "x", arguments: {}, createdAt: "" } as Action,
       { id: "", type: "final_answer", content: "done", createdAt: "not-a-date" } as Action
     ]);
 
@@ -72,8 +71,8 @@ describe("kernel-stamped action identity", () => {
   it("restamps ids that duplicate an earlier action in the run", async () => {
     const store = new InMemoryStateStore();
     const planner = new ScriptedPlanner([
-      { id: "same", type: "thought", content: "a", createdAt: NOW } as Action,
-      { id: "same", type: "thought", content: "b", createdAt: NOW } as Action,
+      { id: "same", type: "tool_call", toolName: "x", arguments: { n: 1 }, createdAt: NOW } as Action,
+      { id: "same", type: "tool_call", toolName: "x", arguments: { n: 2 }, createdAt: NOW } as Action,
       { id: "unique", type: "final_answer", content: "done", createdAt: NOW } as Action
     ]);
 

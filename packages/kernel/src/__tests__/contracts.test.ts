@@ -15,8 +15,6 @@ describe("core contracts", () => {
     expect(isTerminalStatus("failed")).toBe(true);
     expect(isTerminalStatus("stopped")).toBe(true);
     expect(isTerminalStatus("running")).toBe(false);
-    expect(isTerminalStatus("waiting_for_user")).toBe(false);
-    expect(isTerminalStatus("waiting_for_approval")).toBe(false);
   });
 
   it("exposes SDK errors with codes", () => {
@@ -50,16 +48,11 @@ describe("core contracts", () => {
     expect(contractsSource).toContain("export type RuntimeControl = {");
   });
 
-  it("uses lifecycle names for waiting result statuses", () => {
+  it("keeps only the three result statuses this cell uses", () => {
     expectTypeOf<AgentResult["status"]>().toEqualTypeOf<
-      | "completed"
-      | "stopped"
-      | "failed"
-      | "waiting_for_user"
-      | "waiting_for_approval"
-      | "waiting_for_schedule"
+      "completed" | "stopped" | "failed"
     >();
-    expect(contractsSource).not.toContain("needs_user_input");
-    expect(contractsSource).not.toContain("needs_approval");
+    expect(contractsSource).not.toContain("waiting_for_approval");
+    expect(contractsSource).not.toContain("waiting_for_schedule");
   });
 });
