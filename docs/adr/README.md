@@ -66,3 +66,4 @@
 | [0058](0058-forced-restart-resume.md) | 主动重启有独立的续跑预算，通知说明中断原因 | 已接受 |
 | [0059](0059-machine-agents-instructions.md) | 机器级 `AGENTS.md` 先于 cell 自己的约定进入提示词 | 已接受 |
 | [0060](0060-trim-the-kernel.md) | 内核按细胞的用例裁剪，只剩走得到的路 | 已接受 |
+| [0061](0061-answer-language.md) | 不规定回答语言；删掉语言条款 | 已接受 |
