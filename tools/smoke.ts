@@ -1,35 +1,74 @@
 /**
  * Boots this cell through its only gesture (`node start.js`) and walks the HTTP
  * surface the shell uses. Run with `pnpm smoke`.
+ *
+ * A live cell owns this folder: its `config.json` port, `.softlet/run.json`,
+ * `dist/` and workspace links are shared. When one is detected, the same walk
+ * runs against a fresh copy instead of deleting the live trace and racing for
+ * the port. Without a live cell the walk stays in place and reuses the local
+ * build.
  */
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const home = mkdtempSync(join(tmpdir(), "softlet-smoke-"));
-const runFile = join(ROOT, ".softlet", "run.json");
+const manifest = JSON.parse(readFileSync(join(ROOT, "agent.json"), "utf8")) as {
+  runtime?: { entry?: string };
+};
+const entry = typeof manifest.runtime?.entry === "string" ? resolve(ROOT, manifest.runtime.entry) : "";
+const configuredPort = readConfiguredPort();
+const live = liveCell();
+const portBusy = configuredPort === undefined ? false : await portInUse(configuredPort);
+const isolated = live !== undefined || portBusy;
 
-rmSync(runFile, { force: true });
-const child: ChildProcess = spawn(process.execPath, ["start.js"], {
-  cwd: ROOT,
-  env: {
-    ...process.env,
-    SOFTLET_HOME: home,
-    SOFTLET_CONFIG_HOME: home,
-    SOFTLET_CREDENTIALS: join(home, "no-credentials"),
-    DEEPSEEK_API_KEY: ""
-  },
-  stdio: ["ignore", "pipe", "pipe"]
-});
+let targetRoot = ROOT;
+let home: string | undefined;
+let copyParent: string | undefined;
+let runFile: string | undefined;
+let child: ChildProcess | undefined;
 let output = "";
-child.stdout?.on("data", (chunk) => (output += String(chunk)));
-child.stderr?.on("data", (chunk) => (output += String(chunk)));
 
 try {
-  const port = await waitForPort();
+  if (isolated) {
+    if (live !== undefined) {
+      console.log(`cell is running (pid ${live.pid}${live.port === undefined ? "" : `, port ${live.port}`}): using an isolated copy`);
+    } else {
+      console.log(`port ${String(configuredPort)} is in use: using an isolated copy`);
+    }
+    copyParent = mkdtempSync(join(tmpdir(), "softlet-smoke-copy-"));
+    targetRoot = join(copyParent, "cell");
+    home = join(copyParent, "home");
+    mkdirSync(home, { recursive: true });
+    createCopy(targetRoot);
+  } else {
+    home = mkdtempSync(join(tmpdir(), "softlet-smoke-"));
+  }
+  if (home === undefined) throw new Error("smoke home was not created");
+
+  runFile = join(targetRoot, ".softlet", "run.json");
+  // In place, the preflight proved no live cell owns this trace; a copy has no
+  // trace yet. Never delete a live cell's run state.
+  if (!isolated) rmSync(runFile, { force: true });
+
+  child = spawn(process.execPath, ["start.js"], {
+    cwd: targetRoot,
+    env: {
+      ...process.env,
+      SOFTLET_HOME: home,
+      SOFTLET_CONFIG_HOME: home,
+      SOFTLET_CREDENTIALS: join(home, "no-credentials"),
+      DEEPSEEK_API_KEY: ""
+    },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  child.stdout?.on("data", (chunk) => (output += String(chunk)));
+  child.stderr?.on("data", (chunk) => (output += String(chunk)));
+
+  const port = await waitForPort(child, runFile);
   const base = `http://127.0.0.1:${port}`;
 
   const health = (await (await fetch(`${base}/health`)).json()) as { ok?: boolean; cell?: string };
@@ -129,14 +168,102 @@ try {
     throw new Error(`model test without a key should report no_api_key: ${JSON.stringify(test)}`);
   }
 
-  console.log(`smoke ok: ${health.cell} port=${port} model=${config.profile.model} revision=${String(applied.revision)}`);
+  console.log(
+    `smoke ok: ${health.cell} port=${port} model=${config.profile.model} revision=${String(applied.revision)}${isolated ? " (isolated copy)" : ""}`
+  );
   console.log(`ui: ${ui.status} ${ui.headers.get("content-type")}`);
 } finally {
-  child.kill("SIGTERM");
-  await new Promise((wait) => setTimeout(wait, 500));
-  if (child.exitCode === null) child.kill("SIGKILL");
-  rmSync(home, { recursive: true, force: true });
-  rmSync(runFile, { force: true });
+  if (child !== undefined) {
+    child.kill("SIGTERM");
+    await new Promise((wait) => setTimeout(wait, 500));
+    if (child.exitCode === null) child.kill("SIGKILL");
+  }
+  // Only the in-place path owns this folder's trace. A copy is removed whole.
+  if (!isolated && runFile !== undefined) rmSync(runFile, { force: true });
+  if (copyParent !== undefined) rmSync(copyParent, { recursive: true, force: true });
+  else if (home !== undefined) rmSync(home, { recursive: true, force: true });
+}
+
+/**
+ * The copy is a peer, not this checkout: it has its own config, run trace,
+ * build root and workspace links, so a live cell keeps all four.
+ */
+function createCopy(target: string): void {
+  const created = spawnSync("pnpm", ["cell:new", target, "--name", "smoke", "--no-git"], {
+    cwd: ROOT,
+    encoding: "utf8",
+    timeout: 180_000
+  });
+  if (created.error !== undefined) throw created.error;
+  if (created.status !== 0) {
+    throw new Error(`cell:new failed\n${created.stdout}\n${created.stderr}`.trim());
+  }
+  // The copy carries the lockfile, not dependencies. Copy the installed tree
+  // instead of running `pnpm install`: smoke is ephemeral, and an offline
+  // install still needs to open the shared pnpm store, which can be read-only
+  // or outside the workspace. Every link in this tree is relative.
+  const modules = join(ROOT, "node_modules");
+  if (!existsSync(modules)) throw new Error("dependencies missing: run `pnpm install` before `pnpm smoke`");
+  cpSync(modules, join(target, "node_modules"), { recursive: true, verbatimSymlinks: true });
+  for (const file of [".modules.yaml", ".pnpm-workspace-state-v1.json"]) {
+    rmSync(join(target, "node_modules", file), { force: true });
+  }
+}
+
+type RunState = { state?: string; pid?: number; port?: number };
+
+function readRun(path: string): RunState | undefined {
+  if (!existsSync(path)) return undefined;
+  try {
+    return JSON.parse(readFileSync(path, "utf8")) as RunState;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A live cell is the same fact `start.js` uses: a listening pid in this folder. */
+function liveCell(): { pid: number; port?: number } | undefined {
+  const state = readRun(join(ROOT, ".softlet", "run.json"));
+  if (state?.state !== "starting" && state?.state !== "listening") return undefined;
+  if (typeof state.pid !== "number" || state.pid <= 0) return undefined;
+  if (!isCellProcess(state.pid)) return undefined;
+  return { pid: state.pid, ...(typeof state.port === "number" ? { port: state.port } : {}) };
+}
+
+function isCellProcess(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  if (process.platform !== "linux") return true;
+  try {
+    if (resolve(readlinkSync(`/proc/${pid}/cwd`)) !== ROOT) return false;
+    const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
+    // `pnpm dev` runs the same host from source, so both spellings count.
+    return (entry !== "" && cmdline.includes(entry)) || cmdline.includes("cell-host");
+  } catch {
+    return false;
+  }
+}
+
+function readConfiguredPort(): number | undefined {
+  try {
+    const config = JSON.parse(readFileSync(join(ROOT, "config.json"), "utf8")) as { port?: unknown };
+    const port = config.port;
+    return typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** A busy port is enough reason not to start a second in-place instance. */
+function portInUse(port: number): Promise<boolean> {
+  return new Promise((done) => {
+    const probe = createServer();
+    probe.once("error", () => done(true));
+    probe.listen(port, "127.0.0.1", () => probe.close(() => done(false)));
+  });
 }
 
 async function post(url: string, body: unknown): Promise<unknown> {
@@ -149,18 +276,12 @@ async function post(url: string, body: unknown): Promise<unknown> {
   return response.json();
 }
 
-async function waitForPort(): Promise<number> {
+async function waitForPort(launcher: ChildProcess, file: string): Promise<number> {
   const deadline = Date.now() + 180_000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) throw new Error(`start.js exited ${child.exitCode}\n${output}`);
-    if (existsSync(runFile)) {
-      try {
-        const state = JSON.parse(readFileSync(runFile, "utf8")) as { state?: string; port?: number };
-        if (state.state === "listening" && typeof state.port === "number") return state.port;
-      } catch {
-        // still writing
-      }
-    }
+    if (launcher.exitCode !== null) throw new Error(`start.js exited ${launcher.exitCode}\n${output}`);
+    const state = readRun(file);
+    if (state?.state === "listening" && typeof state.port === "number") return state.port;
     await new Promise((wait) => setTimeout(wait, 150));
   }
   throw new Error(`cell never listened\n${output}`);
