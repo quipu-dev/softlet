@@ -68,15 +68,6 @@ export type Catalog = {
   error?: string;
 };
 
-export type ModelTestResult = {
-  ok: boolean;
-  models: string[];
-  latencyMs?: number;
-  error?: string;
-  keyName?: string;
-  message?: string;
-};
-
 export type Config = {
   name: string;
   version: string;
@@ -93,8 +84,6 @@ export type Config = {
   /** Context capacity of the active model, when this cell declares one. */
   contextWindow?: number;
   revision?: number;
-  /** The system prompt this session froze, and whether the files moved since. */
-  system?: { hash?: string; frozenAt?: number; stale?: boolean };
 };
 
 export type SessionState = "ok" | "unreadable-format" | "unreadable-header";
@@ -153,6 +142,22 @@ export type ToolImage =
   | { id: string; mediaType: string; width?: number; height?: number }
   | { path: string; mime: string };
 
+/**
+ * A sentence the reader typed while a turn was running.
+ *
+ * It is shown as an ordinary user bubble under the transcript, but it is not
+ * part of it yet: only the host's 202 makes it a row (and therefore a boundary
+ * between process blocks). Until then the bubble says what it is waiting for.
+ */
+export type OutboxItem = {
+  id: string;
+  text: string;
+  images?: ToolImage[];
+  /** sending: the request is in flight; failed: refused; unconfirmed: no answer. */
+  state: "sending" | "failed" | "unconfirmed";
+  time?: number;
+};
+
 /** One model call's provider-reported usage; every bucket is optional. */
 export type UsageNumbers = {
   /** Prompt tokens, cache traffic included. */
@@ -171,7 +176,20 @@ export type UsageNumbers = {
 };
 
 export type Item =
-  | { kind: "user"; text: string; images?: ToolImage[]; time?: number }
+  | {
+      kind: "user";
+      text: string;
+      images?: ToolImage[];
+      time?: number;
+      /** Said while the turn was running: it stays inside that turn. */
+      steered?: boolean;
+      /**
+       * A model request carried it. `false` means it arrived while the model was
+       * already answering and no request followed; `undefined` means the log
+       * predates the record that answers this, and nothing is claimed.
+       */
+      read?: boolean;
+    }
   | {
       kind: "assistant";
       text: string;
@@ -182,6 +200,20 @@ export type Item =
       resumed?: boolean;
     }
   | { kind: "thinking"; text: string; time?: number }
+  | {
+      /** A block the model reads: context loaded at the start, a replacement, or an event. */
+      kind: "context";
+      block: string;
+      label: string;
+      mode: "load" | "update" | "event";
+      /** A title the projection chose; otherwise the row derives one from mode. */
+      title?: string;
+      /** Exactly what the model was shown, tags and all. */
+      text: string;
+      /** What moved in this block's set of names, when it has one. */
+      change?: { added: string[]; removed: string[] };
+      time?: number;
+    }
   | { kind: "tool"; phase: "call"; name: string; arguments: unknown; toolCallId?: string; time?: number }
   | { kind: "tool"; phase: "output"; name: string; text: string; toolCallId?: string; time?: number }
   | {

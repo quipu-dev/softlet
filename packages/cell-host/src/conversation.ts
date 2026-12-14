@@ -6,7 +6,7 @@
  * result is sanitized so an interrupted turn cannot leave a tool call without
  * its result.
  */
-import type { ConversationMessage, ConversationToolCall, ImageRef } from "@softlet/planner";
+import { interjectionText, type ConversationMessage, type ConversationToolCall, type ImageRef } from "@softlet/planner";
 import type { SessionRecord } from "@softlet/session";
 
 export type ProjectionOptions = {
@@ -56,11 +56,77 @@ export function trailingDraft(records: readonly SessionRecord[]): string {
   return draft;
 }
 
+/**
+ * Where a steering message really entered the conversation.
+ *
+ * A sentence is written to the log the moment it is delivered, but a request
+ * that is already in flight cannot take it: it rides the *next* one, which the
+ * host records as `turn/request`. Everything the in-flight request produced
+ * (its answer, its tool calls, their results) is written after the sentence but
+ * was part of the conversation *before* it — so projecting the sentence at its
+ * delivery position would hand the model a past it never had, and would move
+ * the prompt's divergence point back to where the sentence was written,
+ * throwing away the prefix cache of everything after it.
+ *
+ * The delivery position stays what the transcript shows; this is what the model
+ * reads.
+ */
+function carriedBy(records: readonly SessionRecord[]): {
+  at: Map<number, SessionRecord[]>;
+  carried: Set<number>;
+} {
+  const steers = new Map<number, SessionRecord>();
+  for (const record of records) {
+    if (record.type === "message/user" && record.data.steer === true) steers.set(record.seq, record);
+  }
+  const at = new Map<number, SessionRecord[]>();
+  const carried = new Set<number>();
+  for (const record of records) {
+    if (record.type !== "turn/request") continue;
+    const seqs = record.data.seqs;
+    if (!Array.isArray(seqs)) continue;
+    const taken: SessionRecord[] = [];
+    for (const seq of seqs) {
+      if (typeof seq !== "number" || carried.has(seq)) continue;
+      const steer = steers.get(seq);
+      if (steer === undefined) continue;
+      carried.add(seq);
+      taken.push(steer);
+    }
+    if (taken.length > 0) at.set(record.seq, taken);
+  }
+  return { at, carried };
+}
+
+/** One steering sentence as the model reads it. */
+function steerMessage(record: SessionRecord): ConversationMessage | undefined {
+  const text = string(record.data.text);
+  const images = imageRefs(record.data.images);
+  const body = interjectionText(text);
+  if (body === "" && (images === undefined || images.length === 0)) return undefined;
+  return {
+    role: "user",
+    text: body,
+    ...(images === undefined || images.length === 0 ? {} : { images })
+  };
+}
+
 function fromMessages(records: readonly SessionRecord[], model: string | undefined, onDrop: () => void): ConversationMessage[] {
   const messages: ConversationMessage[] = [];
+  /** Steering sentences that a request carried, keyed by that request's record. */
+  const { at: carriedAt, carried } = carriedBy(records);
   /** Text streamed since the last finished message; the turn's unfinished tail. */
   let draft = "";
   for (const record of records) {
+    // A sentence enters the conversation where a request took it, not where it
+    // was written: the two differ by exactly the request it arrived during.
+    const carriedHere = carriedAt.get(record.seq);
+    if (carriedHere !== undefined) {
+      for (const steer of carriedHere) {
+        const message = steerMessage(steer);
+        if (message !== undefined) messages.push(message);
+      }
+    }
     switch (record.type) {
       case "assistant/partial": {
         // A draft is what the model was writing when the turn was interrupted.
@@ -82,6 +148,15 @@ function fromMessages(records: readonly SessionRecord[], model: string | undefin
         break;
       }
       case "message/user": {
+        // A steering message is a user message, but it arrived mid-turn: the
+        // projection marks it the same way the live path does. One a request
+        // carried is emitted at that request instead (see `carriedBy`).
+        if (record.data.steer === true) {
+          if (carried.has(record.seq)) break;
+          const message = steerMessage(record);
+          if (message !== undefined) messages.push(message);
+          break;
+        }
         const text = string(record.data.text);
         const images = imageRefs(record.data.images);
         if (text !== "" || (images !== undefined && images.length > 0)) {
@@ -130,6 +205,14 @@ function fromMessages(records: readonly SessionRecord[], model: string | undefin
       case "message/notice": {
         const text = string(record.data.text);
         if (text !== "") messages.push({ role: "user", text: `（运行时通知）${text}` });
+        break;
+      }
+      case "message/context": {
+        // A named block: the host already rendered its tags, so the model reads
+        // exactly what was written. "Latest wins" is a rule in the system
+        // prompt, not something this projection has to resolve.
+        const text = string(record.data.text);
+        if (text !== "") messages.push({ role: "user", text });
         break;
       }
       default:

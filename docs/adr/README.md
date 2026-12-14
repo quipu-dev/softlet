@@ -2,7 +2,7 @@
 
 这里记录 Softlet 里"不写下来以后会被重新讨论"的决定。每条 ADR 只回答三件事：当时的约束、选了什么、代价是什么。
 
-格式：`ADR-000N-短标题.md`，状态取 `已接受 / 已废弃 / 已取代`。新增 ADR 时同时更新下面这张表。
+格式：`ADR-000N-短标题.md`，状态取 `已接受 / 已废弃 / 已取代`；部分取代在状态后用括号注明范围与被谁取代。新增 ADR 时同时更新下面这张表。
 
 | 编号 | 决定 | 状态 |
 |---|---|---|
@@ -37,19 +37,19 @@
 | [0029](0029-no-app-root.md) | 取消 app/ 与 apps/，源码根就是软件 | 已接受 |
 | [0030](0030-cell-ships-git.md) | cell 默认自带 git 仓库 | 已接受 |
 | [0031](0031-floating-overlay-settings-tab.md) | 可拖动悬浮球 + 非抽屉浮层 + 设置 tab | 已接受 |
-| [0032](0032-model-profile-in-manifest.md) | 模型 profile 存在 agent.json | 已接受 |
+| [0032](0032-model-profile-in-manifest.md) | 模型 profile 存在 agent.json | 已取代 |
 | [0033](0033-scroll-follows-reader.md) | 对话滚动跟随读者，不强制吸底 | 已接受 |
 | [0034](0034-session-title-from-first-message.md) | 会话按首条用户消息取名 | 已接受 |
 | [0035](0035-creation-is-not-acceptance.md) | cell:new 只创建，完整验收进 pnpm verify | 已接受 |
 | [0036](0036-read-files-shell-lists.md) | read 只读文件，目录交给 shell | 已接受 |
 | [0037](0037-kernel-usage-buckets.md) | 内核保留供应商的用量桶 | 已接受 |
-| [0038](0038-port-and-restart-contract.md) | 端口是 manifest 状态，75 是「重建再起一代」 | 已接受 |
+| [0038](0038-port-and-restart-contract.md) | 端口是 manifest 状态，75 是「重建再起一代」 | 已取代 |
 | [0039](0039-page-never-reloads-itself.md) | 页面不自己刷新，只声明自己老了 | 已接受 |
 | [0040](0040-tool-lifecycle.md) | 命令跟着回合走，长活交给 job | 已接受 |
 | [0041](0041-attachment-store.md) | 附件按内容寻址，准入时规范化 | 已接受 |
 | [0042](0042-restart-is-a-new-boot.md) | 重启由 bootId 判定，反馈只有一个面 | 已接受 |
 | [0043](0043-images-enter-context.md) | 图片进上下文，不按年龄裁剪 | 已接受 |
-| [0044](0044-frozen-system-prompt.md) | 系统提示词按会话冻结 | 已接受 |
+| [0044](0044-frozen-system-prompt.md) | 系统提示词按会话冻结 | 已接受（部分被 0062、0066 取代） |
 | [0045](0045-copy-is-the-git-view.md) | 复制集合是 git 的视图，不是工作树 | 已接受 |
 | [0046](0046-durable-turn.md) | 回合是持久实体，可中断与续跑 | 已接受 |
 | [0047](0047-changing-the-session-core.md) | 改核心会话流程的规矩 | 已接受 |
@@ -59,11 +59,16 @@
 | [0051](0051-create-copies-declarations.md) | 创建只复制声明，依赖由使用者安装 | 已接受 |
 | [0052](0052-machine-model-catalog.md) | 模型默认是本机资源，cell 只放 pin | 已接受 |
 | [0053](0053-session-format-identity.md) | 会话格式用 ULID 身份，不保证跨格式可读 | 已接受 |
-| [0054](0054-host-owned-background-jobs.md) | 后台任务归宿主，前台 60 秒后转后台 | 已接受 |
+| [0054](0054-host-owned-background-jobs.md) | 后台任务归宿主，前台 60 秒后转后台 | 已接受（第 9 条被 0064 取代） |
 | [0055](0055-kernel-is-a-fork.md) | 内核是 fork，上游是 donor，不再保证字节一致 | 已接受 |
 | [0056](0056-floating-ball-four-sector.md) | 浮球改为四段全弧的扁平仪表 | 已接受 |
 | [0057](0057-shell-package-boundary.md) | 外壳独立成包，主题归页面 | 已接受 |
 | [0058](0058-forced-restart-resume.md) | 主动重启有独立的续跑预算，通知说明中断原因 | 已接受 |
-| [0059](0059-machine-agents-instructions.md) | 机器级 `AGENTS.md` 先于 cell 自己的约定进入提示词 | 已接受 |
+| [0059](0059-machine-agents-instructions.md) | 机器级 `AGENTS.md` 先于 cell 自己的约定进入提示词 | 已接受（部分被 0062、0066 取代） |
 | [0060](0060-trim-the-kernel.md) | 内核按细胞的用例裁剪，只剩走得到的路 | 已接受 |
 | [0061](0061-answer-language.md) | 不规定回答语言；删掉语言条款 | 已接受 |
+| [0062](0062-system-prompt-is-rules-context-is-blocks.md) | system 只放元规则，内容进历史里的命名块 | 已接受 |
+| [0063](0063-steering-through-the-inbox.md) | 回合进行中的插话走会话收件箱 | 已接受 |
+| [0064](0064-job-completion-notices.md) | 后台任务结束通知会话，但不唤醒 | 已接受 |
+| [0065](0065-steer-delivered-is-not-read.md) | 插话的“送达”与“读到”分开，读到成为日志事实 | 已接受 |
+| [0066](0066-settings-by-scope.md) | 设置按写进哪个文件分段，删连接测试与提示词重载 | 已接受 |

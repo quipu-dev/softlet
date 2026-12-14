@@ -103,9 +103,12 @@ export class JobService {
   readonly #jobs = new Map<string, Job>();
   #sequence = 0;
 
-  constructor(options: { root: string }) {
+  readonly #onSettled?: (job: JobSummary) => void;
+
+  constructor(options: { root: string; onSettled?: (job: JobSummary) => void }) {
     this.#root = options.root;
     this.#dir = join(options.root, ".softlet", "jobs");
+    this.#onSettled = options.onSettled;
   }
 
   start(
@@ -423,6 +426,9 @@ export class JobService {
 
   #settle(job: Job, status: JobStatus, exitCode: number, signal: NodeJS.Signals | null): void {
     if (job.settled) return;
+    // A waiter is about to receive this result as a tool result; announcing it
+    // as well would say the same thing twice.
+    const awaited = job.waiters.size > 0;
     job.settled = true;
     job.status = job.status === "stopping" ? "stopped" : status;
     job.exitCode = exitCode;
@@ -438,6 +444,16 @@ export class JobService {
     for (const wake of job.waiters) wake();
     job.waiters.clear();
     job.resolveExit();
+    // A hidden shell is an implementation detail the model is still blocked on,
+    // and a waited-for job answers through the wait. Everything else is news the
+    // owning session has not necessarily seen: the turn that started it may be
+    // over by now.
+    if (awaited || !job.visible) return;
+    try {
+      this.#onSettled?.(this.#summary(job));
+    } catch {
+      // Announcing a completion must never break the settlement itself.
+    }
   }
 
   #remove(job: Job): void {

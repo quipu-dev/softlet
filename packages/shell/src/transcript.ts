@@ -6,7 +6,6 @@
 import type { Item, ToolImage } from "./types.js";
 
 export type ThinkingRow = { kind: "thinking"; text: string; summary: string; time?: number };
-export type NarrationRow = { kind: "narration"; text: string; time?: number };
 export type NoticeRow = { kind: "notice"; text: string; time?: number };
 export type ToolRow = {
   kind: "tool";
@@ -26,7 +25,20 @@ export type ToolRow = {
   time?: number;
 };
 
-export type ProcessRow = ThinkingRow | NarrationRow | NoticeRow | ToolRow;
+export type ContextRow = {
+  kind: "context";
+  /** What the reader sees folded: "上下文装载", "项目约定已更新", "后台任务已结束". */
+  title: string;
+  /** Which version of the block this is; a turn made only of loads is its own thing. */
+  mode: "load" | "update" | "event";
+  /** The one line beside the title: which blocks, or what moved in them. */
+  summary?: string;
+  /** Exactly what the model read, tags and all. */
+  text: string;
+  time?: number;
+};
+
+export type ProcessRow = ThinkingRow | NoticeRow | ToolRow | ContextRow;
 
 /** One finished piece of an answer; `time` is when the text stopped changing. */
 export type AnswerBlock = {
@@ -38,6 +50,19 @@ export type AnswerBlock = {
   resumed?: boolean;
 };
 
+/**
+ * One thing the turn shows, in the order it happened.
+ *
+ * A row is process chatter; text and sentences are bubbles. Both kinds of
+ * bubble split the process area: a turn that says something, calls a tool and
+ * says something again shows as block / bubble / block. That is the only rule,
+ * and it is the same one for the model's own words and the reader's.
+ */
+export type TurnPiece =
+  | { kind: "row"; row: ProcessRow }
+  | { kind: "answer"; block: AnswerBlock }
+  | { kind: "said"; text: string; time?: number };
+
 export type Turn = {
   index: number;
   running: boolean;
@@ -45,13 +70,41 @@ export type Turn = {
   user?: string;
   /** Pictures the reader attached to this prompt. */
   userImages?: ToolImage[];
-  rows: ProcessRow[];
-  answer: AnswerBlock[];
+  /** Everything the turn shows, in order; the view groups the rows. */
+  pieces: TurnPiece[];
+  /**
+   * This turn exists only to carry the blocks the session loaded before any
+   * user message: it has no prompt, no tools and no answer, and its header says
+   * so instead of "已完成 · 时长 · 步数".
+   */
+  loadOnly: boolean;
+  /**
+   * Sentences delivered after the model had stopped reading: the turn never
+   * acted on them, so they are shown under its answer instead of inside it.
+   */
+  unread: Array<{ text: string; time?: number }>;
   startedAt?: number;
   endedAt?: number;
   steps: number;
   tools: string[];
 };
+
+/** The process rows of a turn, interjections included. */
+export function rowsOfTurn(turn: Turn | undefined): ProcessRow[] {
+  return (turn?.pieces ?? []).flatMap((piece) => (piece.kind === "row" ? [piece.row] : []));
+}
+
+/** The sentences the reader said mid-turn, in order. */
+export function saidsOfTurn(turn: Turn | undefined): Array<{ text: string; time?: number }> {
+  return (turn?.pieces ?? []).flatMap((piece) =>
+    piece.kind === "said" ? [{ text: piece.text, ...(piece.time === undefined ? {} : { time: piece.time }) }] : []
+  );
+}
+
+/** The finished answer blocks of a turn, in order. */
+export function answersOfTurn(turn: Turn | undefined): AnswerBlock[] {
+  return (turn?.pieces ?? []).flatMap((piece) => (piece.kind === "answer" ? [piece.block] : []));
+}
 
 /** How much live output a row keeps; more lives in the spill file. */
 const LIVE_OUTPUT_CHARS = 4_000;
@@ -211,61 +264,129 @@ export function formatElapsed(ms: number): string {
  * alone cannot pair them: the id does. Sessions written before calls carried an
  * id fall back to the oldest open call — results arrive in dispatch order.
  */
-function openCallFor(rows: ProcessRow[], open: number[], toolCallId: string | undefined): number | undefined {
+function openCallFor(pieces: TurnPiece[], open: number[], toolCallId: string | undefined): number | undefined {
   if (toolCallId === undefined) return open[0];
   return open.find((at) => {
-    const row = rows[at];
-    return row !== undefined && row.kind === "tool" && row.toolCallId === toolCallId;
+    const row = toolRowAt(pieces, at);
+    return row !== undefined && row.toolCallId === toolCallId;
   });
 }
 
-function rowsOf(body: Item[], running: boolean, limit: number): ProcessRow[] {
-  const rows: ProcessRow[] = [];
-  /** Rows whose call has no result yet, in dispatch order. */
+/** The tool row at one position, when that position holds one. */
+function toolRowAt(pieces: TurnPiece[], at: number): ToolRow | undefined {
+  const piece = pieces[at];
+  return piece !== undefined && piece.kind === "row" && piece.row.kind === "tool" ? piece.row : undefined;
+}
+
+/** The folded face of one context block. */
+function contextRowOf(item: Extract<Item, { kind: "context" }>): Omit<ContextRow, "kind"> {
+  const change = item.change;
+  const moved =
+    change === undefined
+      ? undefined
+      : [change.added.length > 0 ? `新增 ${change.added.join("、")}` : "", change.removed.length > 0 ? `移除 ${change.removed.join("、")}` : ""]
+          .filter((part) => part !== "")
+          .join(" · ");
+  const title =
+    item.mode === "event" ? `${item.label}已结束` : item.mode === "update" ? `${item.label}已更新` : `${item.label}已装载`;
+  // An event names itself inside the text; loaded blocks are named by the title.
+  return {
+    title: item.title ?? title,
+    mode: item.mode,
+    ...(moved === undefined || moved === "" ? {} : { summary: moved }),
+    text: item.text,
+    ...(item.time === undefined ? {} : { time: item.time })
+  };
+}
+
+/**
+ * The turn's pieces, in the order they happened: one pass over the stream.
+ *
+ * Thinking, tools, blocks and notices become rows; the model's text and the
+ * reader's mid-turn sentences become bubbles. Both bubbles split the process
+ * area, so the view never has to guess which stretch of work a sentence belongs
+ * to — and a sentence that is a bubble while streaming stays one afterwards.
+ */
+function piecesOf(body: Item[], running: boolean): TurnPiece[] {
+  const pieces: TurnPiece[] = [];
+  /** Positions of tool rows whose call has no result yet, in dispatch order. */
   const open: number[] = [];
-  for (const [index, item] of body.entries()) {
-    if (index > limit) break;
+  for (const item of body) {
     if (item.kind === "thinking") {
       const text = reasoningText(item.text);
       if (text.trim() === "") continue;
-      rows.push({ kind: "thinking", text, summary: thinkingSummary(text, running), ...(item.time === undefined ? {} : { time: item.time }) });
+      pieces.push({
+        kind: "row",
+        row: {
+          kind: "thinking",
+          text,
+          summary: thinkingSummary(text, running),
+          ...(item.time === undefined ? {} : { time: item.time })
+        }
+      });
       continue;
     }
     if (item.kind === "assistant") {
-      rows.push({ kind: "narration", text: item.text, ...(item.time === undefined ? {} : { time: item.time }) });
+      // The model's own words are a bubble wherever they land, mid-turn
+      // included.
+      if (item.text.trim() === "") continue;
+      pieces.push({
+        kind: "answer",
+        block: {
+          text: item.text,
+          ...(item.time === undefined ? {} : { time: item.time }),
+          ...(item.draft === true ? { draft: true } : {}),
+          ...(item.resumed === true ? { resumed: true } : {})
+        }
+      });
       continue;
     }
     if (item.kind === "notice") {
-      rows.push({ kind: "notice", text: item.text, ...(item.time === undefined ? {} : { time: item.time }) });
+      pieces.push({
+        kind: "row",
+        row: { kind: "notice", text: item.text, ...(item.time === undefined ? {} : { time: item.time }) }
+      });
+      continue;
+    }
+    if (item.kind === "context") {
+      pieces.push({ kind: "row", row: { kind: "context", ...contextRowOf(item) } });
+      continue;
+    }
+    if (item.kind === "user") {
+      // A sentence said mid-turn stays where it was said, as a bubble; one no
+      // request ever carried is shown after the turn instead.
+      if (item.read === false) continue;
+      pieces.push({ kind: "said", text: item.text, ...(item.time === undefined ? {} : { time: item.time }) });
       continue;
     }
     if (item.kind !== "tool") continue;
     if (item.phase === "call") {
-      rows.push({
-        kind: "tool",
-        name: item.name,
-        summary: toolSummary(item.name, item.arguments),
-        arguments: item.arguments,
-        ...(item.toolCallId === undefined ? {} : { toolCallId: item.toolCallId }),
-        ...(item.time === undefined ? {} : { time: item.time })
+      pieces.push({
+        kind: "row",
+        row: {
+          kind: "tool",
+          name: item.name,
+          summary: toolSummary(item.name, item.arguments),
+          arguments: item.arguments,
+          ...(item.toolCallId === undefined ? {} : { toolCallId: item.toolCallId }),
+          ...(item.time === undefined ? {} : { time: item.time })
+        }
       });
-      open.push(rows.length - 1);
+      open.push(pieces.length - 1);
       continue;
     }
     if (item.phase === "output") {
       // Live output belongs to the call that is still open: its own when the
       // record says which, else the one that started most recently. Only the
       // tail is kept: the full stream is in the spill file or the job log.
-      const at = openCallFor(rows, open, item.toolCallId) ?? open.at(-1);
-      const row = at === undefined ? undefined : rows[at];
-      if (row !== undefined && row.kind === "tool") {
-        row.output = `${row.output ?? ""}${item.text}`.slice(-LIVE_OUTPUT_CHARS);
-      }
+      const at = openCallFor(pieces, open, item.toolCallId) ?? open.at(-1);
+      const row = at === undefined ? undefined : toolRowAt(pieces, at);
+      if (row !== undefined) row.output = `${row.output ?? ""}${item.text}`.slice(-LIVE_OUTPUT_CHARS);
       continue;
     }
-    const at = openCallFor(rows, open, item.toolCallId);
-    const row = at === undefined ? undefined : rows[at];
-    if (at !== undefined && row !== undefined && row.kind === "tool") {
+    const at = openCallFor(pieces, open, item.toolCallId);
+    const row = at === undefined ? undefined : toolRowAt(pieces, at);
+    if (at !== undefined && row !== undefined) {
       open.splice(open.indexOf(at), 1);
       row.ok = item.ok;
       row.preview = item.preview;
@@ -274,16 +395,19 @@ function rowsOf(body: Item[], running: boolean, limit: number): ProcessRow[] {
       continue;
     }
     // A result whose call is not in this stretch of the log still has to show.
-    rows.push({
-      kind: "tool",
-      name: item.name,
-      summary: "",
-      arguments: {},
-      ...(item.toolCallId === undefined ? {} : { toolCallId: item.toolCallId }),
-      ok: item.ok,
-      preview: item.preview,
-      ...(item.image === undefined ? {} : { image: item.image }),
-      ...(item.sourcePath === undefined ? {} : { sourcePath: item.sourcePath })
+    pieces.push({
+      kind: "row",
+      row: {
+        kind: "tool",
+        name: item.name,
+        summary: "",
+        arguments: {},
+        ...(item.toolCallId === undefined ? {} : { toolCallId: item.toolCallId }),
+        ok: item.ok,
+        preview: item.preview,
+        ...(item.image === undefined ? {} : { image: item.image }),
+        ...(item.sourcePath === undefined ? {} : { sourcePath: item.sourcePath })
+      }
     });
   }
   // A closed turn cannot still be running a tool: a row left open was cut off.
@@ -291,24 +415,59 @@ function rowsOf(body: Item[], running: boolean, limit: number): ProcessRow[] {
   // whose process died before it could write the ending itself.
   if (!running) {
     for (const at of open) {
-      const row = rows[at];
-      if (row === undefined || row.kind !== "tool") continue;
+      const row = toolRowAt(pieces, at);
+      if (row === undefined) continue;
       row.ok = false;
       row.preview ??= INTERRUPTED_RESULT;
     }
   }
-  return rows;
+  return pieces;
+}
+
+/**
+ * Where a block row joins the transcript.
+ *
+ * A load happens before the prompt it belongs to, so it sits above it — even
+ * when it arrives live, after the page has already shown the prompt. A
+ * replacement or an event happened between two steps of the running turn, so it
+ * belongs where it happened: at the end.
+ */
+export function placeContextRow(items: Item[], row: Item & { kind: "context" }): Item[] {
+  if (row.mode !== "load") return [...items, row];
+  let prompt = -1;
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (item !== undefined && item.kind === "user" && item.steered !== true) {
+      prompt = index;
+      break;
+    }
+  }
+  // Straight above the prompt: blocks arrive in load order, so each one lands
+  // under the previous one and the prompt keeps sliding down.
+  return [...items.slice(0, prompt), row, ...items.slice(prompt)];
 }
 
 /** Fold the flat stream into turns: one per user message, trailing answer outside the process. */
 type UserItem = Extract<Item, { kind: "user" }>;
 
+type Draft = {
+  user?: UserItem;
+  body: Item[];
+};
+
 export function groupTurns(items: Item[], streaming: boolean): Turn[] {
-  const drafts: Array<{ user?: UserItem; body: Item[] }> = [];
+  const drafts: Draft[] = [];
   let user: UserItem | undefined;
   let body: Item[] = [];
   for (const item of items) {
     if (item.kind === "user") {
+      // A steering message is not a new turn: it belongs to the turn it
+      // interrupted, so it stays in that turn's stream — at the position it
+      // was said, where the process blocks split.
+      if (item.steered === true && user !== undefined) {
+        body.push(item);
+        continue;
+      }
       drafts.push({ user, body });
       user = item;
       body = [];
@@ -324,24 +483,14 @@ export function groupTurns(items: Item[], streaming: boolean): Turn[] {
   return drafts.map((draft, index) => buildTurn(draft, index, streaming && index === drafts.length - 1));
 }
 
-function buildTurn(draft: { user?: UserItem; body: Item[] }, index: number, running: boolean): Turn {
-  let lastProcess = -1;
-  for (const [position, item] of draft.body.entries()) {
-    if (item.kind === "thinking" || item.kind === "tool" || item.kind === "notice") lastProcess = position;
-  }
-
-  const rows = rowsOf(draft.body, running, lastProcess);
-  const answer = draft.body
-    .filter((item, position) => position > lastProcess && item.kind === "assistant")
-    .map((item) => {
-      const assistant = item as { text: string; time?: number; draft?: boolean; resumed?: boolean };
-      return {
-        text: assistant.text,
-        ...(assistant.time === undefined ? {} : { time: assistant.time }),
-        ...(assistant.draft === true ? { draft: true } : {}),
-        ...(assistant.resumed === true ? { resumed: true } : {})
-      };
-    });
+function buildTurn(draft: Draft, index: number, running: boolean): Turn {
+  const pieces = piecesOf(draft.body, running);
+  const rows = pieces.flatMap((piece) => (piece.kind === "row" ? [piece.row] : []));
+  const unread = draft.body.flatMap((item) =>
+    item.kind === "user" && item.steered === true && item.read === false
+      ? [{ text: item.text, ...(item.time === undefined ? {} : { time: item.time }) }]
+      : []
+  );
   const times = draft.body.map((item) => item.time).filter((time): time is number => typeof time === "number");
   const calls = draft.body.filter((item): item is Extract<Item, { kind: "tool"; phase: "call" }> =>
     item.kind === "tool" && item.phase === "call"
@@ -357,9 +506,13 @@ function buildTurn(draft: { user?: UserItem; body: Item[] }, index: number, runn
     running,
     status: running ? "running" : stopped ? "stopped" : "done",
     ...(draft.user === undefined ? {} : { user: draft.user.text }),
+    loadOnly:
+      draft.user === undefined &&
+      rows.length > 0 &&
+      rows.every((row) => row.kind === "context" && row.mode === "load"),
     ...(draft.user?.images === undefined || draft.user.images.length === 0 ? {} : { userImages: draft.user.images }),
-    rows,
-    answer,
+    pieces,
+    unread,
     ...(startedAt === undefined ? {} : { startedAt }),
     ...(endedAt === undefined ? {} : { endedAt }),
     steps: calls.length,

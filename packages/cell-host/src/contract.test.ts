@@ -45,6 +45,7 @@ describe("cell contract", () => {
       "text",
       "thinking",
       "tool",
+      "context",
       "usage",
       "done",
       "error"

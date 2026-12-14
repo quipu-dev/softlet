@@ -37,12 +37,11 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: "GET", path: "/health", response: "ok, cell, version, planner, model, provider, baseURL, modelSource, key, keyName, error?, tools, revision, bootId, running, runningSessions, turns" },
   { method: "GET", path: "/api/contract", response: "protocol, cell, tools, concurrency, endpoints, events, history, limits, errors" },
   { method: "GET", path: "/api/catalog", response: "providers, default?, error?" },
-  { method: "GET", path: "/api/config", response: "name, version, profile, modelSource, key, defaults?, error?, port, actualPort, contextWindow, revision, system" },
+  { method: "GET", path: "/api/config", response: "name, version, profile, modelSource, key, defaults?, error?, port, actualPort, contextWindow, revision" },
   { method: "PUT", path: "/api/port", request: "port", response: "port" },
   { method: "PUT", path: "/api/model", request: "profile", response: "profile, modelSource, key, error?" },
   { method: "DELETE", path: "/api/model", response: "profile, modelSource, key, error?" },
   { method: "PUT", path: "/api/defaults", request: "provider, model, thinkingLevel?", response: "defaults, profile, modelSource, key, error?" },
-  { method: "POST", path: "/api/model/test", request: "profile?", response: "ok, models, latencyMs, error" },
   { method: "GET", path: "/api/attachment/:id", response: "image bytes" },
   { method: "POST", path: "/api/attach", request: "image bytes", response: "image" },
   { method: "GET", path: "/api/raw", request: "path", response: "file bytes" },
@@ -53,9 +52,9 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: "POST", path: "/api/sessions/resume", request: "session?", response: "ok, session, turnId" },
   { method: "POST", path: "/api/sessions/select", request: "id", response: "current" },
   { method: "POST", path: "/api/chat", request: "session?, text, images?", response: "text/event-stream of events" },
+  { method: "POST", path: "/api/steer", request: "session?, text, images?", response: "steered, session, turnId, seq" },
   { method: "POST", path: "/api/stop", request: "session?", response: "ok, session, turnId" },
   { method: "POST", path: "/api/apply", response: "ok, revision, log" },
-  { method: "POST", path: "/api/system/reload", response: "changed, hash, frozenAt?" },
   { method: "POST", path: "/api/restart", request: "resume?, session?, turnId?", response: "ok, note, resume, durable, turns" }
 ];
 
@@ -63,6 +62,7 @@ const EVENTS: readonly EventDescription[] = [
   { type: "text", fields: ["text"] },
   { type: "thinking", fields: ["text"] },
   { type: "tool", fields: ["phase", "toolCallId?", "name", "arguments | text | ok, preview, image?, sourcePath?"] },
+  { type: "context", fields: ["block", "label", "mode", "title?", "text", "change?"] },
   { type: "usage", fields: ["input?", "output?", "total?", "cacheRead?", "cacheWrite?", "uncached?", "reasoning?", "estimated?"] },
   { type: "done", fields: ["status", "text"] },
   { type: "error", fields: ["error"] }

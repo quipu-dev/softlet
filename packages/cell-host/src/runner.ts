@@ -20,8 +20,11 @@ import {
 } from "@softlet/planner";
 import type { SessionFile } from "@softlet/session";
 import { buildSystemPrompt } from "./prompt.js";
+import { ensureBlocks, pendingBlockUpdates } from "./blocks.js";
+import { blockLabel } from "./history.js";
 import { CELL_TOOL_NAMES, createCellTools, type ApplyResult } from "./tools.js";
 import { projectConversation } from "./conversation.js";
+import type { SessionInbox } from "./inbox.js";
 import { ensureSessionTitle } from "./title.js";
 import { ensurePrompt } from "./prompt-snapshot.js";
 import { resumeNotice } from "./resume-notice.js";
@@ -102,6 +105,11 @@ export class CellRunner {
       /** The host's turn id, so health can report it before the run settles. */
       turnId?: string;
       /**
+       * Messages the reader types while this run is in flight. Read once before
+       * every request; anything the history already covers is dropped.
+       */
+      inbox?: SessionInbox;
+      /**
        * Why an abort happened. The restart tool stops the run on purpose, and
        * the log must not call that a reader's stop.
        */
@@ -132,10 +140,19 @@ export class CellRunner {
       draftThinking = "";
     };
 
+    // Blocks a session holds (identity, conventions, catalog) are written
+    // before the projection, so the turn that installs them already carries
+    // them and later turns project them from the log like any other message.
+    const blockInput = { cellRoot, name: this.#name };
+    const installed = ensureBlocks(session, blockInput);
     const history = projectConversation(session.records(), {
       model: profile.model,
       onDropReasoning: (count) => session.append("reasoning/dropped", { count, model: profile.model })
     });
+    // The last record this run's history covers. A steering message at or below
+    // it is already in `history`, so the inbox must not hand it over again.
+    const baseline = session.records().at(-1)?.seq ?? 0;
+    const inbox = options.inbox;
     const images = options.images ?? [];
     if (options.resume === undefined) {
       session.append("turn/start", { turnId, text, ...(images.length === 0 ? {} : { images }) });
@@ -194,7 +211,26 @@ export class CellRunner {
 
     // Frozen per session: the prompt is the first token of every request, so
     // rebuilding it after an `AGENTS.md` edit would drop the whole prefix cache.
-    const system = ensurePrompt(session, () => buildSystemPrompt({ cellRoot, name: this.#name })).text;
+    const prompt = ensurePrompt(session, () => buildSystemPrompt());
+    const system = prompt.text;
+    // The page hears about what this turn installed right away: these records
+    // are written before the first request, so waiting for the turn to end
+    // would leave the loading turn invisible for the whole run. The frozen
+    // prompt is announced first, above the blocks, exactly as the history
+    // projection shows it.
+    if (prompt.created === true) {
+      emit({
+        type: "context",
+        block: "system_prompt",
+        label: "系统提示词",
+        title: "系统提示词",
+        mode: "load",
+        text: system
+      });
+    }
+    for (const loaded of installed) {
+      emit({ type: "context", block: loaded.block, label: blockLabel(loaded.block), mode: "load", text: loaded.text });
+    }
 
     const planner: Planner = createDeepSeekConversationPlanner({
       apiKey,
@@ -214,6 +250,52 @@ export class CellRunner {
       // On a resume the history already ends with the prompt and the notice;
       // adding the prompt again would ask the model to start over.
       ...(options.resume === undefined ? {} : { resume: true }),
+      ...(inbox === undefined
+        ? {}
+        : {
+            inbox: () => {
+              // Blocks that moved since the last request join this one: the log
+              // keeps every version, the model reads the newest.
+              for (const update of pendingBlockUpdates(session, blockInput)) {
+                inbox.deliverContext(session, {
+                  block: update.block,
+                  digest: update.digest,
+                  text: update.text,
+                  ...(update.change === undefined ? {} : { change: update.change }),
+                  turnId
+                });
+              }
+              const fresh = inbox.drain(baseline);
+              // What this request carried, as a fact in the log: a sentence is
+              // "delivered" when it is written, but "read" only when a request
+              // lists it. The transcript needs both to tell a sentence the model
+              // acted on from one that arrived while it was already answering.
+              //
+              // Written on every request, empty list included: the record's
+              // existence is what tells a session "this host reports what it
+              // read" apart from a log written before it did. A session whose
+              // every sentence went unread would otherwise look like an old one.
+              session.append("turn/request", {
+                ...(turnId === undefined ? {} : { turnId }),
+                seqs: fresh.map((message) => message.seq)
+              });
+              // A block that changes mid-turn is news the page can show now
+              // rather than after the turn ends. Steering is not: the page that
+              // typed it already holds an echo, and a second copy would double up.
+              for (const message of fresh) {
+                if (message.kind === "steer") continue;
+                emit({
+                  type: "context",
+                  block: message.block ?? "",
+                  label: blockLabel(message.block ?? ""),
+                  mode: message.mode ?? "update",
+                  text: message.text,
+                  ...(message.change === undefined ? {} : { change: message.change })
+                });
+              }
+              return fresh;
+            }
+          }),
       // A profile that names a text-only route gets placeholders instead of a
       // request the provider would reject.
       vision: profile.inputModalities === undefined || profile.inputModalities.includes("image"),

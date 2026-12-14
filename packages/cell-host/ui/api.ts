@@ -7,7 +7,6 @@ import type {
   JobsSnapshot,
   JobStatus,
   ModelProfile,
-  ModelTestResult,
   ToolImage,
   UsageNumbers
 } from "@softlet/shell";
@@ -32,7 +31,6 @@ export type {
   ModelInputModality,
   ModelProfile,
   ModelProvider,
-  ModelTestResult,
   ReasoningEffort,
   ReasoningMode,
   SessionState,
@@ -68,6 +66,18 @@ export type Health = {
 
 export type ChatEvent =
   | { type: "text"; text: string }
+  /** A block that changed or happened while the turn was running. */
+  | {
+      type: "context";
+      block: string;
+      label: string;
+      /** `load` is a session installing its blocks; `update`/`event` happen mid-turn. */
+      mode: "load" | "update" | "event";
+      /** A title the host chose; otherwise the row derives one from the mode. */
+      title?: string;
+      text: string;
+      change?: { added: string[]; removed: string[] };
+    }
   | { type: "thinking"; text: string }
   | { type: "tool"; phase: "call"; name: string; arguments: unknown; toolCallId?: string }
   | { type: "tool"; phase: "output"; name: string; text: string; toolCallId?: string }
@@ -148,17 +158,8 @@ export async function getCatalog(): Promise<Catalog> {
 }
 
 /** Pin the port `agent.json` starts on; it takes effect on the next restart. */
-/** Replace this session's frozen prompt; takes effect on the next turn. */
-export async function reloadSystem(): Promise<{ changed: boolean; hash: string; frozenAt?: number }> {
-  return postJson<{ changed: boolean; hash: string; frozenAt?: number }>("/api/system/reload");
-}
-
 export async function savePort(port: number): Promise<{ port: number }> {
   return putJson<{ port: number }>("/api/port", { port });
-}
-
-export async function testModel(profile: ModelProfile): Promise<ModelTestResult> {
-  return postJson<ModelTestResult>("/api/model/test", { profile });
 }
 
 /** Admit one picture into the cell's store; the reply is its durable reference. */
@@ -190,6 +191,31 @@ export async function clearJobs(): Promise<{ cleared: number }> {
 }
 
 /** Stream one turn; `onEvent` sees each SSE frame before the request ends. */
+/**
+ * Admit a message for the running turn. The host answers with an acceptance,
+ * not a stream: the turn keeps its socket and the sentence rides the next
+ * model request.
+ */
+export async function steerChat(text: string, images?: ToolImage[]): Promise<{ turnId: string; seq: number }> {
+  const response = await fetch("/api/steer", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      text,
+      ...(images === undefined || images.length === 0
+        ? {}
+        : { images: images.map((image) => ("id" in image ? image.id : image.path)) })
+    })
+  });
+  const body = (await response.json().catch(() => ({ error: `HTTP ${response.status}` }))) as {
+    turnId?: string;
+    seq?: number;
+    error?: string;
+  };
+  if (!response.ok) throw new ApiError(response.status, body.error ?? `HTTP ${response.status}`);
+  return { turnId: body.turnId ?? "", seq: body.seq ?? 0 };
+}
+
 export async function streamChat(
   text: string,
   onEvent: (event: ChatEvent) => void,

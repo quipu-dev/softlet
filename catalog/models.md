@@ -4,7 +4,7 @@ description: 本机模型目录与默认值，cell 只放完整 pin
 
 # models
 
-入口：`packages/cell-host/src/machine.ts`、`models.ts`、`credentials.ts`；设置 tab 的模型页。
+入口：`packages/cell-host/src/machine.ts`、`models.ts`、`credentials.ts`；设置 tab 的「本 cell」段（含底下用虚线隔开的“写成本机默认”一行，ADR-0066）。
 
 - 目录在 `<home>/.config/softlet/models.json`（服务与模型，无密钥）；默认在 `settings.json`。
 - 解析顺序：代码默认（官方）← 机器默认 ← cell 的 `config.json.model`。

@@ -33,6 +33,28 @@ function imageList(value: unknown): Array<Record<string, unknown>> | undefined {
 
 export type HistoryItem = Record<string, unknown>;
 
+/** How a context record is named in the transcript. */
+const BLOCK_LABELS: Record<string, string> = {
+  cell_identity: "细胞身份",
+  project_instructions: "项目约定",
+  tool_catalog: "工具目录",
+  job: "后台任务"
+};
+
+/** How a block is named on screen; one place decides it. */
+export function blockLabel(name: string): string {
+  return BLOCK_LABELS[name] ?? name;
+}
+
+/** A named change of names inside a block, kept for the row's summary. */
+function nameChangeOf(value: unknown): { added: string[]; removed: string[] } | undefined {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as { added?: unknown; removed?: unknown };
+  const list = (entry: unknown): string[] =>
+    Array.isArray(entry) ? entry.filter((name): name is string => typeof name === "string") : [];
+  return { added: list(record.added), removed: list(record.removed) };
+}
+
 /** A draft of one streaming answer, and whether its text is in `items` yet. */
 type Draft = { text: HistoryItem; thinking?: HistoryItem; placed: boolean };
 
@@ -50,7 +72,48 @@ function placeDraft(items: HistoryItem[], draft: Draft): void {
   draft.placed = true;
 }
 
+/**
+ * The seqs some request carried to the model, or `undefined` when this log has
+ * no `turn/request` records at all (sessions written before they existed).
+ */
+function readSeqsOf(records: SessionRecord[]): Set<number> | undefined {
+  let seen = false;
+  const listed = new Set<number>();
+  for (const record of records) {
+    if (record.type !== "turn/request") continue;
+    seen = true;
+    const seqs = record.data.seqs;
+    if (!Array.isArray(seqs)) continue;
+    for (const seq of seqs) {
+      if (typeof seq === "number") listed.add(seq);
+    }
+  }
+  return seen ? listed : undefined;
+}
+
 export function historyItems(records: SessionRecord[]): HistoryItem[] {
+  const items = projectItems(records, readSeqsOf(records));
+  // The rules the model reads first are the last thing that should be hidden.
+  // The log keeps every snapshot (a reload appends one), so only the newest is
+  // shown, and it is shown before everything else regardless of where the
+  // record landed.
+  const prompt = records.filter((record) => record.type === "session/prompt").at(-1);
+  const text = typeof prompt?.data.text === "string" ? prompt.data.text : "";
+  if (text !== "") {
+    items.unshift({
+      kind: "context",
+      block: "system_prompt",
+      label: "系统提示词",
+      title: "系统提示词",
+      mode: "load",
+      text,
+      time: prompt?.time
+    });
+  }
+  return items;
+}
+
+function projectItems(records: SessionRecord[], readSeqs: Set<number> | undefined): HistoryItem[] {
   const finished = new Set<string>();
   for (const record of records) {
     if (record.type === "message/assistant" && typeof record.data.draftId === "string") {
@@ -168,7 +231,7 @@ export function historyItems(records: SessionRecord[]): HistoryItem[] {
       if (named !== undefined && named.toolCallId === undefined) named.toolCallId = id;
       continue;
     }
-    const item = historyItem(record);
+    const item = historyItem(record, readSeqs);
     if (item === undefined) continue;
     // Sessions written before `tool/*` records carried an id still have one in
     // the message stream: the assistant message lists its calls in dispatch
@@ -201,7 +264,7 @@ function batchIds(value: unknown): string[] {
   return ids;
 }
 
-function historyItem(record: SessionRecord): HistoryItem | undefined {
+function historyItem(record: SessionRecord, readSeqs: Set<number> | undefined): HistoryItem | undefined {
   const time = record.time;
   switch (record.type) {
     case "turn/user": {
@@ -209,6 +272,43 @@ function historyItem(record: SessionRecord): HistoryItem | undefined {
       const text = typeof record.data.text === "string" ? record.data.text : "";
       if (text === "" && images === undefined) return undefined;
       return { kind: "user", text, time, ...(images === undefined ? {} : { images }) };
+    }
+    case "message/user": {
+      // An ordinary prompt reaches the transcript as `turn/user`, which the turn
+      // grouping already shows. Only a steering message is its own row.
+      if (record.data.steer !== true) return undefined;
+      const images = imageList(record.data.images);
+      const text = typeof record.data.text === "string" ? record.data.text : "";
+      if (text === "" && images === undefined) return undefined;
+      // Delivered is not the same as read: only a request that lists this
+      // record carried it to the model. Undefined means the log predates
+      // `turn/request` records, and nothing is claimed about it.
+      return {
+        kind: "user",
+        text,
+        steered: true,
+        ...(readSeqs === undefined ? {} : { read: readSeqs.has(record.seq) }),
+        time,
+        ...(images === undefined ? {} : { images })
+      };
+    }
+    case "message/context": {
+      // Every block the model reads is shown, loaded or replaced: what enters
+      // the context should not be invisible to the reader. An event is a
+      // `message/context` too, and carries no version.
+      const name = typeof record.data.block === "string" ? record.data.block : "";
+      const text = typeof record.data.text === "string" ? record.data.text : "";
+      if (text === "") return undefined;
+      const change = nameChangeOf(record.data.change);
+      return {
+        kind: "context",
+        block: name,
+        label: blockLabel(name),
+        mode: record.data.mode === "update" || record.data.mode === "event" ? record.data.mode : "load",
+        text,
+        ...(change === undefined ? {} : { change }),
+        time
+      };
     }
     case "tool/call":
       return {

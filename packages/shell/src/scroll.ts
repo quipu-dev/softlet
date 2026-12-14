@@ -17,20 +17,57 @@ export function isNearBottom(box: ScrollBox, threshold = BOTTOM_THRESHOLD): bool
 }
 
 /**
- * Where to scroll a scroll container so the header of a block the reader just
- * folded sits at its top. The header is measured after the body unmounts, in
- * the container's own coordinates: a pinned header keeps the same viewport
- * rect while folding, so a rect difference would always read zero.
+ * The reader took the view back by toggling a block. Following the stream would
+ * undo that within a second — the block grows or shrinks, the transcript
+ * scrolls to the bottom, and the row the reader just clicked is gone — so the
+ * next growth must not move the view.
  *
- * The target is clamped to the container's range; a block near the end with
- * less than a screen of content after it stops at the last reachable position.
+ * The mark lives on the scroll container itself, because the follower reads it
+ * at exactly the moment it would move the view, with nothing to keep in sync in
+ * between. It is consumed once, and the reader's own scroll back to the bottom
+ * re-arms following.
  */
-export function collapseScrollTarget(box: {
-  headTop: number;
-  scrollerTop: number;
+const FOLLOW_HOLD = "followHold";
+
+type HoldBox = { dataset: Record<string, string | undefined> };
+
+export function holdFollow(scroller: HoldBox): void {
+  scroller.dataset[FOLLOW_HOLD] = "1";
+}
+
+/** Read the mark and clear it: the growth it was meant to block is happening now. */
+export function takeFollowHold(scroller: HoldBox): boolean {
+  if (scroller.dataset[FOLLOW_HOLD] !== "1") return false;
+  delete scroller.dataset[FOLLOW_HOLD];
+  return true;
+}
+
+/**
+ * Where to scroll a scroll container so the header the reader just toggled
+ * stays under the pointer instead of being carried away by the toggle.
+ *
+ * What moves it is not the toggle itself — the body sits below its header, so
+ * the header's offset inside the content is unchanged — but the browser: it
+ * clamps `scrollTop` when a fold makes the log shorter, it compensating for the
+ * inserted body (scroll anchoring) when a row opens, and a header that was
+ * pinned by `position: sticky` falls back to its static offset once the block
+ * closes. All of them show up as a difference between the header's viewport top
+ * at the click and after the body changed; adding that difference to `scrollTop`
+ * cancels it.
+ *
+ * The pinned case lands on the header's natural offset, which is the only
+ * position that keeps it visible. The target is clamped to the container's
+ * range: near the end there may be less content below than the header needs to
+ * come back, and then it stops at the last reachable position.
+ */
+export function toggleScrollTarget(box: {
+  /** The header's viewport top when the reader clicked. */
+  beforeTop: number;
+  /** The same header's viewport top after the body mounted or unmounted. */
+  afterTop: number;
   scrollTop: number;
   max: number;
 }): number {
-  const natural = box.headTop - box.scrollerTop + box.scrollTop;
-  return Math.min(Math.max(0, natural), Math.max(0, box.max));
+  const drift = box.afterTop - box.beforeTop;
+  return Math.min(Math.max(0, box.scrollTop + drift), Math.max(0, box.max));
 }

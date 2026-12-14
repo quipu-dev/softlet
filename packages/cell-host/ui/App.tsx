@@ -4,10 +4,12 @@ import {
   hostStatus,
   staleAfter,
   type HealthSample,
+  type OutboxItem,
   type StaleReason,
   type Theme
 } from "@softlet/shell";
 import {
+  ApiError,
   attachImage,
   clearJobs as clearJobsRequest,
   followDefault as followDefaultRequest,
@@ -17,12 +19,11 @@ import {
   getJson,
   postJson,
   stopJob as stopJobRequest,
-  reloadSystem as reloadSystemRequest,
   saveDefaults as saveDefaultsRequest,
   saveModel as saveModelRequest,
   savePort as savePortRequest,
+  steerChat,
   streamChat,
-  testModel as testModelRequest,
   type Catalog,
   type ChatEvent,
   type Config,
@@ -30,11 +31,20 @@ import {
   type Item,
   type JobSummary,
   type ModelProfile,
-  type ModelTestResult,
   type SessionSummary,
   type ToolImage
 } from "./api.js";
+import { placeContextRow } from "@softlet/shell";
 import { applyTheme, readTheme, saveTheme } from "./theme.js";
+
+/** The names a block replacement added or removed, when the record carries them. */
+function changeOf(value: unknown): { change?: { added: string[]; removed: string[] } } {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+  const record = value as { added?: unknown; removed?: unknown };
+  const names = (entry: unknown): string[] =>
+    Array.isArray(entry) ? entry.filter((name): name is string => typeof name === "string") : [];
+  return { change: { added: names(record.added), removed: names(record.removed) } };
+}
 
 function itemOf(record: Record<string, unknown>): Item | undefined {
   const kind = record.kind;
@@ -46,6 +56,24 @@ function itemOf(record: Record<string, unknown>): Item | undefined {
       kind: "user",
       text: String(record.text ?? ""),
       ...(images.length === 0 ? {} : { images }),
+      ...(record.steered === true ? { steered: true } : {}),
+      ...(typeof record.read === "boolean" ? { read: record.read } : {}),
+      ...stamp
+    };
+  }
+  // What the model read: a loaded block, a replacement, or an event. This was
+  // the one kind the page dropped, which is why nothing about the context ever
+  // reached the screen.
+  if (kind === "context") {
+    const mode = record.mode;
+    return {
+      kind: "context",
+      block: String(record.block ?? ""),
+      label: String(record.label ?? record.block ?? ""),
+      mode: mode === "update" || mode === "event" ? mode : "load",
+      ...(typeof record.title === "string" ? { title: record.title } : {}),
+      text: String(record.text ?? ""),
+      ...changeOf(record.change),
       ...stamp
     };
   }
@@ -120,6 +148,16 @@ export function App() {
   const [jobs, setJobs] = useState<JobSummary[]>([]);
   const [jobForegroundSeconds, setJobForegroundSeconds] = useState(60);
   const [items, setItems] = useState<Item[]>([]);
+  /**
+   * Sentences typed mid-turn that the host has not confirmed yet. They are on
+   * screen as ordinary user bubbles but they are not in the transcript: only a
+   * 202 turns one into a row, and that row is what splits the process area.
+   * History never replaces this list, so a reload cannot lose them.
+   */
+  const [outbox, setOutbox] = useState<OutboxItem[]>([]);
+  const outboxRef = useRef<OutboxItem[]>([]);
+  /** What the host refused because the turn was over: it becomes a turn of its own. */
+  const [fallback, setFallback] = useState<Array<{ text: string; images?: ToolImage[] }>>([]);
   const [streaming, setStreaming] = useState(false);
   const [connected, setConnected] = useState(true);
   /**
@@ -134,6 +172,12 @@ export function App() {
   /** When the reader asked for a restart, so the shell can say it is in flight. */
   const [restartingSince, setRestartingSince] = useState<number | undefined>(undefined);
   const [now, setNow] = useState(() => Date.now());
+
+  // The reconcilers run from callbacks that outlive a render; they read the
+  // waiting sentences through this mirror.
+  useEffect(() => {
+    outboxRef.current = outbox;
+  }, [outbox]);
 
   useLayoutEffect(() => {
     applyTheme(theme);
@@ -184,6 +228,54 @@ export function App() {
     const body = await getJson<{ messages?: Array<Record<string, unknown>> }>("/api/history").catch(() => undefined);
     setItems((body?.messages ?? []).map(itemOf).filter((item): item is Item => item !== undefined));
   }, []);
+  /** The steered sentences the log already carries, in order. */
+  const landedStatements = useCallback(async (): Promise<Array<{ text: string; time?: number }> | undefined> => {
+    const body = await getJson<{ messages?: Array<Record<string, unknown>> }>("/api/history").catch(() => undefined);
+    if (body === undefined) return undefined;
+    return (body.messages ?? [])
+      .filter((record) => record.kind === "user" && record.steered === true)
+      .map((record) => ({
+        text: typeof record.text === "string" ? record.text : "",
+        ...(typeof record.time === "number" ? { time: record.time } : {})
+      }));
+  }, []);
+
+  /**
+   * A sentence that reached the log but whose 202 never arrived must not be
+   * sent a second time: the resumed turn would read it twice. Matching is by
+   * text and count — two identical sentences pair with two records, in order.
+   *
+   * Runs when the page comes back to a live host, when the host has restarted,
+   * and when a turn ends; never on a timer.
+   */
+  const reconcile = useCallback(async (): Promise<void> => {
+    const waiting = outboxRef.current.filter((entry) => entry.state !== "sending");
+    if (waiting.length === 0) return;
+    const landed = await landedStatements();
+    if (landed === undefined) return;
+    const taken = new Set<number>();
+    const dropped = new Set<string>();
+    const failed = new Set<string>();
+    for (const entry of waiting) {
+      const at = landed.findIndex(
+        (record, index) =>
+          !taken.has(index) && record.text === entry.text && (record.time ?? 0) >= (entry.time ?? 0) - 1000
+      );
+      if (at === -1) {
+        failed.add(entry.id);
+        continue;
+      }
+      taken.add(at);
+      dropped.add(entry.id);
+    }
+    setOutbox((previous) =>
+      previous.flatMap((entry) =>
+        dropped.has(entry.id) ? [] : [failed.has(entry.id) ? { ...entry, state: "failed" as const } : entry]
+      )
+    );
+    if (dropped.size > 0) await loadHistory();
+  }, [landedStatements, loadHistory]);
+
 
   useEffect(() => {
     void (async () => {
@@ -204,6 +296,7 @@ export function App() {
     let cancelled = false;
     let known: HealthSample | undefined;
     let boot: string | undefined;
+    let online = true;
     const tick = async (): Promise<void> => {
       try {
         const response = await fetch("/health", { cache: "no-store" });
@@ -220,10 +313,17 @@ export function App() {
           // The generation the reader asked for (or another tab's) is serving.
           setRestartingSince(undefined);
         }
+        // A sentence whose answer never came is settled here, not on a timer:
+        // either the host is back, or the generation that might have written it
+        // is gone and the log decides.
+        const back = !online || (boot !== undefined && health.bootId !== undefined && health.bootId !== boot);
         boot = health.bootId;
         known = { revision: health.revision, bootId: health.bootId };
+        online = true;
+        if (back) void reconcile();
       } catch {
         if (!cancelled) setConnected(false);
+        online = false;
       } finally {
         if (!cancelled) setNow(Date.now());
       }
@@ -234,7 +334,7 @@ export function App() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, []);
+  }, [reconcile]);
 
   // A turn outlives the page: after a reload, follow the run until it ends.
   useEffect(() => {
@@ -250,11 +350,24 @@ export function App() {
     if (wasRunning.current === true && running === false) {
       void refreshSessions();
       void loadHistory();
+      void reconcile();
     }
     wasRunning.current = running;
-  }, [running, refreshSessions, loadHistory]);
+  }, [running, refreshSessions, loadHistory, reconcile]);
 
   const handle = (event: ChatEvent): void => {
+    // A thought, a tool call or a block update is proof that a request has been
+    // made since: whatever was waiting was drained into it, so those sentences
+    // have been read, and they become boundaries.
+    if (event.type === "thinking" || event.type === "tool" || event.type === "context") {
+      setItems((previous) =>
+        previous.some((item) => item.kind === "user" && item.steered === true && item.read === false)
+          ? previous.map((item) =>
+              item.kind === "user" && item.steered === true && item.read === false ? { ...item, read: true } : item
+            )
+          : previous
+      );
+    }
     setItems((previous) => {
       if (event.type === "text") {
         const last = previous.at(-1);
@@ -271,6 +384,22 @@ export function App() {
           return [...previous.slice(0, -1), { ...last, text: last.text + event.text }];
         }
         return [...previous, { kind: "thinking", text: event.text, time: Date.now() }];
+      }
+      if (event.type === "context") {
+        // A block arrived while the turn runs: show it now, and let the next
+        // history load replace this row with the logged one. A load belongs
+        // above the prompt it was installed for; updates and events belong
+        // where they happened.
+        return placeContextRow(previous, {
+          kind: "context",
+          block: event.block,
+          label: event.label,
+          mode: event.mode,
+          ...(event.title === undefined ? {} : { title: event.title }),
+          text: event.text,
+          ...(event.change === undefined ? {} : { change: event.change }),
+          time: Date.now()
+        });
       }
       if (event.type === "usage") {
         const { type, ...usage } = event;
@@ -348,6 +477,86 @@ export function App() {
     }
   };
 
+  /**
+   * Send one waiting sentence. Only the host's 202 puts it in the transcript;
+   * everything else is said on the bubble itself.
+   */
+  const deliver = async (id: string, text: string, images?: ToolImage[]): Promise<void> => {
+    setOutbox((previous) => previous.map((entry) => (entry.id === id ? { ...entry, state: "sending" } : entry)));
+    try {
+      await steerChat(text, images);
+      setOutbox((previous) => previous.filter((entry) => entry.id !== id));
+      // Confirmed: it becomes a row where it was said, which opens the next
+      // process block underneath it.
+      // Delivered, not yet read: no request has carried it. The next thought,
+      // tool call or block update proves one did; until then it is not a
+      // boundary and the turn shows it under its own answer.
+      setItems((previous) => [
+        ...previous,
+        {
+          kind: "user",
+          text,
+          steered: true,
+          read: false,
+          ...(images === undefined || images.length === 0 ? {} : { images }),
+          time: Date.now()
+        }
+      ]);
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409) {
+        // No turn is running any more. The words were meant to be sent, so they
+        // become an ordinary turn of their own instead of a refusal.
+        setOutbox((previous) => previous.filter((entry) => entry.id !== id));
+        setFallback((previous) => [...previous, { text, ...(images === undefined ? {} : { images }) }]);
+        return;
+      }
+      // A refusal is a fact; a broken connection is not — it may have landed.
+      const state: OutboxItem["state"] = failure instanceof ApiError ? "failed" : "unconfirmed";
+      setOutbox((previous) => previous.map((entry) => (entry.id === id ? { ...entry, state } : entry)));
+    }
+  };
+
+  // A sentence the host refused because the turn was over becomes a turn of its
+  // own — sent as soon as the transcript is free to show it.
+  useEffect(() => {
+    if (streaming) return;
+    const next = fallback[0];
+    if (next === undefined) return;
+    setFallback((previous) => previous.slice(1));
+    void send(next.text, next.images);
+  }, [streaming, fallback, send]);
+
+  // A message typed while the turn runs. It waits under the transcript as a
+  // user bubble until the host confirms it.
+  const steer = async (text: string, images?: ToolImage[]): Promise<void> => {
+    const id = `out-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    setOutbox((previous) => [
+      ...previous,
+      {
+        id,
+        text,
+        ...(images === undefined || images.length === 0 ? {} : { images }),
+        state: "sending",
+        time: Date.now()
+      }
+    ]);
+    await deliver(id, text, images);
+  };
+
+  // Retrying asks the log first: a sentence that landed while the page was cut
+  // off must not be sent twice.
+  const retrySteer = async (id: string): Promise<void> => {
+    const entry = outboxRef.current.find((item) => item.id === id);
+    if (entry === undefined) return;
+    const landed = await landedStatements();
+    if (landed !== undefined && landed.some((record) => record.text === entry.text && (record.time ?? 0) >= (entry.time ?? 0) - 1000)) {
+      setOutbox((previous) => previous.filter((item) => item.id !== id));
+      await loadHistory();
+      return;
+    }
+    await deliver(id, entry.text, entry.images);
+  };
+
   // Stopping is a server-side decision: closing the socket only stops the view.
   const stop = (): void => {
     void postJson("/api/stop").catch(() => undefined);
@@ -382,6 +591,13 @@ export function App() {
     await loadHistory();
   };
 
+  // A rename is an appended title record, so it works for any session the page
+  // can read; the list simply shows the newest title.
+  const renameSession = async (id: string, title: string): Promise<void> => {
+    await postJson("/api/sessions/rename", { id, title });
+    await refreshSessions();
+  };
+
   const saveModel = async (profile: ModelProfile): Promise<ModelProfile> => {
     const body = await saveModelRequest(profile);
     await refreshConfig();
@@ -399,18 +615,10 @@ export function App() {
     await refreshConfig();
   };
 
-  const testModel = (profile: ModelProfile): Promise<ModelTestResult> => testModelRequest(profile);
-
   const savePort = async (port: number): Promise<number> => {
     const body = await savePortRequest(port);
     setConfig((current) => (current === undefined ? current : { ...current, port: body.port }));
     return body.port;
-  };
-
-  const reloadSystem = async (): Promise<{ changed: boolean }> => {
-    const result = await reloadSystemRequest();
-    await refreshConfig();
-    return { changed: result.changed };
   };
 
   const stopJob = async (id: string): Promise<void> => {
@@ -449,16 +657,20 @@ export function App() {
           streaming,
           running,
           onSend: send,
+          onSteer: steer,
           onAttach: attachImage,
           onStop: stop,
-          onResume: resume
+          onResume: resume,
+          outbox,
+          onRetry: (id: string) => void retrySteer(id)
         }}
         sessions={{
           sessions,
           current,
           onSelect: selectSession,
           onNew: newSession,
-          onDelete: deleteSession
+          onDelete: deleteSession,
+          onRename: renameSession
         }}
         jobs={{
           jobs,
@@ -469,13 +681,11 @@ export function App() {
         }}
         status={status}
         onConfigRefresh={refreshConfig}
-        onReloadSystem={reloadSystem}
         onReload={() => window.location.reload()}
         onSaveModel={saveModel}
         onFollowDefault={followDefault}
         onSaveDefaults={saveDefaults}
         onSavePort={savePort}
-        onTestModel={testModel}
         onRestart={restart}
       />
     </div>

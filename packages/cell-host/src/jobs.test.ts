@@ -21,6 +21,42 @@ afterEach(async () => {
   rmSync(root, { recursive: true, force: true });
 });
 
+describe("announcing a finished job", () => {
+  it("reports a visible job nobody waited for", async () => {
+    setup();
+    const announced: string[] = [];
+    const jobs = new JobService({ root, onSettled: (job) => announced.push(job.id) });
+    service = jobs;
+    const job = jobs.start("echo done", { sessionId: "s", origin: "job", visible: true });
+    // Nobody calls wait: the turn that started it is gone, so the completion
+    // has to arrive on its own.
+    await delay(300);
+    expect(jobs.summary(job.id).status).toBe("exited");
+    expect(announced).toEqual([job.id]);
+  });
+
+  it("stays quiet when someone is waiting for the result", async () => {
+    setup();
+    const announced: string[] = [];
+    const jobs = new JobService({ root, onSettled: (job) => announced.push(job.id) });
+    service = jobs;
+    const job = jobs.start("sleep 0.1; echo done", { sessionId: "s", origin: "job", visible: true });
+    await jobs.wait(job.id, 3000, "s");
+    expect(announced).toEqual([]);
+  });
+
+  it("stays quiet about a hidden shell that was never promoted", async () => {
+    setup();
+    const announced: string[] = [];
+    const jobs = new JobService({ root, onSettled: (job) => announced.push(job.id) });
+    service = jobs;
+    const job = jobs.start("echo quick", { sessionId: "s", origin: "shell", visible: false });
+    await delay(300);
+    expect(jobs.summary(job.id).status).toBe("exited");
+    expect(announced).toEqual([]);
+  });
+});
+
 describe("background jobs", () => {
   it("starts, lists, tails and waits for exit", async () => {
     const jobs = setup();

@@ -7,7 +7,7 @@
 import { describe, expect, it } from "vitest";
 import type { SessionRecord } from "@softlet/session";
 import { historyItems } from "../packages/cell-host/src/history.js";
-import { groupTurns } from "../packages/shell/src/transcript.js";
+import { groupTurns, rowsOfTurn } from "../packages/shell/src/transcript.js";
 
 function record(type: string, data: Record<string, unknown>, seq: number, time = 1000 + seq): SessionRecord {
   return { type, seq, time, data };
@@ -40,7 +40,7 @@ describe("history grouping", () => {
       record("message/tool", { toolCallId: "call_01_b", name: "shell", text: "1: 前二十行" }, 9)
     ];
     const [turn] = groupTurns(historyItems(records) as never, false);
-    const rows = (turn?.rows ?? []).filter((row) => row.kind === "tool");
+    const rows = rowsOfTurn(turn).filter((row) => row.kind === "tool");
     expect(rows.map((row) => [row.summary, row.ok, row.preview])).toEqual([
       ["grep nginx", true, "nginx.conf"],
       ["sed -n 1,20p", true, "1: 前二十行"]

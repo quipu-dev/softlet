@@ -1,9 +1,16 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
-import type { Item, ToolImage } from "../types.js";
+import type { Item, OutboxItem, ToolImage } from "../types.js";
 import { groupTurns } from "../transcript.js";
 import { usePersistentState } from "../hooks/usePersistentState.js";
-import { isNearBottom } from "../scroll.js";
+import { isNearBottom, takeFollowHold } from "../scroll.js";
 import { TurnView } from "./Turn.js";
+
+/** What a waiting sentence is waiting for. */
+const OUTBOX_TAG: Record<OutboxItem["state"], string> = {
+  sending: "插话中",
+  failed: "未送达",
+  unconfirmed: "未确认"
+};
 
 export function Chat(props: {
   sessionId: string;
@@ -13,11 +20,21 @@ export function Chat(props: {
   running?: boolean;
   active: boolean;
   onSend: (text: string, images?: ToolImage[]) => Promise<void>;
+  /** A message typed while the turn runs: admitted, then sent with the next request. */
+  onSteer: (text: string, images?: ToolImage[]) => Promise<void>;
   /** Admit one picture into the cell; the page owns the transport. */
   onAttach: (file: File, name?: string) => Promise<ToolImage>;
   onStop: () => void;
   /** Continue the stopped turn the reader is looking at. */
   onResume: () => void;
+  /**
+   * Sentences typed mid-turn that the host has not confirmed yet. They are
+   * ordinary user bubbles stacked under the transcript; only a 202 turns one
+   * into a row, which is what splits the process area.
+   */
+  outbox?: OutboxItem[];
+  /** Deliver one of them again. */
+  onRetry?: (id: string) => void;
   /** Reveal a background job in the jobs tab. */
   onOpenJob?: (id: string) => void;
 }) {
@@ -63,6 +80,9 @@ export function Chat(props: {
   useLayoutEffect(() => {
     const element = messages.current;
     if (element === null || !props.active) return;
+    // A block the reader just toggled holds the view: the growth it caused must
+    // not pull the transcript back to the bottom underneath the pointer.
+    if (takeFollowHold(element)) stick.current = false;
     const grew = element.scrollHeight > lastHeight.current;
     lastHeight.current = element.scrollHeight;
     if (stick.current) {
@@ -70,14 +90,20 @@ export function Chat(props: {
       return;
     }
     if (grew) setUnseen(true);
-  }, [props.items, props.streaming, props.active]);
+    // A sentence waiting for its 202 is part of what the reader is watching: it
+    // appears under the transcript, so it counts as growth like new output.
+  }, [props.items, props.streaming, props.active, props.outbox]);
 
   const onScroll = (): void => {
     const element = messages.current;
     if (element === null) return;
     const near = isNearBottom(element);
     stick.current = near;
-    if (near) setUnseen(false);
+    if (near) {
+      // Back at the bottom, so following resumes; a hold from before is stale.
+      takeFollowHold(element);
+      setUnseen(false);
+    }
   };
 
   const addFiles = async (files: File[]): Promise<void> => {
@@ -99,13 +125,19 @@ export function Chat(props: {
 
   const submit = (): void => {
     const text = draft.trim();
-    if ((text === "" && pending.length === 0) || busy || attaching) return;
+    if ((text === "" && pending.length === 0) || attaching) return;
     const images = pending;
     setDraft("");
     setPending([]);
     stick.current = true;
     setUnseen(false);
-    void props.onSend(text, images.length === 0 ? undefined : images);
+    // Mid-turn, the same box admits a message instead of starting a turn: the
+    // run keeps going and the sentence rides its next request. `working` is the
+    // confirmed flag — a page that has not sampled the host yet must send, not
+    // steer, or it would be refused by a host with nothing running.
+    void (working
+      ? props.onSteer(text, images.length === 0 ? undefined : images)
+      : props.onSend(text, images.length === 0 ? undefined : images));
   };
 
   const attached = pending.length > 0 || attaching || attachError !== undefined;
@@ -135,6 +167,24 @@ export function Chat(props: {
               onOpenJob={props.onOpenJob}
             />
           ))}
+          {(props.outbox ?? []).map((entry, index) => {
+            const last = index === (props.outbox ?? []).length - 1;
+            return (
+              <div className="outbox" key={entry.id}>
+                <div className="msg user">
+                  <div className="msg-tag" data-state={entry.state}>
+                    {OUTBOX_TAG[entry.state]}
+                  </div>
+                  <span>{entry.text}</span>
+                </div>
+                {entry.state !== "sending" && last && props.onRetry !== undefined ? (
+                  <button type="button" className="outbox-retry" onClick={() => props.onRetry?.(entry.id)}>
+                    重发
+                  </button>
+                ) : null}
+              </div>
+            );
+          })}
           {props.streaming ? <div className="thinking-dot">···</div> : null}
         </div>
         {unseen ? (
@@ -187,19 +237,20 @@ export function Chat(props: {
               submit();
             }
           }}
-          placeholder={busy ? "正在运行，可以先写下一条草稿…" : "说说要改什么；可以粘贴或拖入截图"}
-          aria-label={busy ? "下一轮草稿（回合进行中不能发送）" : "说说要改什么"}
+          placeholder={working ? "正在运行；发送会作为插话，排在模型下一次请求前" : "说说要改什么；可以粘贴或拖入截图"}
+          aria-label={working ? "插话（回合进行中）" : "说说要改什么"}
           rows={3}
         />
-        {busy ? (
-          <button className="stop" onClick={props.onStop}>
+        {/* A fixed column: the two actions keep their places whether or not a
+            turn is running, so the composer never changes height mid-typing. */}
+        <div className="composer-actions">
+          <button className="send" onClick={submit} disabled={draft.trim() === "" && pending.length === 0}>
+            {working ? "插话" : "发送"}
+          </button>
+          <button className="stop" onClick={props.onStop} disabled={!working}>
             停止
           </button>
-        ) : (
-          <button className="send" onClick={submit} disabled={draft.trim() === "" && pending.length === 0}>
-            发送
-          </button>
-        )}
+        </div>
       </div>
     </div>
   );

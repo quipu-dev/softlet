@@ -7,8 +7,11 @@
  * be edited while the cell runs — rebuilding it every turn would quietly turn a
  * one-line project note into a full re-read of a long conversation.
  *
- * Freezing makes the prompt append-only, like the rest of the history. A reader
- * who really wants the new text asks for it explicitly.
+ * Freezing makes the prompt append-only, like the rest of the history. There is
+ * no reload endpoint and no button (ADR-0066): the meta-rules only change with a
+ * deploy, and a session that wants the new text is a new session. Everything a
+ * reader edits while the cell runs — `AGENTS.md`, the tool catalog, the cell
+ * identity — travels as context blocks, so it never needs this snapshot moved.
  */
 import { createHash } from "node:crypto";
 import type { SessionFile } from "@softlet/session";
@@ -22,6 +25,8 @@ export type FrozenPrompt = {
   hash: string;
   /** When the snapshot was taken (ms since epoch), when recorded. */
   frozenAt?: number;
+  /** This call is what committed the snapshot, rather than finding one. */
+  created?: boolean;
 };
 
 export function hashPrompt(text: string): string {
@@ -44,23 +49,5 @@ export function ensurePrompt(session: SessionFile, build: () => string): FrozenP
   const text = build();
   const hash = hashPrompt(text);
   const record = session.append(PROMPT_RECORD, { text, hash });
-  return { text, hash, ...(record === undefined ? {} : { frozenAt: record.time }) };
-}
-
-/**
- * Replace the snapshot with the freshly built prompt. Returns whether it moved,
- * so the caller can tell the reader "no change" instead of pretending it did.
- */
-export function reloadPrompt(
-  session: SessionFile,
-  build: () => string
-): { changed: boolean; hash: string; frozenAt?: number } {
-  const next = build();
-  const hash = hashPrompt(next);
-  const current = frozenPrompt(session);
-  if (current !== undefined && current.hash === hash) {
-    return { changed: false, hash, ...(current.frozenAt === undefined ? {} : { frozenAt: current.frozenAt }) };
-  }
-  const record = session.append(PROMPT_RECORD, { text: next, hash });
-  return { changed: true, hash, ...(record === undefined ? {} : { frozenAt: record.time }) };
+  return { text, hash, created: true, ...(record === undefined ? {} : { frozenAt: record.time }) };
 }

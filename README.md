@@ -22,19 +22,20 @@ directory and no instance manager — the folder is the software.
 
 - **对话**: the draggable floating ball opens the transcript. Replies stream
   token by token; tool calls and reasoning are collapsed cards. 停止 aborts the
-  turn. Clicking outside the floating layer does not dismiss it; the `×` does.
-- **会话**: several sessions per cell, switchable and deletable. Sessions are
-  memory, not software state — switching never changes the sources.
-- **设置**: the third tab picks a provider/model from the machine catalog,
+  turn; while it runs, 插话 sends a message into the running turn. Clicking
+  outside the floating layer does not dismiss it; the `×` does.
+- **会话**: several sessions per cell, switchable, renameable and deletable.
+  Sessions are memory, not software state — switching never changes the sources.
+- **设置**: the settings tab picks a provider/model from the machine catalog and
   edits the profile (thinking strength, base URL, temperature, max output
-  tokens), tests the connection, switches the theme, and offers *退出并重建*
-  for the loop of editing `packages/`. Defaults live outside the folder in
+  tokens). Fields are grouped by the file they write: this cell, this browser,
+  this host. Defaults live outside the folder in
   `~/.config/softlet/models.json` + `settings.json`; `config.json` only holds a
   complete pin. The key stays outside the folder.
-- **编辑**: the tools (`read`, `write`, `edit`, `shell`, `apply`) work on the
-  whole cell. Writes land immediately; there is no candidate, no approval, no
-  rollback. `apply` rebuilds the artifacts and the page offers a refresh — the
-  agent decides when a change becomes visible, not a file watcher.
+- **编辑**: the agent tools work on the whole cell. Writes land immediately;
+  there is no candidate, no approval, no rollback. `apply` rebuilds the
+  artifacts and the page offers a refresh — the agent decides when a change
+  becomes visible, not a file watcher.
 
 ## Capabilities
 

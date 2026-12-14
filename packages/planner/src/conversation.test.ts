@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentContext } from "@softlet/kernel";
 import {
   createConversationPlanner,
+  interjectionText,
   omittedImageText,
   toModelMessages,
   type ConversationMessage,
@@ -194,5 +195,57 @@ describe("the turn's own pictures", () => {
     const planner = createConversationPlanner({ model, system: "sys", history: [], promptImages: [ref], resolveImage });
     await planner.plan(context(""));
     expect(lastUserContent(prompts[0] ?? [])).toMatchObject([{ type: "file", mediaType: "image/webp" }]);
+  });
+});
+
+describe("steering", () => {
+  it("arrives as a marked user message after the prompt it interrupted", async () => {
+    const { model, prompts } = capturing();
+    let claims = 0;
+    const planner = createConversationPlanner({
+      model,
+      system: "sys",
+      history: [],
+      inbox: () => (claims++ === 0 ? [{ text: "顺便把标题也改了" }] : [])
+    });
+    await planner.plan(context("改页脚"));
+    const users = (prompts[0] ?? [])
+      .filter((message) => message.role === "user")
+      .map((message) =>
+        Array.isArray(message.content)
+          ? (message.content as Array<{ text?: string }>).map((part) => part.text ?? "").join("")
+          : String(message.content)
+      );
+    expect(users).toEqual(["改页脚", interjectionText("顺便把标题也改了")]);
+  });
+
+  it("sends a block update as it stands, not wrapped as an interjection", async () => {
+    const { model, prompts } = capturing();
+    const block = '<softlet:update kind="project_instructions">\n新约定\n</softlet:update>';
+    let claims = 0;
+    const planner = createConversationPlanner({
+      model,
+      system: "sys",
+      history: [],
+      inbox: () => (claims++ === 0 ? [{ kind: "context", text: block }] : [])
+    });
+    await planner.plan(context("随便"));
+    expect(lastUserContent(prompts[0] ?? [])).toEqual([{ type: "text", text: block }]);
+  });
+
+  it("is claimed for one request only", async () => {
+    const { model, prompts } = capturing();
+    let claims = 0;
+    const planner = createConversationPlanner({
+      model,
+      system: "sys",
+      history: [],
+      inbox: () => (claims++ === 0 ? [{ text: "改标题" }] : [])
+    });
+    await planner.plan(context("第一"));
+    await planner.plan(context("第一"));
+    const second = prompts[1] ?? [];
+    expect(second.filter((message) => message.role === "user")).toHaveLength(2);
+    expect(second.at(-1)).toEqual({ role: "assistant", content: [{ type: "text", text: "ok" }] });
   });
 });

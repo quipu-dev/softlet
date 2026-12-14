@@ -28,7 +28,7 @@ export function Row(props: {
         aria-expanded={expandable ? open : undefined}
         onClick={() => {
           if (!expandable) return;
-          anchor.fold();
+          anchor.take();
           onToggle?.();
         }}
       >

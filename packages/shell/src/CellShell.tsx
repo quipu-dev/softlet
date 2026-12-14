@@ -8,7 +8,7 @@ import type {
   JobOutput,
   JobSummary,
   ModelProfile,
-  ModelTestResult,
+  OutboxItem,
   SessionSummary,
   Theme,
   ToolImage
@@ -86,11 +86,17 @@ export type CellShellProps = {
     /** The host's per-session flag; `undefined` until the page has sampled it. */
     running?: boolean;
     onSend: (text: string) => Promise<void>;
+    /** A message typed while the turn runs: admitted, then sent with the next request. */
+    onSteer: (text: string) => Promise<void>;
     /** Admit one picture into the cell; the page owns the transport. */
     onAttach: (file: File, name?: string) => Promise<ToolImage>;
     onStop: () => void;
     /** Continue the stopped turn instead of starting a new one. */
     onResume: () => void;
+    /** Sentences typed mid-turn that the host has not confirmed yet. */
+    outbox?: OutboxItem[];
+    /** Deliver one of them again. */
+    onRetry?: (id: string) => void;
   };
   sessions: {
     sessions: SessionSummary[];
@@ -98,6 +104,7 @@ export type CellShellProps = {
     onSelect: (id: string) => Promise<void>;
     onNew: () => Promise<void>;
     onDelete: (id: string) => Promise<void>;
+    onRename: (id: string, title: string) => Promise<void>;
   };
   jobs: {
     jobs: JobSummary[];
@@ -112,14 +119,11 @@ export type CellShellProps = {
   status: HostStatus;
   /** Re-read `/api/config` when the settings tab opens. */
   onConfigRefresh: () => Promise<void>;
-  /** Replace this session's frozen prompt. */
-  onReloadSystem: () => Promise<{ changed: boolean }>;
   onReload: () => void;
   onSaveModel: (profile: ModelProfile) => Promise<ModelProfile>;
   onFollowDefault: () => Promise<ModelProfile>;
   onSaveDefaults: (defaults: Defaults) => Promise<void>;
   onSavePort: (port: number) => Promise<number>;
-  onTestModel: (profile: ModelProfile) => Promise<ModelTestResult>;
   onRestart: () => Promise<void>;
 };
 
@@ -221,9 +225,12 @@ export function CellShell(props: CellShellProps) {
             running={props.chat.running}
             active={open && tab === "chat"}
             onSend={props.chat.onSend}
+            onSteer={props.chat.onSteer}
             onAttach={props.chat.onAttach}
             onStop={props.chat.onStop}
             onResume={props.chat.onResume}
+            {...(props.chat.outbox === undefined ? {} : { outbox: props.chat.outbox })}
+            {...(props.chat.onRetry === undefined ? {} : { onRetry: props.chat.onRetry })}
             onOpenJob={openJob}
           />
         }
@@ -234,6 +241,7 @@ export function CellShell(props: CellShellProps) {
             onSelect={selectSession}
             onNew={newSession}
             onDelete={props.sessions.onDelete}
+            onRename={props.sessions.onRename}
           />
         }
         jobs={
@@ -256,14 +264,13 @@ export function CellShell(props: CellShellProps) {
             config={props.config}
             catalog={props.catalog}
             theme={props.theme}
+            restarting={props.status.phase === "restarting"}
             onTheme={props.onTheme}
             onSave={props.onSaveModel}
             onFollowDefault={props.onFollowDefault}
             onSaveDefaults={props.onSaveDefaults}
             onSavePort={props.onSavePort}
-            onTest={props.onTestModel}
             onRestart={props.onRestart}
-            onReloadSystem={props.onReloadSystem}
             runningJobs={runningJobs}
           />
         }

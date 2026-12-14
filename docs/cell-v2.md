@@ -91,32 +91,37 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `pnpm build` 就是 `node start.js --build-only`，所以产物只有一个来源（根 `dist/`）。
 - 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物并让 revision 加一。页面不自动刷新，只把变化记成「界面已更新」并给出刷新按钮。**没有文件监听**——构建失败时页面保持旧版本，错误作为工具结果回到模型上下文。
 
-## 提示词与工具
+## 提示词与上下文块
 
-系统提示词按段拼装，并在会话首次运行时冻结成一条 `session/prompt` 记录：之后每轮原样重发，
-不再重读磁盘上的项目指令。会话中途的改动要显式 `POST /api/system/reload` 才生效（设置页“项目指令”
-里有按钮，并写明下一轮会重读整段历史）。这样做是因为提示词是请求的第一个 token，改写它会让
-前缀缓存整段失效。
-
-系统提示词按段拼装：
+系统提示词只放**元规则**，并在会话首次运行时冻结成一条 `session/prompt` 记录：之后每轮原样重发。
+它只有两段：
 
 | 段 | 内容 |
 |---|---|
-| `preamble` | 你是谁：这个细胞的构建者，整个文件夹都是可改源码 |
-| `tools` | 每个工具一行，从工具定义生成 |
-| `rules` | 每工具的规则 + 通用规则，去重 |
-| `cell` | 名字、根目录、入口、记忆目录（来自 `agent.json`） |
-| `machine` | `<home>/.config/softlet/AGENTS.md` 包成 `<machine_instructions path="…">`；机器级约定 |
-| `project` | cell 自己的 `AGENTS.md` 包成 `<project_instructions path="AGENTS.md">` |
-| `docs` | 契约与决策记录的路径，以及“什么时候读” |
+| `<context_blocks>` | 怎么读上下文里的命名块（`<softlet:…>`）、同名块以最后一份为准、用户当前这句话高于任何块 |
+| `<rules>` | 通用工作规矩（只改要求的、写进去就是当前状态、密钥不进文件夹……） |
 
-两处项目指令各读各的文件，各自上限 40k 字符；文件不存在时整段省略。`machine` 先于 `project`
-出现：通用约定在前，cell 自己的约定在后。提示词不强制冲突时的优先级，只固定这个顺序。
+它不提 cell 名字、根目录、工具或 `AGENTS.md`，所以同一构建的两个 cell 冻结出逐字节相同的提示词。
+这么做是因为提示词是请求的第一个 token：会变的东西留在里面，任何一次编辑都会让整段前缀缓存失效。
 
-除 `preamble` 外每段都有同名标签，段与段之间空一行；提示词因此可以逐段替换与 diff。
+会变的东西进**上下文块**。会话首条消息装载三个块，写成 `message/context` 记录，投影成一条 `user`
+消息，文本原样发送（标签由宿主渲染，下游不解析）：
+
+| 块 | 内容 |
+|---|---|
+| `<softlet:cell_identity>` | 名字、根目录、入口、记忆目录、文档指引、界面约定 |
+| `<softlet:project_instructions>` | 机器级 `<home>/.config/softlet/AGENTS.md` 与 cell 自己的 `AGENTS.md`，通用在前、本细胞在后，各自 40k 上限；两个文件都不存在时整块省略 |
+| `<softlet:tool_catalog>` | 每个工具一行用法要点，加上全部使用规矩 |
+
+同名块出现多次时只有最后一份有效：这句写在 system 的元规则里，每个块开头也自己声明一次。
+装载只判断“会话里有没有这个名字”，所以旧会话在下一轮会自然补上。之后每次模型请求前比对正文摘要，
+变了就追加一条 `<softlet:update kind="…">` 并搭这一趟请求送达 —— 改 `AGENTS.md` 或工具目录随下一次
+请求生效，不需要重载提示词，也不随 system 冻结；同一份内容只发一次。工具目录块记得自己那一份工具名
+集合，替换时写明哪些工具新增、哪些被移除。
+
 工具清单以 `packages/cell-host/src/tools.ts` 的 `CELL_TOOL_NAMES` 为准；`/health.tools`、
-`allowedTools` 与提示词都从它派生。文案在同文件的 `TOOL_PROMPTS`，测试比对注册表与清单、
-清单与文案，三者不会各自漂移。
+`allowedTools` 与 `<tool_catalog>` 块都从它派生。文案在同文件的 `TOOL_PROMPTS`，测试比对
+注册表与清单、清单与文案，三者不会各自漂移。
 
 模型拿到的工具是 `read`、`write`、`edit`、`shell`、`job`、`apply`、`restart`，作用域是整个 cell 根目录——
 `packages/`、`agent.json`、`start.js` 都能读写。相对路径从 cell 根算起，绝对路径原样
@@ -156,18 +161,17 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 
 - `GET /health`：还活着吗，以及名字、模型、`provider`、`baseURL`、`modelSource`（cell/machine/code）、密钥状态与变量名、`revision`、`running`（当前 session）、`runningSessions`、`turns` 与 `bootId`（每次进程启动不同，页面据此判定“换了一代”）；
 - `GET /api/contract`：这个 cell 的接口事实（协议版本、端点、事件、游标、限制、错误码）；它属于这个软件，不是平台协议；
-- `POST /api/chat` + SSE：对话；body 可带 `session`，缺省落到当前 session；同一 session 已有回合时 409 `session_busy`，不同 session 可以同时运行；
+- `POST /api/chat` + SSE：对话；body 可带 `session`，缺省落到当前 session；同一 session 已有回合时 409 `session_busy`（这时想说话用 `/api/steer`），不同 session 可以同时运行；
 - `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；history 带 `hasMore`/`nextCursor`，默认返回完整日志，不静默截断；
 - `GET /api/jobs`：宿主级后台任务名册与 `foregroundSeconds`（shell 转后台的预算）；`GET /api/jobs/output?id=&offset=` 读日志尾部或指定偏移；`POST /api/jobs/stop`、`POST /api/jobs/clear` 停止与清空已结束任务；
 - `GET /api/catalog`：`models.json` 的 provider/model 目录、每个 provider 的密钥状态（不含值）与机器默认；
-- `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、`modelSource`、密钥状态（`status/name/source`）、机器默认、`error`、`port`（`config.json` 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）与 `system`（本会话冻结的提示词 hash/时间，以及磁盘是否已改动）；
+- `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、`modelSource`、密钥状态（`status/name/source`）、机器默认、`error`、`port`（`config.json` 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）。冻结的元规则只作为会话里的 `session/prompt` 记录存在，不再经接口回报（ADR-0066）；
 - `PUT /api/model`：校验并写回 `config.json` 的完整 `model` pin；下一轮对话生效。设置页的「图片输入」写的是 `inputModalities`，缺省视为 `["text", "image"]`；
 - `DELETE /api/model`：删掉 pin，恢复跟随机器默认；
 - `PUT /api/defaults`：校验并写回 `<home>/.config/softlet/settings.json` 的 provider/model/thinkingLevel；影响所有未 pin 的 cell；
 - `PUT /api/port`：校验 1…65535 并探测占用（正在用的那个除外），原子写回 `config.json` 的 `port`，重启后生效；越界 400，被占用 409；
-- `POST /api/model/test`：用请求里的 profile 解析同名密钥并请求 `/models`，只测连接，不写配置；端点不返回模型列表时仍算连通；
-- `POST /api/system/reload`：重新渲染系统提示词并替换本会话的快照，返回 `{changed, hash}`；下一轮生效；
 - `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；构建串行排队，运行中的回合继续使用旧产物，新产物由下一次启动加载；页面靠 `/health.revision` 判断要不要提示刷新；
+- `POST /api/steer`：回合进行中插一句话；body `{session?, text, images?}`，返回 202 `{steered, session, turnId, seq}`。它不打断正在发出的请求、不新开回合：消息立即写进日志（`message/user` 带 `steer` 标记），并在模型下一次请求前按到达顺序送达，包在 `<softlet:interjection>` 块里。该 session 没有回合在跑时 409 `no_turn_is_running`；
 - `POST /api/stop`：停止指定（缺省当前）session 的回合；该 session 没有回合在跑时返回 409；
 - `POST /api/sessions/resume`：继续指定（缺省当前）session 被停止的回合；没有可续跑的回合、或该 session 已有回合在跑时返回 409；不同 session 可以同时续跑；
 - `POST /api/restart`：以 `75` 退出，启动器据此重建并起下一代；被别的进程直接启动时，就只是一次退出。body 可带 `resume: "force"`（缺省 `"auto"`），以及可选的 `session` / `turnId` 把强制续跑限定到某个活动回合；响应 `{ok, note, resume, durable, turns}`。页面把请求记成“重启中”，等 `/health.bootId` 变化后提示刷新；
@@ -181,7 +185,10 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 一个宿主进程里，每个 session 最多一个活动回合；不同 session 各自独立，不共享全局 `busy`。
 
 **回合有生命周期**：`turn/start` 开启，`message/*`、`tool/*`、`assistant/partial` 归它，`turn/end`
-关闭；被中断另有 `turn/interrupt`（`user` / `restart` / `crash`），续跑写 `turn/resume`（`mode: auto | force | manual`，以及 `reason`）。记录只增
+关闭；每次把收件箱交给模型请求时另写一条 `turn/request {turnId, seqs}` —— 它是"这句话到底被读到没有"
+的凭据（插话送达到被读到之间可能隔着一整段答案，见 ADR-0065）。每次请求都写，`seqs` 为空也写：
+这条记录存在，才说明这个会话的宿主会报告读过什么；它的**位置**还是那句话真正进入对话的地方——投影
+把被带走的插话发在这里（而不是它被写下的位置），下一轮的 prompt 因此是上一次请求的延长；被中断另有 `turn/interrupt`（`user` / `restart` / `crash`），续跑写 `turn/resume`（`mode: auto | force | manual`，以及 `reason`）。记录只增
 不改，旧代码读新日志仍能工作。`POST /api/stop` 是**暂停**：`turn/end` 记 `interrupted`，页面给
 「继续」，用户停掉的回合宿主不自动续跑。进程被杀或崩溃留下的未闭合回合，下次启动补一条
 `turn/interrupt` 并自动续跑；`restart` / `crash` 的所有 open 回合都会恢复，不设全局并发上限、
@@ -194,8 +201,35 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 达到上限）以及是续写半截还是继续回合，原 prompt 不重发。未配对的工具调用补一条「结果未知」的工具结果，恢复因此是**至多
 一次**（ADR-0024 无事务），不承诺恰好一次。
 
+**后台任务结束会通知**：结算时写一条 `<softlet:event kind="job">`（状态、退出码、2KB 输出尾部），
+回合在跑就搭下一次请求，不在跑就等下一条用户消息时作为历史被读到；有 `job wait` 等待者的任务不重复
+通知，也从不为此开新回合；一次请求把队列里的事件全部带上，不折叠（折叠会让当次请求与下一回合的投影不是同一份历史）。
+
+**回合进行中还能说话**：`POST /api/steer` 把一句用户消息写进日志、排在模型下一次请求前；它不打断
+正在发出的请求，也不新开回合。回合结束后再说就是普通的新回合。页面在忙时把发送按钮变成「插话」：
+这句话先作为普通用户气泡挂在末尾、标「插话中」，宿主的 202 回来才进记录流 —— 那时它才是一条历史。
+成为**过程区的边界**还要等一个请求真的把它带走：`turn/request` 列过它，它就在落点劈开过程区（它之前的
+过程行留在原块里，之后的输出开一个新块，表头只写「继续」，状态点、时长、步数、工具名只有第一个块有）；
+没有任何请求读它（模型正在写、写完了就结束）时它不劈开，而是显示在该回合**答案之后**、标「插话 ·
+本轮未读到」（ADR-0065）。409 表示回合已经结束，这句话自动改投 `/api/chat`，成为
+新回合的第一句；拒绝标「未送达」，连接断标「未确认」，只有最后一条挂「重发」，重发前先按日志对账。
+
 **回复的渲染**：assistant 气泡按 GFM 渲染 markdown（raw HTML 保持文本，链接新开页），带完成时间
 与复制按钮；思考留在可折叠的过程行里，与工具调用按发生顺序穿插。
+
+**一句话就劈开**：模型在中途说的话**也是** assistant 气泡，不是过程区里的段落——所以一个回合可以是
+"过程块 / 气泡 / 过程块 / 气泡"的交替。规则和插话完全一致：**任何气泡都结束当前过程块**，之后的行开
+新块；第一个过程块带状态点、时长、步数、工具名，其余只写「继续」。这样做是因为流式时那句话本来就是
+气泡，等下一个工具调用到达再把它降级成段落会让布局抖一下。运行中的计时器挂在最后一块的底部，最后
+一段是气泡时它是气泡下面的一行。
+
+**上下文看得见**：模型读到的每一块都是**过程区里的一行**，和思考、工具调用并列，跟着那个
+「已完成 · 时长 · 步数 ⌄」一起展开——`系统提示词`、`细胞身份已装载`、`项目约定已更新`、
+`工具目录已更新`（带「新增 x · 移除 y」摘要）、`后台任务已结束`，展开就是发给模型的那段原文。
+装载发生在任何用户消息之前，所以它落在"第一个回合"里，显示在第一条用户话的上方；那个回合的
+头部写「上下文装载 · N 块」，不写状态与时长。块一发生就由 `context` 事件推到页面——**装载也在内**，
+不必等回合结束（否则一个回合从头到尾看不到那一块）；装载行插在当前 prompt 之上，更新与事件按发生
+顺序追加。插话是用户气泡，标「插话」。
 
 会话是记忆，不是软件状态：切换会话不改变源码，两个会话的 `message/*` 互不可见。
 会话在首条用户消息落盘时自动取名（折叠空白后的前 20 个码点），列表显示标题而不是 id。

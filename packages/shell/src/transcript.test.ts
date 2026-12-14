@@ -1,16 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Item } from "./types.js";
-import {
-  backgroundReceiptOf,
-  formatDuration,
-  formatElapsed,
-  groupTurns,
-  latestCompletedParagraphFirstLine,
-  reasoningText,
-  thinkingSummary,
-  toolSummary,
-  turnLabel
-} from "./transcript.js";
+import { answersOfTurn, backgroundReceiptOf, formatDuration, formatElapsed, groupTurns, latestCompletedParagraphFirstLine, placeContextRow, reasoningText, rowsOfTurn, saidsOfTurn, thinkingSummary, toolSummary, turnLabel } from "./transcript.js";
 
 describe("reasoning text", () => {
   it("drops the signature block the model may prefix", () => {
@@ -65,15 +55,151 @@ describe("turns", () => {
     { kind: "usage", input: 10, output: 20, time: 2100 }
   ];
 
-  it("keeps the trailing answer out of the folded process", () => {
+  it("keeps every piece of the answer out of the folded process", () => {
     const [turn] = groupTurns(items, false);
     expect(turn?.user).toBe("加个 ping");
-    // The answer carries the moment its text stopped moving.
-    expect(turn?.answer).toEqual([{ text: "做好了", time: 2000 }]);
-    expect(turn?.rows.map((row) => row.kind)).toEqual(["thinking", "tool", "narration", "tool"]);
+    // Text said between two tool calls is a bubble, not a row: it splits the
+    // process area and stays where it was said.
+    expect(answersOfTurn(turn)).toEqual([
+      { text: "中间说明", time: 1400 },
+      { text: "做好了", time: 2000 }
+    ]);
+    expect(rowsOfTurn(turn).map((row) => row.kind)).toEqual(["thinking", "tool", "tool"]);
+    expect(
+      turn?.pieces.map((piece) =>
+        piece.kind === "row" ? `row:${piece.row.kind}` : piece.kind === "answer" ? "answer" : "said"
+      )
+    ).toEqual(["row:thinking", "row:tool", "answer", "row:tool", "answer"]);
     expect(turn?.steps).toBe(2);
     expect(turn?.tools).toEqual(["read", "write"]);
     expect(turn?.status).toBe("done");
+  });
+
+  it("keeps a mid-turn sentence inside the turn it interrupted", () => {
+    const turns = groupTurns(
+      [
+        { kind: "user", text: "加个 ping", time: 1000 },
+        { kind: "assistant", text: "先做一半", time: 1100 },
+        { kind: "user", text: "顺便改标题", steered: true, time: 1200 },
+        { kind: "assistant", text: "都做完了", time: 1300 }
+      ],
+      false
+    );
+    expect(turns).toHaveLength(1);
+    expect(turns[0]?.user).toBe("加个 ping");
+    // The sentence is a row of its own, in the place it was said: that row is
+    // what splits the process area into the block before and the block after.
+    // Two bubbles with the sentence between them, and no process rows at all.
+    expect(rowsOfTurn(turns[0]!)).toEqual([]);
+    expect(saidsOfTurn(turns[0]!)).toEqual([{ text: "顺便改标题", time: 1200 }]);
+    expect(answersOfTurn(turns[0]!)).toEqual([
+      { text: "先做一半", time: 1100 },
+      { text: "都做完了", time: 1300 }
+    ]);
+  });
+
+  it("keeps a sentence no request read out of the work it did not influence", () => {
+    const [turn] = groupTurns(
+      [
+        { kind: "user", text: "第一条 adr 是什么？", time: 1000 },
+        { kind: "tool", phase: "call", name: "shell", arguments: { command: "ls docs/adr" }, toolCallId: "c1", time: 1100 },
+        { kind: "tool", phase: "result", name: "shell", ok: true, preview: "{}", toolCallId: "c1", time: 1200 },
+        // Delivered while the model was already writing: no request carried it.
+        { kind: "user", text: "简单一点", steered: true, read: false, time: 1300 },
+        { kind: "assistant", text: "第一条是 ADR-0001…", time: 1400 }
+      ],
+      false
+    );
+    // Not a boundary: the rows stay one stretch, and the sentence is shown
+    // under the answer instead of above it.
+    expect(rowsOfTurn(turn).map((row) => row.kind)).toEqual(["tool"]);
+    expect(saidsOfTurn(turn)).toEqual([]);
+    expect(turn?.unread).toEqual([{ text: "简单一点", time: 1300 }]);
+    expect(answersOfTurn(turn)).toEqual([{ text: "第一条是 ADR-0001…", time: 1400 }]);
+  });
+
+  it("splits the area once a request has carried the sentence", () => {
+    const [turn] = groupTurns(
+      [
+        { kind: "user", text: "第一条 adr 是什么？", time: 1000 },
+        { kind: "tool", phase: "call", name: "shell", arguments: { command: "ls docs/adr" }, toolCallId: "c1", time: 1100 },
+        { kind: "tool", phase: "result", name: "shell", ok: true, preview: "{}", toolCallId: "c1", time: 1200 },
+        { kind: "user", text: "简单一点", steered: true, read: true, time: 1300 },
+        { kind: "assistant", text: "第一条是 ADR-0001…", time: 1400 }
+      ],
+      false
+    );
+    expect(rowsOfTurn(turn).map((row) => row.kind)).toEqual(["tool"]);
+    expect(saidsOfTurn(turn)).toEqual([{ text: "简单一点", time: 1300 }]);
+    expect(turn?.unread).toEqual([]);
+  });
+
+  it("puts a loaded block above the prompt it was installed for", () => {
+    const prompt: Item = { kind: "user", text: "让会话可以改名", time: 2000 };
+    const load = (block: string): Extract<Item, { kind: "context" }> => ({
+      kind: "context",
+      block,
+      label: block === "cell_identity" ? "细胞身份" : "工具目录",
+      mode: "load",
+      text: `<softlet:${block}>…</softlet:${block}>`,
+      time: 1000
+    });
+    // The load is written before the prompt but reaches the page after it, so
+    // it has to be placed above, in load order — not appended below.
+    const first = placeContextRow([prompt], load("cell_identity"));
+    const second = placeContextRow(first, load("tool_catalog"));
+    expect(second.map((item) => (item.kind === "context" ? item.block : "prompt"))).toEqual([
+      "cell_identity",
+      "tool_catalog",
+      "prompt"
+    ]);
+    // A replacement happened mid-turn and belongs where it happened.
+    const update: Item = { kind: "context", block: "project_instructions", label: "项目约定", mode: "update", text: "x" };
+    expect(placeContextRow(second, update).at(-1)).toBe(update);
+  });
+
+  it("folds a context block into a row that says what it is", () => {
+    const [turn] = groupTurns(
+      [
+        { kind: "user", text: "改一下", time: 1000 },
+        {
+          kind: "context",
+          block: "tool_catalog",
+          label: "工具目录",
+          mode: "update",
+          text: '<softlet:update kind="tool_catalog">目录</softlet:update>',
+          change: { added: ["browser"], removed: [] },
+          time: 1100
+        }
+      ],
+      false
+    );
+    // Context is a process row like any other: it folds with the turn.
+    const row = rowsOfTurn(turn)[0];
+    expect(row?.kind).toBe("context");
+    if (row?.kind !== "context") throw new Error("expected a context row");
+    expect(row.title).toBe("工具目录已更新");
+    expect(row.summary).toBe("新增 browser");
+    expect(row.text).toContain("<softlet:update");
+  });
+
+  it("marks the prompt-less turn that only carries loads", () => {
+    const [loadTurn, first] = groupTurns(
+      [
+        { kind: "context", block: "cell_identity", label: "细胞身份", mode: "load", text: "身份" },
+        { kind: "context", block: "system_prompt", label: "系统提示词", title: "系统提示词", mode: "load", text: "元规则" },
+        { kind: "user", text: "嗨", time: 1000 }
+      ],
+      false
+    );
+    expect(loadTurn?.loadOnly).toBe(true);
+    expect(loadTurn?.user).toBeUndefined();
+    expect(rowsOfTurn(loadTurn!).map((row) => (row.kind === "context" ? row.title : row.kind))).toEqual([
+      "细胞身份已装载",
+      "系统提示词"
+    ]);
+    // The turn a person started is not a load turn.
+    expect(first?.loadOnly).toBe(false);
   });
 
   it("starts the live clock at the prompt, not the first token", () => {
@@ -100,7 +226,7 @@ describe("turns", () => {
       false
     );
     // Two bubbles on purpose: the interrupted half and its continuation.
-    expect(turn?.answer).toEqual([
+    expect(answersOfTurn(turn)).toEqual([
       { text: "写到一半", time: 2000, draft: true },
       { text: "，写完了。", time: 3000, draft: true, resumed: true }
     ]);
@@ -117,13 +243,13 @@ describe("turns", () => {
       ],
       false
     );
-    const tool = turn?.rows.find((row): row is Extract<typeof row, { kind: "tool" }> => row.kind === "tool");
+    const tool = rowsOfTurn(turn).find((row): row is Extract<typeof row, { kind: "tool" }> => row.kind === "tool");
     expect(tool).toMatchObject({ name: "shell", output: "a\nb\n", ok: true, preview: "a\nb" });
   });
 
   it("pairs a call with its result", () => {
     const [turn] = groupTurns(items, false);
-    const tools = (turn?.rows ?? []).filter((row) => row.kind === "tool");
+    const tools = rowsOfTurn(turn).filter((row) => row.kind === "tool");
     expect(tools[0]).toMatchObject({ name: "read", ok: true, preview: "{}" });
     expect(tools[1]).toMatchObject({ name: "write", ok: true, preview: "ok" });
   });
@@ -140,7 +266,7 @@ describe("turns", () => {
       ],
       false
     );
-    const tools = (turn?.rows ?? []).filter((row) => row.kind === "tool");
+    const tools = rowsOfTurn(turn).filter((row) => row.kind === "tool");
     expect(tools).toHaveLength(2);
     expect(tools[0]).toMatchObject({ name: "shell", summary: "grep -n class", ok: true, preview: "84:function sessionOf" });
     expect(tools[1]).toMatchObject({ name: "shell", summary: "sed -n 500,560p", ok: true, preview: "const message = error" });
@@ -158,7 +284,7 @@ describe("turns", () => {
       ],
       false
     );
-    const tools = (turn?.rows ?? []).filter((row) => row.kind === "tool");
+    const tools = rowsOfTurn(turn).filter((row) => row.kind === "tool");
     expect(tools).toHaveLength(2);
     expect(tools[0]).toMatchObject({ summary: "grep -n class", ok: true, preview: "84:" });
     expect(tools[1]).toMatchObject({ summary: "sed -n 500,560p", ok: true, preview: "const" });
@@ -172,7 +298,7 @@ describe("turns", () => {
       ],
       true
     );
-    const tools = (turn?.rows ?? []).filter((row) => row.kind === "tool");
+    const tools = rowsOfTurn(turn).filter((row) => row.kind === "tool");
     expect(tools).toHaveLength(1);
     expect(tools[0]).toMatchObject({ summary: "sleep 99" });
     expect(tools[0]?.ok).toBeUndefined();
@@ -186,7 +312,7 @@ describe("turns", () => {
       ],
       false
     );
-    const [tool] = (turn?.rows ?? []).filter((row) => row.kind === "tool");
+    const [tool] = rowsOfTurn(turn).filter((row) => row.kind === "tool");
     expect(tool).toMatchObject({ ok: false });
     expect(tool?.preview).toContain("没有结果");
   });

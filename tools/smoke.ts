@@ -157,17 +157,6 @@ try {
   });
   if (invalid.status !== 400) throw new Error(`invalid model profile should be 400, got ${invalid.status}`);
 
-  const test = (await (
-    await fetch(`${base}/api/model/test`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ profile: config.profile })
-    })
-  ).json()) as { ok?: boolean; error?: string };
-  if (test.ok !== false || test.error !== "no_api_key") {
-    throw new Error(`model test without a key should report no_api_key: ${JSON.stringify(test)}`);
-  }
-
   console.log(
     `smoke ok: ${health.cell} port=${port} model=${config.profile.model} revision=${String(applied.revision)}${isolated ? " (isolated copy)" : ""}`
   );

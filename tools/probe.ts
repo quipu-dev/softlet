@@ -79,6 +79,8 @@ const PROMPTS = {
   image: "look at the picture",
   job: "job probe",
   slow: "slow turn",
+  steer: "steer probe",
+  notify: "notify probe",
   restart: "restart probe"
 } as const;
 
@@ -131,6 +133,17 @@ function scriptFor(body: string): { tool?: ToolCall; text?: string; delayMs?: nu
   if (prompt.includes(PROMPTS.image)) {
     if (tools === 0) return { tool: { name: "read", arguments: { path: "probe-dot.png" } } };
     return { text: "image ok" };
+  }
+  if (prompt.includes(PROMPTS.steer)) {
+    // A tool call buys the probe a window to type while the turn is running.
+    if (tools === 0) return { tool: { name: "shell", arguments: { command: "sleep 0.8; echo steer-done" } } };
+    return { text: "steer ok" };
+  }
+  if (prompt.includes(PROMPTS.notify)) {
+    if (tools === 0) {
+      return { tool: { name: "job", arguments: { action: "start", command: "sleep 0.6; echo late-job-output" } } };
+    }
+    return { text: "started" };
   }
   if (prompt.includes(PROMPTS.slow)) {
     return { text: "slow ok", delayMs: 5000 };
@@ -335,6 +348,9 @@ const PNG = Buffer.from(
 /** Patch the copied cell: fake provider, no reasoning, the picture to read. */
 function prepareCell(cell: string, fakePort: number): void {
   writeFileSync(join(cell, "probe-dot.png"), PNG);
+  // The probe cell carries a project file so the block that holds it exists
+  // from the first turn; the prompt phase edits it and checks it does not move.
+  writeFileSync(join(cell, "AGENTS.md"), "# probe\n\nprobe: house rules\n");
   // The model profile is local config, not part of the cell's identity.
   const config = {
     model: {
@@ -463,6 +479,24 @@ try {
   check(usage?.cacheRead === 0, "chat: cache bucket is reported (0 here)");
   check(turn.events.find((event) => event.type === "done")?.status === "completed", "chat: turn completed");
 
+  // 1b. The blocks a session installs are announced while the turn runs: they
+  // are written before the first request, so a page would otherwise see the
+  // loading turn only after the answer arrived.
+  const loads = turn.events
+    .map((event, index) => ({ event, index }))
+    .filter(({ event }) => event.type === "context" && event.mode === "load");
+  const firstText = turn.events.findIndex((event) => event.type === "text");
+  const blocks = loads.map(({ event }) => String(event.block));
+  check(blocks.includes("cell_identity"), `blocks: the loading turn is announced live (${blocks.join(", ")})`);
+  check(
+    loads.every(({ index }) => firstText === -1 || index < firstText),
+    "blocks: loads are announced before the model's first token"
+  );
+  // The frozen prompt is a row of that same loading turn, and it sits above the
+  // blocks — the order the history projection keeps.
+  check(blocks[0] === "system_prompt", `blocks: the frozen prompt is announced first (${blocks.join(", ")})`);
+  check(loads[0]?.event.title === "系统提示词", "blocks: the prompt row carries its own title");
+
   // 1b. Sessions run independently: two slow turns overlap, the same session
   // refuses a second one, and each history stays its own.
   const sessionA = await newSession(port, "probe-a");
@@ -566,8 +600,9 @@ try {
     check(Array.isArray(said?.images), "upload: the transcript keeps the attached picture");
   }
 
-  // 3c. The system prompt is frozen per session: an AGENTS.md edit does not
-  // rewrite the request prefix until the reader asks for it.
+  // 3c. The system prompt carries only the reading rules. Identity, the project
+  // conventions and the tool catalog are context blocks in the history, so an
+  // AGENTS.md edit never reaches the request prefix (ADR-0062).
   const systemOf = (body: string): string => {
     try {
       const messages = (JSON.parse(body) as { messages?: Array<{ role?: string; content?: unknown }> }).messages ?? [];
@@ -577,29 +612,122 @@ try {
       return "";
     }
   };
-  const configWithSystem = (await (await fetch(`http://127.0.0.1:${port}/api/config`)).json()) as {
-    system?: { frozenAt?: number; stale?: boolean };
+  const userTextsOf = (body: string): string[] => {
+    try {
+      const messages = (JSON.parse(body) as { messages?: Array<{ role?: string; content?: unknown }> }).messages ?? [];
+      return messages
+        .filter((message) => message.role === "user" && typeof message.content === "string")
+        .map((message) => message.content as string);
+    } catch {
+      return [];
+    }
   };
-  check(typeof configWithSystem.system?.frozenAt === "number", "prompt: the session froze its system prompt");
-  check(configWithSystem.system?.stale === false, "prompt: the frozen prompt matches the files");
   const frozenSystem = systemOf(requests.at(-1) ?? "");
-  check(frozenSystem !== "", "prompt: the request carries a system message");
+  check(
+    frozenSystem.includes("<context_blocks>") && frozenSystem.includes("<rules>"),
+    "prompt: the system message is the reading rule"
+  );
+  const loaded = userTextsOf(requests.at(-1) ?? "");
+  const identityAt = loaded.findIndex((text) => text.includes("<softlet:cell_identity>"));
+  const projectAt = loaded.findIndex((text) => text.includes("<softlet:project_instructions>"));
+  const catalogAt = loaded.findIndex((text) => text.includes("<softlet:tool_catalog>"));
+  check(identityAt === 0, "blocks: identity is the first thing the model reads");
+  check(
+    identityAt >= 0 && projectAt > identityAt && catalogAt > projectAt,
+    "blocks: identity, conventions and catalog load in that order"
+  );
   appendFileSync(join(cell, "AGENTS.md"), "\n\nprobe: extra instruction\n");
-  const staleConfig = (await (await fetch(`http://127.0.0.1:${port}/api/config`)).json()) as {
-    system?: { stale?: boolean };
-  };
-  check(staleConfig.system?.stale === true, "prompt: an edited AGENTS.md is reported as stale");
-  await chat(port, "ping again");
+  const afterEdit = await chat(port, "ping again");
   check(systemOf(requests.at(-1) ?? "") === frozenSystem, "prompt: the frozen text survives the edit");
-  const reloaded = await fetch(`http://127.0.0.1:${port}/api/system/reload`, { method: "POST" });
-  const reloadBody = (await reloaded.json()) as { changed?: boolean };
-  check(reloaded.ok && reloadBody.changed === true, "prompt: reloading replaces the snapshot");
+  check(
+    afterEdit.events.some(
+      (event) => event.type === "context" && event.block === "project_instructions" && event.mode === "update"
+    ),
+    "blocks: the change reaches the page while the turn runs"
+  );
+  const updatesOf = (body: string): number =>
+    userTextsOf(body).filter((text) => text.includes('<softlet:update kind="project_instructions">')).length;
+  check(
+    userTextsOf(requests.at(-1) ?? "").some((text) => text.includes("probe: extra instruction")),
+    "blocks: an edited AGENTS.md carries its new text"
+  );
+  check(updatesOf(requests.at(-1) ?? "") === 1, "blocks: the change arrives as an update block");
+  check(
+    !(requests.at(-1) ?? "").includes("<softlet:interjection>\n<softlet:update"),
+    "blocks: an update is not nested inside an interjection"
+  );
   await chat(port, "ping once more");
-  check(systemOf(requests.at(-1) ?? "").includes("probe: extra instruction"), "prompt: the next turn uses the new text");
-  const settled = (await (await fetch(`http://127.0.0.1:${port}/api/config`)).json()) as {
-    system?: { stale?: boolean };
+  check(updatesOf(requests.at(-1) ?? "") === 1, "blocks: an unchanged file is not sent again");
+
+  // 3d. A message typed mid-turn is admitted, not run: the turn keeps its
+  // socket and the sentence rides the next request.
+  const steeringTurn = chat(port, PROMPTS.steer);
+  await delay(400);
+  const steered = await fetch(`http://127.0.0.1:${port}/api/steer`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: "steer marker please" })
+  });
+  const steeredBody = (await steered.json()) as { steered?: boolean; turnId?: string };
+  check(steered.status === 202 && steeredBody.steered === true, "steer: the running turn admits a message");
+  await steeringTurn;
+  const wire = requests.at(-1) ?? "";
+  check(
+    wire.includes("<softlet:interjection>") && wire.includes("steer marker please"),
+    "steer: the sentence rides the next request"
+  );
+  const afterSteer = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as {
+    messages?: Array<Record<string, unknown>>;
   };
-  check(settled.system?.stale === false, "prompt: the new snapshot matches the files");
+  const steeredRow = afterSteer.messages?.find((item) => item.kind === "user" && item.text === "steer marker please");
+  check(steeredRow?.steered === true, "steer: the transcript keeps it as its own row");
+  check(steeredRow?.read === true, "steer: the sentence a request carried is marked read");
+
+  // 3d'. Delivered while the model is already writing: no request follows, so
+  // the log must not claim the model read it.
+  const lateTurn = chat(port, `${PROMPTS.slow} unread`);
+  await delay(600);
+  const late = await fetch(`http://127.0.0.1:${port}/api/steer`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: "unread sentence" })
+  });
+  check(late.status === 202, "steer: a turn that is already answering still admits a message");
+  await lateTurn;
+  const afterLate = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as {
+    messages?: Array<Record<string, unknown>>;
+  };
+  const lateRow = afterLate.messages?.find((item) => item.kind === "user" && item.text === "unread sentence");
+  check(lateRow?.steered === true && lateRow?.read === false, "steer: a sentence no request read is marked unread");
+  check(!(requests.at(-1) ?? "").includes("unread sentence"), "steer: the ended turn never carried it");
+  const idle = await fetch(`http://127.0.0.1:${port}/api/steer`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ text: "nobody is running" })
+  });
+  check(idle.status === 409, "steer: with no turn running it is refused, not queued");
+
+  // A sentence rides the request after the one it arrived during, so history
+  // must show it after that request's tool output — the model reads the past it
+  // actually had, and the next prompt stays an extension of the last one.
+  await chat(port, "after the steer");
+  const rewound = requests.at(-1) ?? "";
+  check(
+    rewound.indexOf("steer marker please") > rewound.indexOf("steer-done"),
+    "steer: history keeps the order the model actually read"
+  );
+
+  // 3e. A job that outlives its turn is reported on the next one: no wakeup, no
+  // polling, and the notice is logged once.
+  await chat(port, PROMPTS.notify);
+  await delay(1200);
+  await chat(port, "after the job");
+  const eventsIn = (body: string): number =>
+    userTextsOf(body).filter((text) => text.includes('<softlet:event kind="job">')).length;
+  check(eventsIn(requests.at(-1) ?? "") === 1, "job notice: a finished job reaches the next request");
+  check((requests.at(-1) ?? "").includes("late-job-output"), "job notice: it carries the output tail");
+  await chat(port, "one more time");
+  check(eventsIn(requests.at(-1) ?? "") === 1, "job notice: it is not sent twice");
 
   // 4. A job turn: start, then read by id, both through the model.
   const jobs = await chat(port, PROMPTS.job);

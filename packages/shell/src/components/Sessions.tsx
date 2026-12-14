@@ -11,12 +11,13 @@ const COPY_LABEL = { idle: "复制 Session ID", copied: "已复制", failed: "�
 type CopyState = keyof typeof COPY_LABEL;
 
 /** The open row menu: which session it belongs to, and what it is asking. */
-type Menu = { id: string; step: "actions" | "confirm" };
+type Menu = { id: string; step: "actions" | "confirm" | "rename" };
 
 /**
  * The session list: pick one, or open a row's menu for the things that belong
  * to a single session. Deleting asks again inside the same bubble — the row is
- * gone for good, and there is no undo to fall back on.
+ * gone for good, and there is no undo to fall back on. Renaming asks for the
+ * new title right there in the bubble.
  */
 export function Sessions(props: {
   sessions: SessionSummary[];
@@ -24,9 +25,11 @@ export function Sessions(props: {
   onSelect: (id: string) => Promise<void>;
   onNew: () => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onRename: (id: string, title: string) => Promise<void>;
 }) {
   const [query, setQuery] = useState("");
   const [menu, setMenu] = useState<Menu | undefined>(undefined);
+  const [draft, setDraft] = useState("");
   const [copy, setCopy] = useState<CopyState>("idle");
   /** The open row's button and bubble: a click outside both puts the menu away. */
   const actionsRef = useRef<HTMLDivElement | null>(null);
@@ -92,6 +95,14 @@ export function Sessions(props: {
     setCopy(ok ? "copied" : "failed");
     if (timer.current !== undefined) window.clearTimeout(timer.current);
     timer.current = window.setTimeout(() => setCopy("idle"), FEEDBACK_MS);
+  };
+
+  /** A title of nothing but spaces is not a name; the id would come back as the label. */
+  const commitRename = (id: string): void => {
+    const title = draft.trim();
+    if (title === "") return;
+    close();
+    void props.onRename(id, title);
   };
 
   const shown = filterSessions(props.sessions, query);
@@ -193,6 +204,40 @@ export function Sessions(props: {
                           </button>
                         </div>
                       </>
+                    ) : menu.step === "rename" ? (
+                      <>
+                        <input
+                          className="session-menu-input"
+                          value={draft}
+                          aria-label="会话名"
+                          placeholder="会话名"
+                          autoFocus
+                          onFocus={(event) => event.currentTarget.select()}
+                          onChange={(event) => setDraft(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key !== "Enter") return;
+                            event.preventDefault();
+                            commitRename(session.id);
+                          }}
+                        />
+                        <div className="session-menu-row">
+                          <button
+                            type="button"
+                            className="session-menu-item"
+                            onClick={() => open({ id: session.id, step: "actions" })}
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            className="session-menu-item"
+                            disabled={draft.trim() === ""}
+                            onClick={() => commitRename(session.id)}
+                          >
+                            保存
+                          </button>
+                        </div>
+                      </>
                     ) : (
                       <>
                         <p className="session-menu-id" title={session.id}>
@@ -205,6 +250,17 @@ export function Sessions(props: {
                           onClick={() => void copyId(session.id)}
                         >
                           {COPY_LABEL[copy]}
+                        </button>
+                        <button
+                          type="button"
+                          className="session-menu-item"
+                          disabled={!readable}
+                          onClick={() => {
+                            setDraft(session.title ?? "");
+                            open({ id: session.id, step: "rename" });
+                          }}
+                        >
+                          改会话名
                         </button>
                         <button
                           type="button"

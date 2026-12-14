@@ -1,27 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { listModels, parsePort } from "./models.js";
-
-describe("provider model list", () => {
-  it("lists provider models once, in order", async () => {
-    const fetchMock = vi.fn(async () => {
-      return new Response(
-        JSON.stringify({ data: [{ id: "deepseek-chat" }, { id: "deepseek-chat" }, { id: "deepseek-reasoner" }] }),
-        { status: 200, headers: { "content-type": "application/json" } }
-      );
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    await expect(listModels("https://api.example.com/", "secret")).resolves.toEqual([
-      "deepseek-chat",
-      "deepseek-reasoner"
-    ]);
-    expect(fetchMock).toHaveBeenCalledWith(
-      "https://api.example.com/models",
-      expect.objectContaining({ headers: { authorization: "Bearer secret" } })
-    );
-    vi.unstubAllGlobals();
-  });
-});
+import { describe, expect, it } from "vitest";
+import { parsePort } from "./models.js";
 
 describe("port input", () => {
   it("accepts an integer in range, including a numeric string from a form", () => {

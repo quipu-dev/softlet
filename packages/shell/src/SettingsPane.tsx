@@ -6,81 +6,127 @@ import type {
   Config,
   Defaults,
   ModelProfile,
-  ModelTestResult,
   ReasoningEffort,
-  ReasoningMode,
   Theme,
   ThinkingLevel
 } from "./types.js";
 
 type Notice = { text: string; tone: "muted" | "ok" | "warn" };
+/** The thing each section writes into; the heading says which, not what for. */
+type Scope = "cell" | "machine" | "host";
 
-const REASONING_LABELS: Record<ReasoningMode, string> = {
-  auto: "自动",
-  on: "开启",
-  off: "关闭"
-};
+/**
+ * One axis for thinking, in the same vocabulary `settings.json` accepts.
+ *
+ * Two controls (a mode and an effort, plus a "default" that meant a third
+ * thing) used to describe one value; the profile folds into these six stops and
+ * `on` never stands alone (ADR-0066).
+ */
+const THINKING_STOPS: { id: ThinkingLevel; label: string }[] = [
+  { id: "auto", label: "自动" },
+  { id: "off", label: "关闭" },
+  { id: "low", label: "低" },
+  { id: "medium", label: "中" },
+  { id: "high", label: "高" },
+  { id: "max", label: "最高" }
+];
 
-const EFFORT_LABELS: Record<ReasoningEffort, string> = {
-  low: "低",
-  medium: "中",
-  high: "高",
-  max: "最高"
-};
+function thinkingStopOf(profile: ModelProfile | undefined): ThinkingLevel {
+  if (profile === undefined) return "auto";
+  if (profile.reasoning === "off") return "off";
+  // `on` without an effort means "the provider decides", which is auto.
+  if (profile.reasoning === "on" && profile.reasoningEffort !== undefined) return profile.reasoningEffort;
+  return "auto";
+}
 
-const SOURCE_LABELS: Record<Config["modelSource"], string> = {
-  cell: "本 cell 固定",
-  machine: "跟随本机默认",
-  code: "代码默认（官方端点）"
-};
+function thinkingStopLabel(stop: ThinkingLevel | undefined): string {
+  return THINKING_STOPS.find((entry) => entry.id === stop)?.label ?? "自动";
+}
+
+function thinkingPatch(stop: ThinkingLevel): Partial<ModelProfile> {
+  if (stop === "off") return { reasoning: "off", reasoningEffort: undefined };
+  if (stop === "auto") return { reasoning: "auto", reasoningEffort: undefined };
+  return { reasoning: "on", reasoningEffort: stop as ReasoningEffort };
+}
+
+/** A profile as a comparable string, so "dirty" is a value, not an event. */
+const PROFILE_FIELDS = [
+  "provider",
+  "baseURL",
+  "apiKeyEnv",
+  "model",
+  "reasoning",
+  "reasoningEffort",
+  "temperature",
+  "maxOutputTokens",
+  "contextWindow",
+  "inputModalities"
+] as const;
+
+function profileKey(profile: ModelProfile | undefined): string {
+  if (profile === undefined) return "";
+  return JSON.stringify(PROFILE_FIELDS.map((field) => profile[field] ?? null));
+}
 
 function keySourceLabel(source: "env" | "file" | "none"): string {
   return source === "env" ? "环境变量" : source === "file" ? "credentials.env" : "未找到";
 }
 
+/**
+ * The settings tab: four scopes, each with its own commit.
+ *
+ * The old page flattened five different owners (this cell's pin, the machine
+ * default, the browser's theme, this session's prompt, the host process) into
+ * one column with a single footer that only committed the first of them. A
+ * scope answers "which file does this write, and who else does it affect",
+ * which is the one thing the controls cannot say about themselves; the topics
+ * inside them are already labelled by their own fields (ADR-0066).
+ */
 export function SettingsPane({
   config,
   catalog,
   theme,
+  restarting,
   onTheme,
   onSave,
   onFollowDefault,
   onSaveDefaults,
   onSavePort,
-  onTest,
   onRestart,
-  onReloadSystem,
   runningJobs
 }: {
   config?: Config;
   catalog?: Catalog;
   theme: Theme;
+  /** A restart is in flight; the whole host is about to be replaced. */
+  restarting?: boolean;
   onTheme: (theme: Theme) => void;
   onSave: (profile: ModelProfile) => Promise<ModelProfile>;
   onFollowDefault: () => Promise<ModelProfile>;
   onSaveDefaults: (defaults: Defaults) => Promise<void>;
   onSavePort: (port: number) => Promise<number>;
-  onTest: (profile: ModelProfile) => Promise<ModelTestResult>;
   onRestart: () => Promise<void>;
   /** Running background tasks that a restart would end. */
   runningJobs?: number;
-  onReloadSystem: () => Promise<{ changed: boolean }>;
 }) {
   const [draft, setDraft] = useState<ModelProfile | undefined>(config?.profile);
-  const [dirty, setDirty] = useState(false);
+  /** The reader has typed since the last commit; a config refresh must not wipe it. */
+  const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
   const [savingPort, setSavingPort] = useState(false);
   const [portDraft, setPortDraft] = useState("");
-  const [notice, setNotice] = useState<Notice | undefined>(undefined);
-  const [testedModels, setTestedModels] = useState<string[]>([]);
+  const [notices, setNotices] = useState<Partial<Record<Scope, Notice>>>({});
+  /** A destructive action asks in place, twice, instead of a native dialog. */
+  const [confirming, setConfirming] = useState<"default" | "follow" | undefined>(undefined);
+
+  const note = (scope: Scope, notice: Notice | undefined): void => {
+    setNotices((current) => ({ ...current, [scope]: notice }));
+  };
 
   useEffect(() => {
-    if (config === undefined) return;
-    setDraft((current) => (dirty ? current : config.profile));
-    // `dirty` is intentionally not a dependency: a config refresh must not
-    // overwrite an unsaved edit, but saving should move the draft forward.
-  }, [config]);
+    if (config === undefined || touched) return;
+    setDraft(config.profile);
+  }, [config, touched]);
 
   useEffect(() => {
     const current = config?.port ?? config?.actualPort;
@@ -90,25 +136,36 @@ export function SettingsPane({
   // A finished operation is news, not a permanent label: a stale "已保存" from
   // five minutes ago reads as if it just happened.
   useEffect(() => {
-    if (notice === undefined || notice.tone === "muted") return;
-    const timer = setTimeout(() => setNotice(undefined), 4000);
+    const live = Object.entries(notices).filter(
+      ([, notice]) => notice !== undefined && notice.tone !== "muted"
+    );
+    if (live.length === 0) return;
+    const timer = setTimeout(() => {
+      setNotices((current) => {
+        const next = { ...current };
+        for (const [scope, notice] of Object.entries(current)) {
+          if (notice !== undefined && notice.tone !== "muted") delete next[scope as Scope];
+        }
+        return next;
+      });
+    }, 4000);
     return () => clearTimeout(timer);
-  }, [notice]);
+  }, [notices]);
 
   const providers = catalog?.providers ?? [];
   const activeProvider = draft === undefined ? undefined : providers.find((entry) => entry.id === draft.provider);
   const activeModel = activeProvider?.models.find((entry) => entry.id === draft?.model);
   const supportsReasoning = activeModel?.reasoning !== false;
 
-  const modelOptions = useMemo(() => {
-    const fromCatalog = activeProvider?.models.map((entry) => entry.id) ?? [];
-    return Array.from(new Set([...fromCatalog, ...testedModels]));
-  }, [activeProvider, testedModels]);
+  const modelOptions = useMemo(
+    () => activeProvider?.models.map((entry) => entry.id) ?? [],
+    [activeProvider]
+  );
 
   const update = (patch: Partial<ModelProfile>): void => {
     setDraft((current) => (current === undefined ? current : { ...current, ...patch }));
-    setDirty(true);
-    setNotice(undefined);
+    setTouched(true);
+    note("cell", undefined);
   };
 
   /** Apply a catalog model's metadata; the profile stays editable afterwards. */
@@ -121,7 +178,7 @@ export function SettingsPane({
     maxOutputTokens: model.maxOutputTokens,
     inputModalities: model.inputModalities ?? ["text", "image"],
     ...(model.reasoning === false
-      ? { reasoning: "auto", reasoningEffort: undefined }
+      ? { reasoning: "auto" as const, reasoningEffort: undefined }
       : {})
   });
 
@@ -144,81 +201,56 @@ export function SettingsPane({
     update({ model: id });
   };
 
+  const dirty = touched && profileKey(draft) !== profileKey(config?.profile);
+
   const save = async (): Promise<void> => {
     if (draft === undefined || saving) return;
     setSaving(true);
-    setNotice({ text: "保存中…", tone: "muted" });
+    note("cell", { text: "保存中…", tone: "muted" });
     try {
       const next = await onSave(draft);
       setDraft(next);
-      setDirty(false);
-      setNotice({ text: "已保存，下一轮生效", tone: "ok" });
+      setTouched(false);
+      note("cell", { text: "已保存，下一轮生效", tone: "ok" });
     } catch (error) {
-      setNotice({ text: messageOf(error), tone: "warn" });
+      note("cell", { text: messageOf(error), tone: "warn" });
     } finally {
       setSaving(false);
     }
   };
 
-  const test = async (): Promise<void> => {
-    if (draft === undefined || testing) return;
-    setTesting(true);
-    setNotice({ text: "测试连接中…", tone: "muted" });
-    try {
-      const result = await onTest(draft);
-      if (result.models.length > 0) setTestedModels(result.models);
-      setNotice(
-        result.ok
-          ? {
-              text:
-                result.models.length === 0
-                  ? `连接正常${result.latencyMs === undefined ? "" : `（${result.latencyMs}ms）`}；端点未返回模型列表`
-                  : `连接正常${result.latencyMs === undefined ? "" : `（${result.latencyMs}ms）`}`,
-              tone: "ok"
-            }
-          : {
-              text:
-                result.error === "no_api_key"
-                  ? `缺少密钥${result.keyName === undefined ? "" : ` ${result.keyName}`}`
-                  : `连接失败：${result.error ?? "未知错误"}`,
-              tone: "warn"
-            }
-      );
-    } catch (error) {
-      setNotice({ text: `连接失败：${messageOf(error)}`, tone: "warn" });
-    } finally {
-      setTesting(false);
-    }
+  const discard = (): void => {
+    setDraft(config?.profile);
+    setTouched(false);
+    note("cell", undefined);
   };
 
   const followDefault = async (): Promise<void> => {
-    if (!window.confirm("恢复跟随本机默认？本 cell 的固定模型会被删除。")) return;
-    setNotice({ text: "恢复中…", tone: "muted" });
+    setConfirming(undefined);
+    note("machine", { text: "恢复中…", tone: "muted" });
     try {
       const next = await onFollowDefault();
       setDraft(next);
-      setDirty(false);
-      setNotice({ text: "已恢复跟随本机默认", tone: "ok" });
+      setTouched(false);
+      note("cell", { text: "已恢复跟随本机默认", tone: "ok" });
     } catch (error) {
-      setNotice({ text: messageOf(error), tone: "warn" });
+      note("machine", { text: messageOf(error), tone: "warn" });
     }
   };
 
   const setAsDefault = async (): Promise<void> => {
-    if (draft === undefined) return;
-    if (activeProvider === undefined || activeModel === undefined) {
-      setNotice({ text: "只有 models.json 里的服务/模型能设为本机默认", tone: "warn" });
-      return;
-    }
-    const thinkingLevel: ThinkingLevel =
-      draft.reasoning === "off" ? "off" : draft.reasoningEffort ?? "auto";
-    if (!window.confirm("把这组服务/模型/思考强度设为本机默认？会影响所有未固定的 cell。")) return;
-    setNotice({ text: "写入本机默认…", tone: "muted" });
+    if (draft === undefined || activeProvider === undefined || activeModel === undefined) return;
+    setConfirming(undefined);
+    note("machine", { text: "写入本机默认…", tone: "muted" });
     try {
-      await onSaveDefaults({ provider: draft.provider, model: draft.model, thinkingLevel });
-      setNotice({ text: "已设为本机默认", tone: "ok" });
+      await onSaveDefaults({
+        provider: draft.provider,
+        model: draft.model,
+        thinkingLevel: thinkingStopOf(draft)
+      });
+      note("machine", { text: "已设为本机默认", tone: "ok" });
     } catch (error) {
-      setNotice({ text: messageOf(error), tone: "warn" });
+      note("machine", { text: messageOf(error), tone: "warn" });
     }
   };
 
@@ -226,56 +258,69 @@ export function SettingsPane({
   // "restarting" phase and turns it into a reload prompt when a new process
   // answers. This pane only reports a request that could not be sent.
   const restart = async (): Promise<void> => {
+    note("host", { text: "已请求重启…", tone: "muted" });
     try {
       await onRestart();
     } catch (error) {
-      setNotice({ text: messageOf(error), tone: "warn" });
-    }
-  };
-
-  const reloadSystem = async (): Promise<void> => {
-    setNotice({ text: "重读项目指令中…", tone: "muted" });
-    try {
-      const result = await onReloadSystem();
-      setNotice({
-        text: result.changed ? "已重读，下一轮生效（这一轮会重读整段历史）" : "项目指令没有变化",
-        tone: result.changed ? "ok" : "muted"
-      });
-    } catch (error) {
-      setNotice({ text: messageOf(error), tone: "warn" });
+      note("host", { text: messageOf(error), tone: "warn" });
     }
   };
 
   const savePort = async (): Promise<void> => {
     if (savingPort) return;
     setSavingPort(true);
-    setNotice({ text: "保存端口中…", tone: "muted" });
+    note("host", { text: "保存端口中…", tone: "muted" });
     try {
       const port = await onSavePort(Number(portDraft));
       setPortDraft(String(port));
-      setNotice({ text: `已保存端口 ${port}，重启后生效`, tone: "ok" });
+      note("host", { text: `已保存端口 ${port}；重启后生效`, tone: "ok" });
     } catch (error) {
-      setNotice({ text: messageOf(error), tone: "warn" });
+      note("host", { text: messageOf(error), tone: "warn" });
     } finally {
       setSavingPort(false);
     }
   };
 
-  const portChanged = Number(portDraft) !== config?.port;
+  const portNumber = Number(portDraft);
+  const portValid = Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535;
+  const portChanged = portValid && portNumber !== config?.port;
 
   const profile = draft;
+  const defaults = config?.defaults;
+  /** Where a deleted pin would fall to — shown at the moment it matters. */
+  const fallback =
+    defaults === undefined
+      ? "官方端点"
+      : `本机默认（${defaults.provider} / ${defaults.model} · 思考 ${thinkingStopLabel(defaults.thinkingLevel)}）`;
   /** Omitted means the runtime assumes images work; the switch shows that. */
   const acceptsImages = profile?.inputModalities?.includes("image") ?? true;
-  const defaults = config?.defaults;
   const keyStale =
     profile?.apiKeyEnv !== undefined &&
     config?.key.name !== undefined &&
     profile.apiKeyEnv !== config.key.name;
+
+  const source = config?.modelSource;
+  const stop = thinkingStopOf(profile);
+  const catalogDrift =
+    activeProvider !== undefined && profile !== undefined
+      ? [
+          ...(profile.baseURL === activeProvider.baseURL ? [] : [{ field: "接口地址", value: activeProvider.baseURL, patch: { baseURL: activeProvider.baseURL } }]),
+          ...(profile.apiKeyEnv === activeProvider.apiKeyEnv
+            ? []
+            : [{ field: "密钥变量名", value: activeProvider.apiKeyEnv, patch: { apiKeyEnv: activeProvider.apiKeyEnv } }])
+        ]
+      : [];
+
   return (
     <div className="cell-settings">
       <div className="cell-settings-body">
-        <section className="cell-section">
-          <h2>模型</h2>
+        <section className="cell-scope">
+          <h2 className="cell-scope-head">
+            <span className="cell-scope-name">本 cell</span>
+            <span className="cell-scope-file">config.json</span>
+            {dirty ? <span className="cell-scope-dirty">未保存</span> : null}
+          </h2>
+
           {profile === undefined ? (
             <p className="cell-note">读取配置…</p>
           ) : (
@@ -284,14 +329,15 @@ export function SettingsPane({
                 <p className="cell-note cell-note-warn">模型不可用：{config.error}</p>
               )}
 
-              <p className="cell-note" data-tone={config?.modelSource === "code" ? "warn" : undefined}>
-                {config === undefined ? "" : SOURCE_LABELS[config.modelSource]}
-                {defaults === undefined
-                  ? "；没有本机默认，使用代码默认"
-                  : `；本机默认：${defaults.provider} / ${defaults.model}${
-                      defaults.thinkingLevel === undefined ? "" : ` / ${defaults.thinkingLevel}`
-                    }`}
-              </p>
+              {/* The one thing the form cannot say about itself: whether these
+                  values are a pin or a share. No values here — the fields below
+                  are the values. */}
+              {source === "cell" ? null : (
+                <p className="cell-state">
+                  <span className="cell-state-key">生效</span>
+                  {source === "code" ? "代码默认的官方端点（本机也没有默认）" : "本机默认（本 cell 没有固定）"}
+                </p>
+              )}
 
               <label className="cell-field">
                 <span>服务</span>
@@ -346,53 +392,25 @@ export function SettingsPane({
 
               <div className="cell-field">
                 <span>思考</span>
-                <div className="cell-segmented" role="radiogroup" aria-label="思考模式">
-                  {(Object.keys(REASONING_LABELS) as ReasoningMode[]).map((value) => (
+                <div className="cell-segmented" role="radiogroup" aria-label="思考" data-dense="true">
+                  {THINKING_STOPS.map((entry) => (
                     <button
-                      key={value}
+                      key={entry.id}
                       type="button"
                       role="radio"
-                      aria-checked={profile.reasoning === value}
-                      data-active={profile.reasoning === value}
+                      aria-checked={stop === entry.id}
+                      data-active={stop === entry.id}
                       disabled={!supportsReasoning}
-                      onClick={() =>
-                        update({
-                          reasoning: value,
-                          ...(value === "off" ? { reasoningEffort: undefined } : {})
-                        })
-                      }
+                      onClick={() => update(thinkingPatch(entry.id))}
                     >
-                      {REASONING_LABELS[value]}
+                      {entry.label}
                     </button>
                   ))}
                 </div>
-                {supportsReasoning ? null : <span className="cell-note">这个模型声明不支持思考。</span>}
+                {supportsReasoning ? null : (
+                  <span className="cell-note">这个模型声明不支持思考，保持当前值。</span>
+                )}
               </div>
-
-              {supportsReasoning && profile.reasoning !== "off" ? (
-                <label className="cell-field">
-                  <span>思考强度</span>
-                  <select
-                    aria-label="思考强度"
-                    value={profile.reasoningEffort ?? ""}
-                    onChange={(event) =>
-                      update({
-                        reasoningEffort:
-                          event.target.value === ""
-                            ? undefined
-                            : (event.target.value as ReasoningEffort)
-                      })
-                    }
-                  >
-                    <option value="">默认</option>
-                    {(Object.keys(EFFORT_LABELS) as ReasoningEffort[]).map((value) => (
-                      <option key={value} value={value}>
-                        {EFFORT_LABELS[value]}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : null}
 
               {/* A route that cannot see images must say so: otherwise the
                   picture is sent anyway and the model claims it never arrived. */}
@@ -501,25 +519,107 @@ export function SettingsPane({
                   />
                 </label>
                 <p className="cell-note">服务商不报告上下文容量，填了底栏才显示占用率。</p>
+                {/* Two ways into one object is why the override has to be visible. */}
+                {catalogDrift.map((drift) => (
+                  <p className="cell-note" key={drift.field}>
+                    {drift.field}覆盖了目录值 {drift.value}
+                    <button
+                      type="button"
+                      className="cell-link"
+                      onClick={() => update(drift.patch as Partial<ModelProfile>)}
+                    >
+                      回到目录值
+                    </button>
+                  </p>
+                ))}
               </details>
 
-              <div className="cell-inline-actions">
-                <button type="button" className="cell-button" onClick={() => void followDefault()}>
-                  恢复跟随本机
-                </button>
-                <button type="button" className="cell-button" onClick={() => void setAsDefault()}>
-                  设为本机默认…
-                </button>
+              {confirming === "follow" ? (
+                <div className="cell-scope-actions">
+                  <span className="cell-note">删除本 cell 固定的模型，改为跟随{fallback}？</span>
+                  <button
+                    type="button"
+                    className="cell-button cell-button-primary"
+                    onClick={() => void followDefault()}
+                  >
+                    确认
+                  </button>
+                  <button type="button" className="cell-button" onClick={() => setConfirming(undefined)}>
+                    取消
+                  </button>
+                </div>
+              ) : (
+                <div className="cell-scope-actions">
+                  <button
+                    type="button"
+                    className="cell-button cell-button-primary"
+                    onClick={() => void save()}
+                    disabled={saving || !dirty}
+                  >
+                    保存
+                  </button>
+                  <button type="button" className="cell-button" onClick={discard} disabled={!dirty}>
+                    放弃修改
+                  </button>
+                  {/* Deleting a pin writes config.json, so it belongs to this scope. */}
+                  {source === "cell" ? (
+                    <button
+                      type="button"
+                      className="cell-button"
+                      onClick={() => setConfirming("follow")}
+                    >
+                      删除固定，跟随本机…
+                    </button>
+                  ) : null}
+                  <Status notice={notices.cell} />
+                </div>
+              )}
+
+              {/* Writing the machine default is the one action here that reaches
+                  past this cell; the line stays because the reader cannot see
+                  from the controls who else it touches. */}
+              <div className="cell-owner-split">
+                {confirming === "default" ? (
+                  <div className="cell-scope-actions">
+                    <span className="cell-note">
+                      {activeProvider === undefined || activeModel === undefined
+                        ? "只有 models.json 里的服务/模型能写成本机默认。"
+                        : `写 ${activeProvider.name ?? activeProvider.id} / ${profile.model} · 思考 ${thinkingStopLabel(stop)}？会影响所有没固定模型的 cell。`}
+                    </span>
+                    <button
+                      type="button"
+                      className="cell-button cell-button-primary"
+                      onClick={() => void setAsDefault()}
+                      disabled={activeProvider === undefined || activeModel === undefined}
+                    >
+                      确认
+                    </button>
+                    <button type="button" className="cell-button" onClick={() => setConfirming(undefined)}>
+                      取消
+                    </button>
+                  </div>
+                ) : (
+                  <div className="cell-scope-actions">
+                    <button
+                      type="button"
+                      className="cell-button"
+                      onClick={() => setConfirming("default")}
+                    >
+                      写成本机默认…
+                    </button>
+                    <Status notice={notices.machine} />
+                  </div>
+                )}
               </div>
-              <p className="cell-note">
-                本机默认只写服务/模型/思考强度；地址与密钥变量以 models.json 为准。
-              </p>
             </>
           )}
         </section>
 
-        <section className="cell-section">
-          <h2>外观</h2>
+        <section className="cell-scope">
+          <h2 className="cell-scope-head">
+            <span className="cell-scope-name">外观</span>
+            <span className="cell-scope-file">这个浏览器</span>
+          </h2>
           <div className="cell-segmented" role="radiogroup" aria-label="主题">
             <button
               type="button"
@@ -542,8 +642,12 @@ export function SettingsPane({
           </div>
         </section>
 
-        <section className="cell-section">
-          <h2>运行</h2>
+        <section className="cell-scope">
+          <h2 className="cell-scope-head">
+            <span className="cell-scope-name">宿主</span>
+            <span className="cell-scope-file">这个进程</span>
+          </h2>
+
           <label className="cell-field">
             <span>启动端口</span>
             <input
@@ -554,72 +658,56 @@ export function SettingsPane({
               step={1}
               placeholder="自动"
               value={portDraft}
-              onChange={(event) => setPortDraft(event.target.value)}
+              onChange={(event) => {
+                setPortDraft(event.target.value);
+                note("host", undefined);
+              }}
             />
           </label>
           <p className="cell-note">
-            {config?.actualPort === undefined ? "" : `当前运行在 ${config.actualPort}；`}保存后重启生效。
+            {config?.actualPort === undefined ? "" : `当前运行在 ${config.actualPort}。`}
+            {portValid ? "保存后要重启才换过来。" : "端口要是 1…65535 的整数。"}
           </p>
-          <button
-            type="button"
-            className="cell-button"
-            onClick={() => void savePort()}
-            disabled={savingPort || !portChanged || Number(portDraft) < 1}
-          >
-            保存端口
-          </button>
-        </section>
 
-        <section className="cell-section">
-          <h2>项目指令</h2>
-          <p className="cell-note">
-            {config?.system?.frozenAt === undefined
-              ? "本会话还没有固定提示词；下一轮开始时固定。"
-              : `本会话沿用开始时固定的 AGENTS.md（${new Date(config.system.frozenAt).toISOString().slice(0, 16).replace("T", " ")} UTC）。`}
-            {config?.system?.stale === true ? " 磁盘上的 AGENTS.md 已经改动。" : ""}
-          </p>
-          <button type="button" className="cell-button" onClick={() => void reloadSystem()}>
-            重读项目指令
-          </button>
-          <p className="cell-note">替换本会话的提示词快照；下一轮会重读整段历史，缓存失效一次。</p>
-        </section>
+          <div className="cell-scope-actions">
+            <button
+              type="button"
+              className="cell-button"
+              onClick={() => void savePort()}
+              disabled={savingPort || !portChanged}
+            >
+              保存端口
+            </button>
+          </div>
 
-        <section className="cell-section">
-          <h2>重启</h2>
-          <button type="button" className="cell-button" onClick={() => void restart()}>
-            重启并重建
-          </button>
+          <div className="cell-scope-actions">
+            <button
+              type="button"
+              className="cell-button"
+              onClick={() => void restart()}
+              disabled={restarting === true}
+            >
+              {restarting === true ? "重启中…" : "重启并重建"}
+            </button>
+            <Status notice={notices.host} />
+          </div>
           <p className="cell-note">
-            启动器重建产物并自己起下一代；完成后浮层顶部会提示刷新。
+            重建产物并起下一代；完成后浮层顶部会提示刷新。
             {runningJobs !== undefined && runningJobs > 0
-              ? ` 重启会结束 ${runningJobs} 个正在运行的后台任务。`
+              ? ` 会结束 ${runningJobs} 个正在运行的后台任务。`
               : ""}
           </p>
         </section>
       </div>
-
-      <footer className="cell-settings-actions">
-        <button
-          type="button"
-          className="cell-button cell-button-primary"
-          onClick={() => void save()}
-          disabled={profile === undefined || saving || !dirty}
-        >
-          保存
-        </button>
-        <button
-          type="button"
-          className="cell-button"
-          onClick={() => void test()}
-          disabled={profile === undefined || testing}
-        >
-          测试连接
-        </button>
-        <span className="cell-status" data-tone={notice?.tone ?? "muted"} aria-live="polite">
-          {notice?.text ?? ""}
-        </span>
-      </footer>
     </div>
+  );
+}
+
+function Status({ notice }: { notice?: Notice }) {
+  return (
+    <span className="cell-status" data-tone={notice?.tone ?? "muted"} aria-live="polite">
+      {notice?.text ?? ""}
+    </span>
   );
 }
 

@@ -32,6 +32,66 @@ describe("projectConversation", () => {
     expect(messages[4]).toEqual({ role: "user", text: "（运行时通知）未生效：syntax" });
   });
 
+  it("projects a context block verbatim, tags and all", () => {
+    const block = `<softlet:project_instructions>\n以下是本会话的最新一份；与更早的同名内容冲突时，以此为准。\n房子规矩\n</softlet:project_instructions>`;
+    const messages = projectConversation([
+      record("message/context", { block: "project_instructions", text: block }),
+      record("message/user", { text: "加一个按钮" })
+    ]);
+    expect(messages).toEqual([
+      { role: "user", text: block },
+      { role: "user", text: "加一个按钮" }
+    ]);
+  });
+
+  it("wraps a steering message in the block the prompt names", () => {
+    const messages = projectConversation([
+      record("message/user", { text: "改页脚" }),
+      record("message/user", { text: "顺便把标题也改了", steer: true, turnId: "turn-1" })
+    ]);
+    expect(messages[0]).toEqual({ role: "user", text: "改页脚" });
+    expect(messages[1]).toEqual({
+      role: "user",
+      text: "<softlet:interjection>\n顺便把标题也改了\n</softlet:interjection>"
+    });
+  });
+
+  it("puts a carried sentence where the request took it, not where it was written", () => {
+    // The reader typed while the tool was running: the log keeps the writing
+    // moment, the request carried it after the results. The model must read the
+    // past it actually had, in the order it actually had it.
+    const typed = record("message/user", { text: "顺便把标题也改了", steer: true, turnId: "turn-1" });
+    const messages = projectConversation([
+      record("message/user", { text: "改页脚" }),
+      record("message/assistant", { text: "先看文件", toolCalls: [{ id: "call_1", name: "read", arguments: {} }] }),
+      typed,
+      record("message/tool", { toolCallId: "call_1", name: "read", text: "旧页脚" }),
+      record("turn/request", { turnId: "turn-1", seqs: [typed.seq] }),
+      record("message/assistant", { text: "改好了" })
+    ]);
+    expect(messages.map((message) => message.role)).toEqual(["user", "assistant", "tool", "user", "assistant"]);
+    expect(messages[3]).toEqual({
+      role: "user",
+      text: "<softlet:interjection>\n顺便把标题也改了\n</softlet:interjection>"
+    });
+  });
+
+  it("leaves a sentence no request carried where it was written", () => {
+    const typed = record("message/user", { text: "简单一点", steer: true, turnId: "turn-1" });
+    const messages = projectConversation([
+      record("message/user", { text: "第一条 adr 是什么？" }),
+      typed,
+      record("turn/request", { turnId: "turn-1", seqs: [] }),
+      record("message/assistant", { text: "第一条是 ADR-0001…" })
+    ]);
+    expect(messages.map((message) => message.role)).toEqual(["user", "user", "assistant"]);
+    expect(messages[1]?.text).toContain("简单一点");
+  });
+
+  it("drops a context block with no text", () => {
+    expect(projectConversation([record("message/context", { block: "cell_identity", text: "" })])).toEqual([]);
+  });
+
   it("keeps a tool call whose result never landed, marked unknown", () => {
     const messages = projectConversation([
       record("message/user", { text: "改" }),

@@ -7,6 +7,43 @@ function record(type: string, data: Record<string, unknown>, seq: number, time =
 }
 
 describe("history projection", () => {
+  it("tells a sentence a request carried from one it never read", () => {
+    const items = historyItems([
+      record("turn/user", { text: "第一条 adr 是什么？" }, 1),
+      record("message/user", { text: "简单一点", steer: true }, 2),
+      record("message/user", { text: "顺便列个标题", steer: true }, 3),
+      record("turn/request", { turnId: "t1", seqs: [3] }, 4),
+      record("message/assistant", { text: "第一条是 ADR-0001" }, 5)
+    ]);
+    const steered = items.filter((item) => item.kind === "user" && item.steered === true);
+    expect(steered.map((item) => [item.text, item.read])).toEqual([
+      ["简单一点", false],
+      ["顺便列个标题", true]
+    ]);
+  });
+
+  it("tells an unread session apart from an old log", () => {
+    // The record is written on every request, empty list included, so its mere
+    // presence means "this host reports what it read". Without that, a session
+    // whose every sentence went unread would look like a log from before the
+    // record existed, and its sentences would be claimed as read.
+    const items = historyItems([
+      record("turn/user", { text: "第一条 adr 是什么？" }, 1),
+      record("message/user", { text: "简单一点", steer: true }, 2),
+      record("turn/request", { turnId: "t1", seqs: [] }, 3)
+    ]);
+    expect(items[1]).toMatchObject({ kind: "user", steered: true, read: false });
+  });
+
+  it("claims nothing when the log predates the record that answers it", () => {
+    const items = historyItems([
+      record("turn/user", { text: "改一下" }, 1),
+      record("message/user", { text: "顺便改标题", steer: true }, 2)
+    ]);
+    expect(items[1]).toMatchObject({ kind: "user", steered: true });
+    expect(items[1]).not.toHaveProperty("read");
+  });
+
   it("concatenates streaming drafts until the message lands", () => {
     const items = historyItems([
       record("turn/user", { text: "写个 ping" }, 1),
@@ -18,6 +55,72 @@ describe("history projection", () => {
 
     expect(items.map((item) => item.kind)).toEqual(["user", "assistant", "tool", "tool"]);
     expect(items[1]).toMatchObject({ kind: "assistant", text: "先看一下结构", draft: true });
+  });
+
+  it("shows every context block, loaded or replaced", () => {
+    const items = historyItems([
+      record(
+        "message/context",
+        { block: "project_instructions", text: "<softlet:project_instructions>旧</softlet:project_instructions>", mode: "load" },
+        1
+      ),
+      record(
+        "message/context",
+        { block: "project_instructions", text: '<softlet:update kind="project_instructions">新</softlet:update>', mode: "update" },
+        2
+      )
+    ]);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({
+      kind: "context",
+      block: "project_instructions",
+      label: "项目约定",
+      mode: "load",
+      text: "<softlet:project_instructions>旧</softlet:project_instructions>"
+    });
+    expect(items[1]).toMatchObject({ kind: "context", mode: "update" });
+  });
+
+  it("puts the frozen system prompt first, whatever the log order", () => {
+    const items = historyItems([
+      record("turn/start", { turnId: "t1", text: "嗨" }, 1),
+      record("turn/user", { text: "嗨" }, 2),
+      record("session/prompt", { text: "元规则", hash: "sha256:x" }, 3)
+    ]);
+    expect(items[0]).toMatchObject({ kind: "context", block: "system_prompt", title: "系统提示词", text: "元规则" });
+    expect(items[1]).toMatchObject({ kind: "user", text: "嗨" });
+  });
+
+  it("shows only the newest prompt snapshot", () => {
+    const items = historyItems([
+      record("session/prompt", { text: "旧", hash: "sha256:1" }, 1),
+      record("session/prompt", { text: "新", hash: "sha256:2" }, 2)
+    ]);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ text: "新" });
+  });
+
+  it("keeps the name change a tool catalog replacement carries", () => {
+    const items = historyItems([
+      record(
+        "message/context",
+        {
+          block: "tool_catalog",
+          text: '<softlet:update kind="tool_catalog">目录</softlet:update>',
+          mode: "update",
+          change: { added: ["browser"], removed: ["edit"] }
+        },
+        1
+      )
+    ]);
+    expect(items[0]).toMatchObject({ kind: "context", change: { added: ["browser"], removed: ["edit"] } });
+  });
+
+  it("shows a job event as its own context row", () => {
+    const items = historyItems([
+      record("message/context", { block: "job", text: '<softlet:event kind="job">x</softlet:event>', mode: "event" }, 1)
+    ]);
+    expect(items[0]).toMatchObject({ kind: "context", block: "job", label: "后台任务", mode: "event" });
   });
 
   it("keeps thinking before the text it belongs to", () => {

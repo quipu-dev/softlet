@@ -17,6 +17,37 @@ import { Row } from "./Row.js";
 const GLYPH = { running: "◌", ok: "✓", failed: "✗" } as const;
 
 /** Running turns stay open; a completed turn folds back to its summary line. */
+/** What the turn shows, grouped for rendering: process blocks, sentences, answers. */
+type Group =
+  | { kind: "rows"; rows: ProcessRow[] }
+  | { kind: "said"; text: string }
+  | { kind: "answer"; block: { text: string; time?: number; draft?: boolean; resumed?: boolean } };
+
+/**
+ * Consecutive rows collect into one process block; any bubble — the model
+ * saying something mid-turn, or the reader interrupting — ends that block and
+ * the next stretch of work opens a new one. One rule for both voices, so the
+ * transcript never has to guess where a sentence belongs, and words that were
+ * a bubble while streaming stay a bubble afterwards.
+ */
+function groupsOf(turn: Turn): Group[] {
+  const groups: Group[] = [];
+  for (const piece of turn.pieces) {
+    if (piece.kind === "answer") {
+      groups.push({ kind: "answer", block: piece.block });
+      continue;
+    }
+    if (piece.kind === "said") {
+      groups.push({ kind: "said", text: piece.text });
+      continue;
+    }
+    const tail = groups.at(-1);
+    if (tail?.kind === "rows") tail.rows.push(piece.row);
+    else groups.push({ kind: "rows", rows: [piece.row] });
+  }
+  return groups;
+}
+
 export function TurnView({
   turn,
   working = false,
@@ -33,20 +64,14 @@ export function TurnView({
   /** Open a background job in the jobs tab. */
   onOpenJob?: (id: string) => void;
 }) {
-  const [open, setOpen] = useState(turn.running);
-  const anchor = useCollapseAnchor(open);
-  const wasRunning = useRef(turn.running);
-  /** An opening turn has no rows yet; the clock still needs a home. */
-  const process = turn.rows.length > 0 || working;
-
-  useEffect(() => {
-    if (wasRunning.current !== turn.running) setOpen(turn.running);
-    wasRunning.current = turn.running;
-  }, [turn.running]);
-
-  // Reasoning stays inside the process rows, interleaved with tool calls in the
-  // order they happened; `history` re-projects it so it is still there after
-  // the turn ends, when this block is folded rather than gone.
+  const groups = groupsOf(turn);
+  const lastRows = groups.reduce((at, group, index) => (group.kind === "rows" ? index : at), -1);
+  // The clock belongs under the work that is still happening: inside the last
+  // process block when that block is the last thing on screen, otherwise as its
+  // own line beneath the bubble that follows it. A turn that has only spoken so
+  // far has no process area at all — no empty header, just the clock.
+  const clockBelow = working && (groups.length === 0 || lastRows !== groups.length - 1);
+  let block = 0;
 
   return (
     <section className="turn" data-status={turn.status}>
@@ -73,63 +98,68 @@ export function TurnView({
         </div>
       )}
 
-      {process ? (
-        <div className="turn-process" data-open={open || undefined} data-status={turn.status}>
-          <button
-            type="button"
-            ref={anchor.head}
-            className="turn-head"
-            aria-expanded={open}
-            onClick={() => {
-              anchor.fold();
-              setOpen((value) => !value);
-            }}
-          >
-            <span className="turn-state" data-status={turn.status} />
-            <span className="turn-label">{turnLabel(turn)}</span>
-            <span className="turn-chevron" data-open={open || undefined}>
-              ⌄
-            </span>
-          </button>
-          {open && turn.rows.length > 0 ? (
-            <div className="turn-rows">
-              {turn.rows.map((row, index) => (
-                <ProcessRowView key={index} row={row} onOpenJob={onOpenJob} />
-              ))}
+      {groups.map((group, index) => {
+        if (group.kind === "answer") {
+          const answer = group.block;
+          return (
+            <div className="msg assistant" key={`answer-${index}`}>
+              {/* The two halves of a resumed answer stay separate; one small
+                  mark says where the interruption happened. */}
+              {answer.draft === true && !turn.running ? <div className="msg-tag">⏸ 中断于此</div> : null}
+              {answer.resumed === true ? <div className="msg-tag">↳ 续写</div> : null}
+              <div className="msg-text">
+                <Markdown text={answer.text} />
+              </div>
+              <div className="msg-foot">
+                {/* A running answer has no completion time yet; the clock
+                    appears once the turn is over and the host has recorded it. */}
+                {!turn.running && answer.time !== undefined ? (
+                  <time
+                    className="msg-time"
+                    dateTime={new Date(answer.time).toISOString()}
+                    title={new Date(answer.time).toLocaleString()}
+                  >
+                    {new Date(answer.time).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
+                  </time>
+                ) : null}
+                <CopyButton text={answer.text} />
+              </div>
             </div>
-          ) : null}
-          {working ? <RunningClock startedAt={turn.startedAt} /> : null}
-        </div>
-      ) : null}
+          );
+        }
+        if (group.kind === "said") {
+          return (
+            <div className="msg user" key={`said-${index}`}>
+              <div className="msg-tag">插话</div>
+              <span>{group.text}</span>
+            </div>
+          );
+        }
+        const first = block === 0;
+        block += 1;
+        return (
+          <ProcessBlock
+            key={`block-${index}`}
+            turn={turn}
+            rows={group.rows}
+            first={first}
+            clock={working && index === lastRows}
+            onOpenJob={onOpenJob}
+          />
+        );
+      })}
 
-      {turn.answer.map((answer, index) => (
-        <div
-          className="msg assistant"
-          key={`answer-${index}`}
-        >
-          {/* The two halves of a resumed answer stay separate; one small mark
-              says where the interruption happened. */}
-          {answer.draft === true && !turn.running ? <div className="msg-tag">⏸ 中断于此</div> : null}
-          {answer.resumed === true ? <div className="msg-tag">↳ 续写</div> : null}
-          <div className="msg-text">
-            <Markdown text={answer.text} />
-          </div>
-          <div className="msg-foot">
-            {/* A running answer has no completion time yet; the clock appears
-                once the turn is over and the host has recorded the message. */}
-            {!turn.running && answer.time !== undefined ? (
-              <time
-                className="msg-time"
-                dateTime={new Date(answer.time).toISOString()}
-                title={new Date(answer.time).toLocaleString()}
-              >
-                {new Date(answer.time).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })}
-              </time>
-            ) : null}
-            <CopyButton text={answer.text} />
-          </div>
+      {/* Delivered, never read: the model had already started answering when
+          this arrived, so it belongs under the answer rather than inside the
+          work it did not influence. */}
+      {turn.unread.map((said, index) => (
+        <div className="msg user" key={`unread-${index}`}>
+          <div className="msg-tag">插话 · 本轮未读到</div>
+          <span>{said.text}</span>
         </div>
       ))}
+
+      {clockBelow ? <RunningClock startedAt={turn.startedAt} /> : null}
 
       {resumable === true && onResume !== undefined ? (
         <button type="button" className="turn-resume" onClick={onResume}>
@@ -137,6 +167,93 @@ export function TurnView({
         </button>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * One process block. The first carries the turn's state, duration and size of
+ * the work; a block opened by an interjection says only 「继续」 — the numbers
+ * belong to the turn, not to a stretch of it.
+ */
+function ProcessBlock({
+  turn,
+  rows,
+  first,
+  clock = false,
+  onOpenJob
+}: {
+  turn: Turn;
+  rows: ProcessRow[];
+  first: boolean;
+  clock?: boolean;
+  onOpenJob?: (id: string) => void;
+}) {
+  const [open, setOpen] = useState(turn.running);
+  const anchor = useCollapseAnchor(open);
+  const wasRunning = useRef(turn.running);
+
+  useEffect(() => {
+    if (wasRunning.current !== turn.running) setOpen(turn.running);
+    wasRunning.current = turn.running;
+  }, [turn.running]);
+
+  const label = first ? (turn.loadOnly ? `上下文装载 · ${rows.length} 块` : turnLabel(turn)) : "继续";
+
+  return (
+    <div className="turn-process" data-open={open || undefined} data-status={turn.status}>
+      <button
+        type="button"
+        ref={anchor.head}
+        className="turn-head"
+        aria-expanded={open}
+        onClick={() => {
+          anchor.take();
+          setOpen((value) => !value);
+        }}
+      >
+        {/* A turn that only carries the loaded context has no run to report:
+            no status dot, no duration, no step count. */}
+        {first && !turn.loadOnly ? <span className="turn-state" data-status={turn.status} /> : null}
+        <span className="turn-label">{label}</span>
+        <span className="turn-chevron" data-open={open || undefined}>
+          ⌄
+        </span>
+      </button>
+      {open && rows.length > 0 ? (
+        <div className="turn-rows">
+          {rows.map((row, index) => (
+            <ProcessRowView key={index} row={row} onOpenJob={onOpenJob} />
+          ))}
+        </div>
+      ) : null}
+      {clock ? <RunningClock startedAt={turn.startedAt} /> : null}
+    </div>
+  );
+}
+
+/**
+ * One context block the model read: what it is, and the exact text that was
+ * sent. Always visible — it is not process chatter to fold away.
+ */
+function ContextRowView({ row }: { row: Extract<ProcessRow, { kind: "context" }> }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <Row
+      icon="▤"
+      tone="think"
+      title={row.title}
+      summary={row.summary}
+      meta={
+        row.time === undefined
+          ? undefined
+          : new Date(row.time).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+      }
+      expandable
+      open={open}
+      onToggle={() => setOpen((value) => !value)}
+    >
+      <pre className="context-text">{row.text}</pre>
+    </Row>
   );
 }
 
@@ -174,7 +291,9 @@ function ProcessRowView({ row, onOpenJob }: { row: ProcessRow; onOpenJob?: (id: 
   const [open, setOpen] = useState(false);
 
   if (row.kind === "notice") return <p className="msg notice">{row.text}</p>;
-  if (row.kind === "narration") return <p className="turn-narration">{row.text}</p>;
+
+  if (row.kind === "context") return <ContextRowView row={row} />;
+
 
   if (row.kind === "thinking") {
     return (

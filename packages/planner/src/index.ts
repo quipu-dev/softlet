@@ -2,6 +2,7 @@ export {
   createConversationPlanner,
   createDeepSeekConversationPlanner,
   imageRefOf,
+  interjectionText,
   omittedImageText,
   toModelMessages,
   type ConversationMessage,

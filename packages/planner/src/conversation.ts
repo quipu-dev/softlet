@@ -79,6 +79,19 @@ export function omittedImageText(ref: ImageRef): string {
   return `[图片已省略：当前模型不接收图片（${ref.mediaType}，${ref.width}×${ref.height}）]`;
 }
 
+/**
+ * A message the reader typed while the turn was running.
+ *
+ * It is a user message, and the model must read it as one — but it arrives in
+ * the middle of a turn, not at its start, so it carries a named block the
+ * system prompt's reading rule names (ADR-0062). Both the live path (the
+ * planner appends it before a request) and the replay path (the projection
+ * wraps the logged record) use this one shape.
+ */
+export function interjectionText(text: string): string {
+  return `<softlet:interjection>\n${text}\n</softlet:interjection>`;
+}
+
 type RequestFilePart = { type: "file"; mediaType: string; data: { type: "data"; data: Uint8Array<ArrayBuffer> } };
 
 function filePart(ref: ImageRef, options: MessageOptions): RequestFilePart | undefined {
@@ -191,6 +204,11 @@ export type ConversationPlannerOptions = {
    * host appends the runtime notice to the history itself.
    */
   resume?: boolean;
+  /**
+   * Messages delivered while the run is in flight (a reader typing mid-turn),
+   * read once before every request. Empty or absent means nothing was said.
+   */
+  inbox?: () => Array<{ kind?: "steer" | "context" | "event"; text: string; images?: ImageRef[] }>;
 };
 
 /** The image a tool result points at, when it points at one. */
@@ -299,6 +317,18 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
       userAdded = true;
     }
     appendToolResults(context);
+    // Steering and block updates are claimed here, after the tool results they
+    // follow in the log and before the request that will carry them. Claiming
+    // once is what keeps a retried request from sending the same thing twice.
+    // Only something a person said gets the interjection wrapper: a block
+    // already carries its own tags, and nesting them would say the reader wrote
+    // it.
+    for (const message of options.inbox?.() ?? []) {
+      // Only a person's words get the wrapper; a block or an event already
+      // carries its own tags.
+      const spoken = message.kind === undefined || message.kind === "steer";
+      messages.push(userMessage(spoken ? interjectionText(message.text) : message.text, message.images, options));
+    }
 
     const thinking = options.reasoning === "on"
       ? "enabled"
@@ -565,6 +595,7 @@ export type DeepSeekConversationPlannerOptions = {
   resolveImage?: ImageResolver;
   promptImages?: ImageRef[];
   resume?: boolean;
+  inbox?: () => Array<{ kind?: "steer" | "context" | "event"; text: string; images?: ImageRef[] }>;
 };
 
 /** Convenience factory so the cell does not import the provider package. */
@@ -585,6 +616,7 @@ export function createDeepSeekConversationPlanner(options: DeepSeekConversationP
     ...(options.vision === undefined ? {} : { vision: options.vision }),
     ...(options.resolveImage === undefined ? {} : { resolveImage: options.resolveImage }),
     ...(options.promptImages === undefined ? {} : { promptImages: options.promptImages }),
-    ...(options.resume === undefined ? {} : { resume: options.resume })
+    ...(options.resume === undefined ? {} : { resume: options.resume }),
+    ...(options.inbox === undefined ? {} : { inbox: options.inbox })
   });
 }

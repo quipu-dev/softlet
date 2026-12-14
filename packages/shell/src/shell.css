@@ -209,7 +209,10 @@
   gap: 18px;
 }
 
-.cell-section {
+/* One scope per section: a line between, and a heading that names the file the
+   controls write. The heading does not restate what the controls are — a port
+   field already says "port" — it says who else is affected. */
+.cell-scope {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -217,15 +220,78 @@
   border-top: 1px solid var(--line);
 }
 
-.cell-section:first-child { padding-top: 0; border-top: 0; }
+.cell-scope:first-child { padding-top: 0; border-top: 0; }
 
-.cell-section h2 {
+.cell-scope-head {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
   margin: 0;
-  color: var(--muted);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+}
+
+.cell-scope-name { color: var(--fg); }
+
+.cell-scope-file {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.cell-scope-dirty {
+  margin-left: auto;
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.cell-scope-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* One line of state, and only when the form is not the answer: it says which
+   layer is in force, never the values — those are the fields below. */
+.cell-state {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  color: var(--fg);
+  font-size: 12px;
+}
+
+.cell-state-key {
+  flex: none;
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+}
+
+/* The one action in this section that reaches past the cell: same section, own
+   owner. A dashed line splits it off without inventing a second card. */
+.cell-owner-split {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+
+.cell-link {
+  padding: 0;
+  margin-left: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  text-decoration: underline;
 }
 
 .cell-field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
@@ -261,6 +327,8 @@
   cursor: pointer;
 }
 
+.cell-segmented[data-dense="true"] button { padding: 0 6px; }
+
 .cell-segmented button:hover { color: var(--fg); }
 
 .cell-segmented button[data-active="true"] {
@@ -288,18 +356,7 @@
 .cell-note { margin: 0; color: var(--muted); font-size: 12px; }
 .cell-note[data-tone="warn"] { color: var(--warn); }
 
-.cell-inline-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .cell-note-warn { color: var(--warn); }
-
-.cell-settings-actions {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 14px;
-  border-top: 1px solid var(--line);
-  background: var(--card);
-}
 
 .cell-button {
   height: 30px;
@@ -329,6 +386,8 @@
   font-size: 12px;
   text-align: right;
 }
+
+.cell-status:empty { min-height: 0; }
 
 .cell-status[data-tone="ok"] { color: var(--ok); }
 .cell-status[data-tone="warn"] { color: var(--warn); }
@@ -594,6 +653,28 @@
   line-height: 1;
 }
 
+/* A sentence said mid-turn that the host has not confirmed yet: an ordinary
+   user bubble, stacked under the transcript, saying what it is waiting for. */
+.msg-tag[data-state="sending"] { color: var(--accent); }
+.msg-tag[data-state="failed"] { color: var(--warn); }
+.msg-tag[data-state="unconfirmed"] { color: var(--warn); font-style: italic; }
+
+.outbox { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+
+.outbox-retry {
+  padding: 2px 9px;
+  border: 1px dashed var(--line);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.outbox-retry:hover { color: var(--fg); border-color: var(--muted); }
+.outbox-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 .msg-copy {
   padding: 0;
   border: 0;
@@ -630,7 +711,17 @@
 
 .error { margin: 0 14px 8px; color: var(--warn); font-size: 13px; }
 
-.composer { display: flex; gap: 8px; padding: 10px 12px 14px; border-top: 1px solid var(--line); }
+.composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 12px 14px;
+  border-top: 1px solid var(--line);
+}
+
+/* Two stacked actions with one fixed width: swapping the label between 发送 and
+   插话 does not resize the column, and 停止 stays in place while idle. */
+.composer-actions { flex: none; display: flex; flex-direction: column; gap: 6px; width: 88px; }
 
 .composer-attachments {
   display: flex;
@@ -665,6 +756,19 @@
 .composer-note { color: var(--muted); font-size: 12px; }
 .composer-note.warn { color: var(--warn); }
 
+/* The raw block a context row opens onto: exactly what the model read. */
+.context-text {
+  margin: 0;
+  max-height: 320px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
 .msg-images { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .msg-image {
   max-width: 180px;
@@ -685,12 +789,12 @@
 }
 
 .composer button {
-  align-self: flex-end;
+  width: 100%;
   border: 1px solid var(--line);
   background: var(--accent);
   color: var(--accent-fg);
   border-radius: 8px;
-  padding: 8px 14px;
+  padding: 7px 10px;
   cursor: pointer;
   font: inherit;
 }
@@ -775,6 +879,17 @@
   white-space: nowrap;
 }
 .session-menu-ask { margin: 2px 8px 6px; color: var(--fg); font-size: 13px; line-height: 1.45; }
+.session-menu-input {
+  margin: 0 0 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}
+.session-menu-input:focus { outline: none; border-color: var(--accent); }
 .session-menu-row { display: flex; gap: 6px; }
 .session-menu-row .session-menu-item { flex: 1; text-align: center; }
 .session-menu-item { padding: 6px 8px; border-radius: 6px; font-size: 13px; }
@@ -843,7 +958,6 @@
   gap: 2px;
 }
 
-.turn-narration { margin: 2px 0; color: var(--muted); font-size: 13px; white-space: pre-wrap; }
 .turn-usage { margin: 0; color: var(--muted); font-size: 12px; }
 
 /* The live clock under the process rows; it exists only while the turn runs. */
@@ -887,7 +1001,6 @@
   overflow: hidden;
 }
 
-.row-head[aria-expanded="false"] { cursor: default; }
 .row-head:hover { color: var(--fg); }
 
 /* The innermost open block owns the pinned band: a row header ranks above the

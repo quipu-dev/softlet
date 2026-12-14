@@ -27,7 +27,7 @@ import { parseModelProfile } from "@softlet/planner";
 import type { JsonObject } from "@softlet/kernel";
 import { historyItems } from "./history.js";
 import { JobService, type JobSummary } from "./jobs.js";
-import { listModels, parsePort, readManifest, type CellManifest } from "./models.js";
+import { parsePort, readManifest, type CellManifest } from "./models.js";
 import {
   clearConfigModel,
   configPath,
@@ -74,11 +74,10 @@ import {
   type RestartTurnRef
 } from "./restart.js";
 import { trailingDraft } from "./conversation.js";
+import { SessionInbox } from "./inbox.js";
 import { buildContract } from "./contract.js";
 import { CELL_TOOL_NAMES, SHELL_FOREGROUND_SECONDS, type ApplyResult } from "./tools.js";
 import { createAttachmentStore } from "./attachments.js";
-import { buildSystemPrompt } from "./prompt.js";
-import { frozenPrompt, hashPrompt, reloadPrompt } from "./prompt-snapshot.js";
 
 // The launcher exports this; `pnpm dev` runs from the cell root, which is the
 // same thing.
@@ -101,7 +100,56 @@ const dataDir = process.env.SOFTLET_HOME ?? join(CELL_ROOT, manifest.data ?? "da
 /** Pictures the model has seen live here, immutably; `data/` is the cell's memory. */
 const attachments = createAttachmentStore(dataDir);
 /** Processes outlive turns and belong to the host, not to one run. */
-const jobs = new JobService({ root: CELL_ROOT });
+const jobs = new JobService({ root: CELL_ROOT, onSettled: (job) => notifyJob(job) });
+
+/**
+ * Tell the session that started a job that it finished.
+ *
+ * The entry is written into the log either way, so a turn that is not running
+ * reads it from its history on the next turn, and one that is running gets it
+ * with its next request. Nothing is woken up: a finished task is not a reason
+ * to spend tokens on a turn nobody asked for.
+ */
+function notifyJob(job: JobSummary): void {
+  if (!job.visible) return;
+  let target: SessionFile;
+  try {
+    target = sessionOf(job.sessionId);
+  } catch {
+    return;
+  }
+  const active = turns.get(job.sessionId);
+  inboxOf(target).deliverEvent(target, {
+    block: "job",
+    text: jobEvent(job),
+    ...(active === undefined ? {} : { turnId: active.turnId })
+  });
+}
+
+/** How much of a finished job's output rides along with its notice. */
+const JOB_EVENT_BYTES = 2048;
+
+/** One finished job as a context block: what it was, how it ended, its tail. */
+function jobEvent(job: JobSummary): string {
+  const status =
+    job.status === "exited" ? "已结束" : job.status === "stopped" ? "被停止" : "失败（未能正常启动）";
+  const code = job.exitCode === undefined ? "" : `，退出码 ${job.exitCode}`;
+  const label = job.label === undefined ? "" : `「${job.label}」`;
+  const lines = [`后台任务 ${job.id}${label} ${status}${code}。`];
+  let tail = "";
+  try {
+    tail = jobs.readTail(job.id, JOB_EVENT_BYTES).tail;
+  } catch {
+    // The roster may have evicted it already; the notice still stands.
+  }
+  if (tail !== "") {
+    lines.push("", "输出尾部：", tail.trimEnd());
+    if (job.bytes > JOB_EVENT_BYTES) {
+      lines.push(`（共 ${job.bytes} 字节，这里只有尾部；完整内容用 job read ${job.id}）`);
+    }
+  }
+  return `<softlet:event kind="job">\n${lines.join("\n")}\n</softlet:event>`;
+}
 const port = Number(process.env.PORT ?? localConfig.port ?? 0);
 
 /**
@@ -212,6 +260,19 @@ type ActiveTurn = {
   restartRequested?: boolean;
 };
 const turns = new Map<string, ActiveTurn>();
+/**
+ * One inbox per session, created on demand and kept across turns: a message the
+ * reader typed mid-turn outlives the turn it was typed in.
+ */
+const inboxes = new Map<string, SessionInbox>();
+
+function inboxOf(target: SessionFile): SessionInbox {
+  const held = inboxes.get(target.id);
+  if (held !== undefined) return held;
+  const created = new SessionInbox();
+  inboxes.set(target.id, created);
+  return created;
+}
 
 /**
  * Rebuild the artifacts through the launcher and report what happened. The
@@ -636,18 +697,6 @@ function serveFile(file: string | undefined, res: ServerResponse): void {
   createReadStream(file).pipe(res);
 }
 
-/** Which prompt this session froze, and whether the files moved since. */
-function systemInfo(): { hash?: string; frozenAt?: number; stale: boolean } {
-  const frozen = frozenPrompt(session);
-  if (frozen === undefined) return { stale: false };
-  const built = hashPrompt(buildSystemPrompt({ cellRoot: CELL_ROOT, name: manifest.name }));
-  return {
-    hash: frozen.hash,
-    ...(frozen.frozenAt === undefined ? {} : { frozenAt: frozen.frozenAt }),
-    stale: built !== frozen.hash
-  };
-}
-
 async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
   refreshCredential();
   const unavailable = modelUnavailable();
@@ -692,6 +741,7 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
       signal: controller.signal,
       images,
       turnId,
+      inbox: inboxOf(target),
       interruptedReason: () =>
         turns.get(target.id)?.restartRequested === true ? "restart" : "user"
     });
@@ -706,6 +756,38 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (held?.controller === controller) turns.delete(target.id);
     if (!res.writableEnded) res.end();
   }
+}
+
+/**
+ * A message typed while the turn is running.
+ *
+ * It is admitted, not run: the turn keeps its socket, the message waits for the
+ * next model request, and the reader gets an acceptance rather than a stream.
+ * Delivering when no turn is running is a client mistake — that is an ordinary
+ * `POST /api/chat`.
+ */
+async function steer(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  refreshCredential();
+  const unavailable = modelUnavailable();
+  if (unavailable !== undefined) throw new HttpError(503, unavailable);
+
+  const body = await readJson(req);
+  const target = sessionOf(body?.session);
+  const active = turns.get(target.id);
+  if (active === undefined) throw new HttpError(409, "no_turn_is_running");
+
+  const text = typeof body?.text === "string" ? body.text.trim() : "";
+  const ids = Array.isArray(body?.images) ? body.images.filter((id): id is string => typeof id === "string") : [];
+  if (text === "" && ids.length === 0) throw new HttpError(400, "text_required");
+  const images = await Promise.all(
+    ids.map(async (id) => {
+      if (!attachments.has(id)) throw new HttpError(400, "unknown_attachment");
+      return attachments.describe(id);
+    })
+  );
+
+  const delivered = inboxOf(target).deliver(target, { text, images, turnId: active.turnId });
+  send(res, 202, { steered: true, session: target.id, turnId: active.turnId, seq: delivered.seq });
 }
 
 /**
@@ -848,8 +930,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       actualPort,
       // Declared, not discovered: the provider never reports capacity.
       contextWindow: profile.contextWindow,
-      revision,
-      system: systemInfo()
+      revision
     });
     return;
   }
@@ -944,40 +1025,6 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     return;
   }
 
-  if (req.method === "POST" && url.pathname === "/api/model/test") {
-    const body = await readJson(req);
-    const parsed = parseModelProfile(body?.profile ?? profile);
-    if (!parsed.ok) throw new HttpError(400, parsed.errors.join("；"));
-    const testCredential = resolveCredential(parsed.profile, configHomePath);
-    if (testCredential.value === undefined) {
-      send(res, 200, {
-        ok: false,
-        models: [],
-        error: "no_api_key",
-        ...(testCredential.name === undefined ? {} : { keyName: testCredential.name }),
-        ...(testCredential.message === undefined ? {} : { message: testCredential.message })
-      });
-      return;
-    }
-    const started = Date.now();
-    try {
-      const models = await listModels(parsed.profile.baseURL, testCredential.value);
-      send(res, 200, {
-        ok: true,
-        models,
-        latencyMs: Date.now() - started,
-        ...(testCredential.name === undefined ? {} : { keyName: testCredential.name })
-      });
-    } catch (error) {
-      send(res, 200, {
-        ok: false,
-        models: [],
-        error: error instanceof Error ? error.message : String(error)
-      });
-    }
-    return;
-  }
-
   if (req.method === "GET" && url.pathname.startsWith("/api/attachment/")) {
     let id: string;
     try {
@@ -1053,6 +1100,21 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     session = register(createSession(dataDir, manifest.name));
     if (title !== "") session.append("session/title", { title });
     send(res, 201, { current: session.id });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/sessions/rename") {
+    const body = await readJson(req);
+    // Titles live in the record stream, so renaming is an append: the newest
+    // title wins and the log stays append-only. An empty title is refused here
+    // rather than written, because the list falls back to the id for `undefined`.
+    const id = typeof body?.id === "string" ? body.id : "";
+    if (id === "") throw new HttpError(400, "id_required");
+    const title = typeof body?.title === "string" ? body.title.trim() : "";
+    if (title === "") throw new HttpError(400, "title_required");
+    const target = sessionOf(id);
+    if (title !== target.title()) target.append("session/title", { title });
+    send(res, 200, { ok: true, id: target.id, title });
     return;
   }
 
@@ -1144,6 +1206,11 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     return;
   }
 
+  if (req.method === "POST" && url.pathname === "/api/steer") {
+    await steer(req, res);
+    return;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/stop") {
     const body = await readJson(req);
     const target = sessionOf(body?.session);
@@ -1159,13 +1226,6 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     // old artifact, exactly like the page does.
     const result = await applyBuild();
     send(res, result.ok ? 200 : 500, result);
-    return;
-  }
-
-  if (req.method === "POST" && url.pathname === "/api/system/reload") {
-    // The prompt is frozen per session; this is the explicit way to move it.
-    const result = reloadPrompt(session, () => buildSystemPrompt({ cellRoot: CELL_ROOT, name: manifest.name }));
-    send(res, 200, result);
     return;
   }
 
