@@ -7,7 +7,7 @@
  * are not ignored. Both derived trees stay behind — `dist/` is rebuilt and
  * `node_modules/` is installed by the caller — so a new cell starts clean,
  * configures its own, and is byte-for-byte what a clone would hand over
- * (ADR-0051). The copy takes a new name and an ephemeral port and starts a
+ * (ADR-DSX5WM23). The copy takes a new name and an ephemeral port and starts a
  * fresh repository so a broken copy can be read and reverted from outside. No
  * lineage is recorded: the copy is a peer.
  *
@@ -139,7 +139,7 @@ function copy(): void {
       if (rel.endsWith(".tsbuildinfo")) return false;
       const first = rel.split(sep)[0] ?? "";
       // Dependencies are the caller's install step, never carried: a copied
-      // hoisted tree is a second physical copy of the store (ADR-0051).
+      // hoisted tree is a second physical copy of the store (ADR-DSX5WM23).
       if (first === "node_modules") return false;
       return copySet.allow === undefined ? !dropped.has(first) : copySet.allow.has(first);
     }

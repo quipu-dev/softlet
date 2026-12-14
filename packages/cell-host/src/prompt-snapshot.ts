@@ -8,7 +8,7 @@
  * one-line project note into a full re-read of a long conversation.
  *
  * Freezing makes the prompt append-only, like the rest of the history. There is
- * no reload endpoint and no button (ADR-0066): the meta-rules only change with a
+ * no reload endpoint and no button (ADR-AR9DRZFD): the meta-rules only change with a
  * deploy, and a session that wants the new text is a new session. Everything a
  * reader edits while the cell runs — `AGENTS.md`, the tool catalog, the cell
  * identity — travels as context blocks, so it never needs this snapshot moved.

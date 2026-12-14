@@ -8,7 +8,7 @@
  * booted, directly edited and (with --live) driven by a real model — all inside
  * an environment that has no repo path and no inherited secrets.
  *
- * The copy set is the same one `cell:new` uses (ADR-0045): tracked files plus
+ * The copy set is the same one `cell:new` uses (ADR-1SNQ5HMZ): tracked files plus
  * untracked non-ignored files plus `node_modules`, with VCS internals and run
  * traces dropped. A detached check should not carry local indexes either.
  */

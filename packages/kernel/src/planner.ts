@@ -1,8 +1,8 @@
-// Modified from @agentic-kernel/core 0.9.0: trimmed for this cell (ADR-0060).
+// Modified from @agentic-kernel/core 0.9.0: trimmed for this cell (ADR-SSF2QWMF).
 /**
  * The planner seam: the only thing the runtime asks for, one planning round at
  * a time. The fake/rule-based planners upstream ships for testing were trimmed
- * away (ADR-0060); a test writes its own stub in a few lines.
+ * away (ADR-SSF2QWMF); a test writes its own stub in a few lines.
  */
 import type { Action, AgentContext, PlannerChunk, TokenUsage } from "./contracts.js";
 

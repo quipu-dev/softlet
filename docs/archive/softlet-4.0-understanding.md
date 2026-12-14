@@ -70,4 +70,4 @@ date: 2026-12-10T05:02:55Z
 
 - 白皮书 4.0：`docs/whitepaper.md`。
 - 参考实现契约：`docs/cell-v2.md`。
-- 启动手势的定位：ADR-0026 的范围说明。
+- 启动手势的定位：ADR-RBMYZ5G0 的范围说明。

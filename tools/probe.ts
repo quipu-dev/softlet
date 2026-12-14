@@ -602,7 +602,7 @@ try {
 
   // 3c. The system prompt carries only the reading rules. Identity, the project
   // conventions and the tool catalog are context blocks in the history, so an
-  // AGENTS.md edit never reaches the request prefix (ADR-0062).
+  // AGENTS.md edit never reaches the request prefix (ADR-77ZHF4WP).
   const systemOf = (body: string): string => {
     try {
       const messages = (JSON.parse(body) as { messages?: Array<{ role?: string; content?: unknown }> }).messages ?? [];

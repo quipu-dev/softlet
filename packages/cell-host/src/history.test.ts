@@ -13,7 +13,7 @@ describe("history projection", () => {
       record("message/user", { text: "简单一点", steer: true }, 2),
       record("message/user", { text: "顺便列个标题", steer: true }, 3),
       record("turn/request", { turnId: "t1", seqs: [3] }, 4),
-      record("message/assistant", { text: "第一条是 ADR-0001" }, 5)
+      record("message/assistant", { text: "第一条是 ADR-5YTW36PZ" }, 5)
     ]);
     const steered = items.filter((item) => item.kind === "user" && item.steered === true);
     expect(steered.map((item) => [item.text, item.read])).toEqual([

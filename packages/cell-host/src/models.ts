@@ -7,7 +7,7 @@
  *
  * There is no provider probe here: the settings page used to offer a "test
  * connection" button, and it went away with the rest of that section. A wrong
- * baseURL or key now shows up as `config.error` after the save (ADR-0066).
+ * baseURL or key now shows up as `config.error` after the save (ADR-AR9DRZFD).
  */
 import { readFileSync } from "node:fs";
 

@@ -22,7 +22,7 @@
   .git/            # 可选；默认由 cell:new 初始化
 ```
 
-没有 `app/`：软件的界面由入口提供，源码就在 `packages/` 里（ADR-0029）。
+没有 `app/`：软件的界面由入口提供，源码就在 `packages/` 里（ADR-Y76VCBKG）。
 
 ## 清单
 
@@ -58,7 +58,7 @@
 （写 pin）、`DELETE /api/model`（删 pin，恢复跟随）、`PUT /api/defaults`（写 `settings.json`）。
 删掉 `config.json` 等于跟随机器默认；删掉 `settings.json` 等于回到代码默认（官方）。
 
-旧 cell 的 `agent.json` 里可能还留着 `runtime.port` / `model`（ADR-0032 / 0038 的旧形状）：
+旧 cell 的 `agent.json` 里可能还留着 `runtime.port` / `model`（ADR-AHQYWCFN / ADR-AJD31W2D 的旧形状）：
 它们不再被读取，启动时打一行警告。迁移就是把这两个字段搬进 `config.json` 并从 `agent.json` 删掉。
 
 ## 一条命令
@@ -165,7 +165,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；history 带 `hasMore`/`nextCursor`，默认返回完整日志，不静默截断；
 - `GET /api/jobs`：宿主级后台任务名册与 `foregroundSeconds`（shell 转后台的预算）；`GET /api/jobs/output?id=&offset=` 读日志尾部或指定偏移；`POST /api/jobs/stop`、`POST /api/jobs/clear` 停止与清空已结束任务；
 - `GET /api/catalog`：`models.json` 的 provider/model 目录、每个 provider 的密钥状态（不含值）与机器默认；
-- `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、`modelSource`、密钥状态（`status/name/source`）、机器默认、`error`、`port`（`config.json` 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）。冻结的元规则只作为会话里的 `session/prompt` 记录存在，不再经接口回报（ADR-0066）；
+- `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、`modelSource`、密钥状态（`status/name/source`）、机器默认、`error`、`port`（`config.json` 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）。冻结的元规则只作为会话里的 `session/prompt` 记录存在，不再经接口回报（ADR-AR9DRZFD）；
 - `PUT /api/model`：校验并写回 `config.json` 的完整 `model` pin；下一轮对话生效。设置页的「图片输入」写的是 `inputModalities`，缺省视为 `["text", "image"]`；
 - `DELETE /api/model`：删掉 pin，恢复跟随机器默认；
 - `PUT /api/defaults`：校验并写回 `<home>/.config/softlet/settings.json` 的 provider/model/thinkingLevel；影响所有未 pin 的 cell；
@@ -186,7 +186,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 
 **回合有生命周期**：`turn/start` 开启，`message/*`、`tool/*`、`assistant/partial` 归它，`turn/end`
 关闭；每次把收件箱交给模型请求时另写一条 `turn/request {turnId, seqs}` —— 它是"这句话到底被读到没有"
-的凭据（插话送达到被读到之间可能隔着一整段答案，见 ADR-0065）。每次请求都写，`seqs` 为空也写：
+的凭据（插话送达到被读到之间可能隔着一整段答案，见 ADR-B3JT3QGH）。每次请求都写，`seqs` 为空也写：
 这条记录存在，才说明这个会话的宿主会报告读过什么；它的**位置**还是那句话真正进入对话的地方——投影
 把被带走的插话发在这里（而不是它被写下的位置），下一轮的 prompt 因此是上一次请求的延长；被中断另有 `turn/interrupt`（`user` / `restart` / `crash`），续跑写 `turn/resume`（`mode: auto | force | manual`，以及 `reason`）。记录只增
 不改，旧代码读新日志仍能工作。`POST /api/stop` 是**暂停**：`turn/end` 记 `interrupted`，页面给
@@ -199,7 +199,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 续跑一次；意图不粘滞，下一次重启要重新声明。续跑时未写完的正文是最后一条 assistant 消息，
 后面跟一条 `role: "user"` 的运行时通知，通知会说明中断原因（请求重启 / 崩溃 / 用户停止 /
 达到上限）以及是续写半截还是继续回合，原 prompt 不重发。未配对的工具调用补一条「结果未知」的工具结果，恢复因此是**至多
-一次**（ADR-0024 无事务），不承诺恰好一次。
+一次**（ADR-DNN72HSH 无事务），不承诺恰好一次。
 
 **后台任务结束会通知**：结算时写一条 `<softlet:event kind="job">`（状态、退出码、2KB 输出尾部），
 回合在跑就搭下一次请求，不在跑就等下一条用户消息时作为历史被读到；有 `job wait` 等待者的任务不重复
@@ -211,7 +211,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 成为**过程区的边界**还要等一个请求真的把它带走：`turn/request` 列过它，它就在落点劈开过程区（它之前的
 过程行留在原块里，之后的输出开一个新块，表头只写「继续」，状态点、时长、步数、工具名只有第一个块有）；
 没有任何请求读它（模型正在写、写完了就结束）时它不劈开，而是显示在该回合**答案之后**、标「插话 ·
-本轮未读到」（ADR-0065）。409 表示回合已经结束，这句话自动改投 `/api/chat`，成为
+本轮未读到」（ADR-B3JT3QGH）。409 表示回合已经结束，这句话自动改投 `/api/chat`，成为
 新回合的第一句；拒绝标「未送达」，连接断标「未确认」，只有最后一条挂「重发」，重发前先按日志对账。
 
 **回复的渲染**：assistant 气泡按 GFM 渲染 markdown（raw HTML 保持文本，链接新开页），带完成时间
@@ -246,7 +246,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 被忽略的路径按定义是这台机器的临时状态，子代配置自己的（`config.json` 里的端口与模型同样
 不复制）；需要时用 `--include a,b` 显式带回。两棵派生的树都不复制：`dist/` 由启动器重建，
 `node_modules/` 由使用者在子代里 `pnpm install` 物化，所以 `cell:new` 的产物与 `git clone`
-一致（ADR-0051）。子代继承源的 `.gitignore` 并补齐 cell 需要的条目，换新名字和临时端口，
+一致（ADR-DSX5WM23）。子代继承源的 `.gitignore` 并补齐 cell 需要的条目，换新名字和临时端口，
 做一次毫秒级结构检查（入口、源码包、身份、无嵌套仓库），再 `git init` 出一个新仓库并做初始
 提交。被忽略而跳过的顶层项会打印出来。
 

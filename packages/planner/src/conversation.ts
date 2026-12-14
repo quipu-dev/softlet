@@ -84,7 +84,7 @@ export function omittedImageText(ref: ImageRef): string {
  *
  * It is a user message, and the model must read it as one — but it arrives in
  * the middle of a turn, not at its start, so it carries a named block the
- * system prompt's reading rule names (ADR-0062). Both the live path (the
+ * system prompt's reading rule names (ADR-77ZHF4WP). Both the live path (the
  * planner appends it before a request) and the replay path (the projection
  * wraps the logged record) use this one shape.
  */

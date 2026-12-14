@@ -22,7 +22,7 @@ import { join } from "node:path";
  * compatible successor and no migration is promised, so an id that is not this
  * one is refused rather than guessed at. Logs written before ids carry
  * `version: 1` and are adopted as this first format once, not as a lasting
- * compatibility promise (ADR-0053).
+ * compatibility promise (ADR-TVK120VX).
  */
 export const SESSION_FORMAT = "01M9G0FKZQBHMSQ8QB0W9TFJ1C";
 

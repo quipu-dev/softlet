@@ -5,7 +5,7 @@
  * conversation itself (see `blocks.ts`), so editing any of them appends a block
  * instead of rewriting the first token of every request. What is left here is
  * the reading rule those blocks depend on plus the cell's universal working
- * rules — the part that only changes with a deploy (ADR-0062).
+ * rules — the part that only changes with a deploy (ADR-77ZHF4WP).
  *
  * Consequence worth knowing: this text no longer mentions the cell, its path or
  * its tools. Two cells of the same build freeze byte-identical prompts.

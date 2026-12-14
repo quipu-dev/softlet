@@ -1,4 +1,4 @@
-// Modified from @agentic-kernel/core 0.9.0: trimmed for this cell (ADR-0060).
+// Modified from @agentic-kernel/core 0.9.0: trimmed for this cell (ADR-SSF2QWMF).
 import type {
   Agent,
   AgentContext,

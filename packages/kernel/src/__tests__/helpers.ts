@@ -1,6 +1,6 @@
 /**
  * Shared test helpers. The kernel no longer ships in-memory/console observers or
- * an incrementing id generator (ADR-0060), so tests that need to record events
+ * an incrementing id generator (ADR-SSF2QWMF), so tests that need to record events
  * or assert on stable ids bring their own tiny versions.
  */
 import type { AgentEvent, IdGenerator, Observer } from "../index.js";

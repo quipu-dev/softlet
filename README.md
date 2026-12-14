@@ -72,7 +72,7 @@ pnpm walkthrough # CDP browser pass (needs a running cell and headless Chrome)
 ## Repository rules
 
 - `packages/kernel` is a fork of `@agentic-kernel/core` 0.9.0; upstream is a
-  donor, not a tracked base. See `packages/kernel/PROVENANCE.md` and ADR-0055.
+  donor, not a tracked base. See `packages/kernel/PROVENANCE.md` and ADR-JJKD3XG0.
 - `dist/`, `data/`, `.softlet/` and `node_modules/` are ignored; no credential
   ever enters git.
 - Decisions are recorded in `docs/adr/`.

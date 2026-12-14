@@ -82,7 +82,7 @@ describe("projectConversation", () => {
       record("message/user", { text: "第一条 adr 是什么？" }),
       typed,
       record("turn/request", { turnId: "turn-1", seqs: [] }),
-      record("message/assistant", { text: "第一条是 ADR-0001…" })
+      record("message/assistant", { text: "第一条是 ADR-5YTW36PZ…" })
     ]);
     expect(messages.map((message) => message.role)).toEqual(["user", "user", "assistant"]);
     expect(messages[1]?.text).toContain("简单一点");

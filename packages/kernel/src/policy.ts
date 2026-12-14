@@ -1,10 +1,10 @@
-// Modified from @agentic-kernel/core 0.9.0: trimmed for this cell (ADR-0060).
+// Modified from @agentic-kernel/core 0.9.0: trimmed for this cell (ADR-SSF2QWMF).
 /**
  * Policy seam. The engine asks the policy to authorize every action and, when
  * the policy offers it, to prune the tool list before planning. Only
  * `BasicPolicy` ships: an allow/deny/stop list keyed by tool name. The
  * permission tiers, the rule pipeline and the risk classifier were trimmed away
- * with the rest of the unused kernel (ADR-0060).
+ * with the rest of the unused kernel (ADR-SSF2QWMF).
  */
 import type {
   Action,

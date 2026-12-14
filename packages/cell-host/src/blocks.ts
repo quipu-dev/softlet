@@ -5,7 +5,7 @@
  * Everything that can move — who the cell is, its project conventions, the tool
  * catalog — enters the conversation as a named block, and a later block with
  * the same name replaces every earlier one. The log stays append-only: "latest
- * wins" is a reading rule, not a rewrite (ADR-0062).
+ * wins" is a reading rule, not a rewrite (ADR-77ZHF4WP).
  *
  * A block is one `message/context` record holding finished text: the host
  * renders the tags, the projection sends them verbatim, and the UI may show

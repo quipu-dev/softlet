@@ -106,7 +106,7 @@ describe("turns", () => {
         { kind: "tool", phase: "result", name: "shell", ok: true, preview: "{}", toolCallId: "c1", time: 1200 },
         // Delivered while the model was already writing: no request carried it.
         { kind: "user", text: "简单一点", steered: true, read: false, time: 1300 },
-        { kind: "assistant", text: "第一条是 ADR-0001…", time: 1400 }
+        { kind: "assistant", text: "第一条是 ADR-5YTW36PZ…", time: 1400 }
       ],
       false
     );
@@ -115,7 +115,7 @@ describe("turns", () => {
     expect(rowsOfTurn(turn).map((row) => row.kind)).toEqual(["tool"]);
     expect(saidsOfTurn(turn)).toEqual([]);
     expect(turn?.unread).toEqual([{ text: "简单一点", time: 1300 }]);
-    expect(answersOfTurn(turn)).toEqual([{ text: "第一条是 ADR-0001…", time: 1400 }]);
+    expect(answersOfTurn(turn)).toEqual([{ text: "第一条是 ADR-5YTW36PZ…", time: 1400 }]);
   });
 
   it("splits the area once a request has carried the sentence", () => {
@@ -125,7 +125,7 @@ describe("turns", () => {
         { kind: "tool", phase: "call", name: "shell", arguments: { command: "ls docs/adr" }, toolCallId: "c1", time: 1100 },
         { kind: "tool", phase: "result", name: "shell", ok: true, preview: "{}", toolCallId: "c1", time: 1200 },
         { kind: "user", text: "简单一点", steered: true, read: true, time: 1300 },
-        { kind: "assistant", text: "第一条是 ADR-0001…", time: 1400 }
+        { kind: "assistant", text: "第一条是 ADR-5YTW36PZ…", time: 1400 }
       ],
       false
     );

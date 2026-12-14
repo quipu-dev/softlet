@@ -20,7 +20,7 @@ type Scope = "cell" | "machine" | "host";
  *
  * Two controls (a mode and an effort, plus a "default" that meant a third
  * thing) used to describe one value; the profile folds into these six stops and
- * `on` never stands alone (ADR-0066).
+ * `on` never stands alone (ADR-AR9DRZFD).
  */
 const THINKING_STOPS: { id: ThinkingLevel; label: string }[] = [
   { id: "auto", label: "自动" },
@@ -80,7 +80,7 @@ function keySourceLabel(source: "env" | "file" | "none"): string {
  * one column with a single footer that only committed the first of them. A
  * scope answers "which file does this write, and who else does it affect",
  * which is the one thing the controls cannot say about themselves; the topics
- * inside them are already labelled by their own fields (ADR-0066).
+ * inside them are already labelled by their own fields (ADR-AR9DRZFD).
  */
 export function SettingsPane({
   config,

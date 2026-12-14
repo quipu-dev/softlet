@@ -16,7 +16,7 @@ repository as first-class source rather than vendored as a dependency.
 ## Import fingerprint (historical)
 
 These object ids record the tree at the import commit. They are history, not a
-live invariant: the kernel is a fork and may diverge (ADR-0055). To inspect the
+live invariant: the kernel is a fork and may diverge (ADR-JJKD3XG0). To inspect the
 import, check out the import commit and compare.
 
 | Path | Object id |
@@ -41,7 +41,7 @@ At import time, only packaging changed, never kernel behaviour:
 a fork: changes are allowed, and the diff against the import commit is the
 record of what this project changed.
 
-The largest change so far is a trim (ADR-0060): the action set is down to
+The largest change so far is a trim (ADR-SSF2QWMF): the action set is down to
 `tool_call` and `final_answer`, and the approval, delegation, scheduling, goal,
 compaction, memory-governance, reflection, replay, session, migration and
 capability-registry machinery is gone, along with its tests. `src/` went from
@@ -51,7 +51,7 @@ means reading its diff by hand.
 ## Upstream
 
 Upstream is a donor. There is no sync tool and no tracked upstream ref. If a
-fix is needed, read the upstream source or diff and port it by hand (ADR-0055).
+fix is needed, read the upstream source or diff and port it by hand (ADR-JJKD3XG0).
 Nothing from upstream is kept in `node_modules` at runtime.
 
 ## License

@@ -1,9 +1,9 @@
-// Modified from @agentic-kernel/core 0.9.0: trimmed for this cell (ADR-0060).
+// Modified from @agentic-kernel/core 0.9.0: trimmed for this cell (ADR-SSF2QWMF).
 /**
  * Memory seam. This cell runs without long-term memory (the host passes
  * `NoopMemory`), so only the interface and the no-op implementation are left;
  * the in-memory/embedding stores, the session extractor and the governor were
- * trimmed away with the rest of the unused kernel (ADR-0060).
+ * trimmed away with the rest of the unused kernel (ADR-SSF2QWMF).
  */
 import type { MemoryItem } from "./contracts.js";
 

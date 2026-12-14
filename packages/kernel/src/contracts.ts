@@ -1,7 +1,7 @@
-// Modified from @agentic-kernel/core 0.9.0: trimmed for this cell (ADR-0060).
+// Modified from @agentic-kernel/core 0.9.0: trimmed for this cell (ADR-SSF2QWMF).
 /**
  * The kernel's data contracts. This is a fork of `@agentic-kernel/core` trimmed
- * to what this cell uses (see ADR-0060): a planner emits `tool_call` and
+ * to what this cell uses (see ADR-SSF2QWMF): a planner emits `tool_call` and
  * `final_answer` and nothing else, so the action set, the approval flow, the
  * delegation/schedule/goal machinery and the capability registry are gone.
  */
