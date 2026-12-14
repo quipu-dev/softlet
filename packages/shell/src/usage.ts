@@ -74,7 +74,7 @@ function hasCache(sample: UsageNumbers): boolean {
  */
 function uncachedOf(sample: UsageNumbers): number {
   if (sample.uncached !== undefined) return sample.uncached;
-  return Math.max(0, (sample.input ?? 0) - (sample.cacheRead ?? 0));
+  return Math.max(0, (sample.input ?? 0) - (sample.cacheRead ?? 0) - (sample.cacheWrite ?? 0));
 }
 
 /** Fold every usage item in the transcript into one cumulative reading. */
@@ -126,7 +126,10 @@ export function contextUsage(items: readonly Item[], window?: number): ContextUs
 /** 517 / 12.2K / 1.2M — compact enough for a 420px footer. */
 export function formatTokens(value: number): string {
   if (value < 1_000) return String(value);
-  if (value < 1_000_000) return `${trim(value / 1_000)}K`;
+  if (value < 1_000_000) {
+    const rounded = trim(value / 1_000);
+    return rounded === "1000" ? "1M" : `${rounded}K`;
+  }
   return `${trim(value / 1_000_000)}M`;
 }
 

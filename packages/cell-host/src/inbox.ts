@@ -90,6 +90,8 @@ export class SessionInbox {
       text: string;
       digest: string;
       turnId: string;
+      /** The set this block is about, kept for the next version's diff. */
+      names?: string[];
       /** What moved in this block's set of names, for the transcript. */
       change?: { added: string[]; removed: string[] };
     }
@@ -99,6 +101,7 @@ export class SessionInbox {
       text: input.text,
       mode: "update",
       digest: input.digest,
+      ...(input.names === undefined ? {} : { names: input.names }),
       ...(input.change === undefined ? {} : { change: input.change }),
       turnId: input.turnId
     });

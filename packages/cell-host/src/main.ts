@@ -9,8 +9,9 @@ import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createServer as createNetServer } from "node:net";
+import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
-import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -20,10 +21,10 @@ import {
   deleteSession,
   listSessions,
   openSession,
-  selectSession,
+  setCurrentSession,
   type SessionFile
 } from "@softlet/session";
-import { parseModelProfile } from "@softlet/planner";
+import { parseModelProfile, type ImageRef } from "@softlet/planner";
 import type { JsonObject } from "@softlet/kernel";
 import { historyItems } from "./history.js";
 import { JobService, type JobSummary } from "./jobs.js";
@@ -78,6 +79,7 @@ import { SessionInbox } from "./inbox.js";
 import { buildContract } from "./contract.js";
 import { CELL_TOOL_NAMES, SHELL_FOREGROUND_SECONDS, type ApplyResult } from "./tools.js";
 import { createAttachmentStore } from "./attachments.js";
+import { checkRequest } from "./request-guard.js";
 
 // The launcher exports this; `pnpm dev` runs from the cell root, which is the
 // same thing.
@@ -292,12 +294,22 @@ const MIME: Record<string, string> = {
   ".json": "application/json; charset=utf-8"
 };
 
+const activeBuilds = new Set<AbortController>();
+
+function abortBuilds(): void {
+  for (const controller of activeBuilds) controller.abort();
+  activeBuilds.clear();
+}
+
 async function runBuild(): Promise<ApplyResult> {
+  const controller = new AbortController();
+  activeBuilds.add(controller);
   try {
     const { stdout, stderr } = await run(process.execPath, [join(CELL_ROOT, "start.js"), "--build-only"], {
       cwd: CELL_ROOT,
       timeout: 180_000,
-      maxBuffer: 8 * 1024 * 1024
+      maxBuffer: 8 * 1024 * 1024,
+      signal: controller.signal
     });
     revision += 1;
     return { ok: true, revision, log: `${stdout}${stderr}`.slice(-4000) };
@@ -305,6 +317,8 @@ async function runBuild(): Promise<ApplyResult> {
     const failure = error as { stdout?: string; stderr?: string; message?: string };
     const log = `${failure.stdout ?? ""}${failure.stderr ?? ""}`.slice(-4000);
     return { ok: false, revision, log: log === "" ? String(failure.message ?? error) : log };
+  } finally {
+    activeBuilds.delete(controller);
   }
 }
 
@@ -352,6 +366,7 @@ async function restartFromTool(input: {
     setTimeout(() => target.controller.abort(), 0);
   }
   setTimeout(() => {
+    abortBuilds();
     void jobs.shutdown().finally(() => process.exit(RESTART_EXIT));
   }, 500);
   return {
@@ -434,13 +449,14 @@ function modelUnavailable(): string | undefined {
 /** Why the log says this turn stopped, for the continuation notice. */
 function interruptionReason(turn: TurnState, mode: ResumeMode): ResumeReason {
   if (turn.end?.reason === "user") return "user";
-  if (turn.end?.reason === "restart") return "restart";
-  if (turn.end?.reason === "crash") return "crash";
   // A manual resume after a budget stopped the automatic one is its own case:
-  // the model should know it is not simply being retried again.
+  // the model should know it is not simply being retried again. Check it before
+  // the stored crash/restart reason, which is the state a spent budget leaves.
   if (mode === "manual" && (turn.autoResumes >= MAX_AUTO_RESUME || turn.forceResumes >= MAX_FORCE_RESUME)) {
     return "limit";
   }
+  if (turn.end?.reason === "restart") return "restart";
+  if (turn.end?.reason === "crash") return "crash";
   if (turn.interrupted === "restart") return "restart";
   if (turn.interrupted === "crash") return "crash";
   return "unknown";
@@ -473,6 +489,7 @@ async function resumeTurn(file: SessionFile, turn: TurnState, mode: ResumeMode):
       emit: () => {},
       signal: controller.signal,
       turnId: turn.turnId,
+      inbox: inboxOf(file),
       interruptedReason: () => (turns.get(file.id)?.restartRequested === true ? "restart" : "user"),
       resume: {
         turnId: turn.turnId,
@@ -595,31 +612,6 @@ async function reclaimInterruptedTurns(): Promise<void> {
   if (intent !== undefined) removeRestartIntent(CELL_ROOT);
 }
 
-/**
- * Local host, but still reachable from a browser page on another origin. Every
- * mutating request therefore has to look same-origin; a command-line client
- * without Origin/Sec-Fetch-Site is allowed.
- */
-function assertSameOrigin(req: IncomingMessage): void {
-  const site = req.headers["sec-fetch-site"];
-  if (typeof site === "string" && site !== "same-origin" && site !== "none") {
-    throw new HttpError(403, "cross_site_request");
-  }
-  // A same-origin browser request is trustworthy even when a dev proxy changes
-  // the Host header. Only fall back to comparing Origin when the browser did
-  // not classify the request.
-  if (site === "same-origin" || site === "none") return;
-  const origin = req.headers.origin;
-  if (typeof origin !== "string" || origin === "") return;
-  let host: string;
-  try {
-    host = new URL(origin).host;
-  } catch {
-    throw new HttpError(403, "cross_site_request");
-  }
-  if (host !== (req.headers.host ?? "")) throw new HttpError(403, "cross_site_request");
-}
-
 const CONTENT_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -675,26 +667,71 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown> |
   }
 }
 
+function realInside(root: string, target: string): boolean {
+  const base = realpathSync(root);
+  let real: string;
+  try {
+    real = realpathSync(target);
+  } catch {
+    return false;
+  }
+  return real === base || real.startsWith(base + sep);
+}
+
 function staticFile(root: string, pathname: string): string | undefined {
+  if (!existsSync(root)) return undefined;
   const relative = normalize(pathname === "/" ? "index.html" : pathname.replace(/^\/+/, ""));
   const target = resolve(join(root, relative));
   if (target !== resolve(root) && !target.startsWith(resolve(root) + sep)) return undefined;
-  if (existsSync(target) && statSync(target).isFile()) return target;
+  if (existsSync(target) && statSync(target).isFile() && realInside(root, target)) return target;
   // Hash routing: every unknown path is the shell itself.
   const index = join(root, "index.html");
-  return existsSync(index) ? index : undefined;
+  return existsSync(index) && realInside(root, index) ? index : undefined;
 }
 
-function serveFile(file: string | undefined, res: ServerResponse): void {
+/** Stream one file; a delete or replace between stat and open must not kill the host. */
+async function streamFile(
+  res: ServerResponse,
+  file: string,
+  headers: Record<string, string>
+): Promise<void> {
+  res.writeHead(200, headers);
+  try {
+    await pipeline(createReadStream(file), res);
+  } catch {
+    if (!res.destroyed) res.destroy();
+  }
+}
+
+async function serveFile(file: string | undefined, res: ServerResponse): Promise<void> {
   if (file === undefined) {
     send(res, 404, { error: "not_found" });
     return;
   }
-  res.writeHead(200, {
+  await streamFile(res, file, {
     "content-type": CONTENT_TYPES[extname(file)] ?? "application/octet-stream",
     "cache-control": "no-store"
   });
-  createReadStream(file).pipe(res);
+}
+
+/** A thrown run still leaves a closed turn: no later boot may resume it. */
+function closeFailedTurn(file: SessionFile, message: string): void {
+  file.append("message/notice", { text: `这一轮中止：${message}` });
+  const open = lastTurn(file.records());
+  if (open === undefined || !isOpen(open)) return;
+  for (const call of danglingCalls(file.records())) {
+    file.append("tool/result", {
+      ...(call.toolCallId === undefined ? {} : { toolCallId: call.toolCallId }),
+      name: call.name,
+      ok: false,
+      preview: INTERRUPTED_RESULT
+    });
+  }
+  file.append(
+    "turn/end",
+    { turnId: open.turnId, status: "failed", reason: "error" },
+    { eventId: `${open.turnId}:end` }
+  );
 }
 
 async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -704,22 +741,31 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
 
   const body = await readJson(req);
   const target = sessionOf(body?.session);
-  if (turns.has(target.id)) throw new HttpError(409, "session_busy");
 
   const text = typeof body?.text === "string" ? body.text.trim() : "";
   const ids = Array.isArray(body?.images) ? body.images.filter((id): id is string => typeof id === "string") : [];
   if (text === "" && ids.length === 0) throw new HttpError(400, "text_required");
   // The browser cites only ids; the bytes and metadata come from the store.
-  const images = await Promise.all(
-    ids.map(async (id) => {
-      if (!attachments.has(id)) throw new HttpError(400, "unknown_attachment");
-      return attachments.describe(id);
-    })
-  );
+  for (const id of ids) {
+    if (!attachments.has(id)) throw new HttpError(400, "unknown_attachment");
+  }
 
+  // Reserve synchronously: every await below must not open a second window for
+  // another request to pass the same check and start a second run.
+  if (turns.has(target.id)) throw new HttpError(409, "session_busy");
   const turnId = `turn-${Date.now()}-${randomUUID().slice(0, 8)}`;
   const controller = new AbortController();
   turns.set(target.id, { controller, turnId, startedAt: Date.now() });
+
+  let images: ImageRef[];
+  try {
+    images = await Promise.all(ids.map((id) => attachments.describe(id)));
+  } catch (error) {
+    const held = turns.get(target.id);
+    if (held?.controller === controller) turns.delete(target.id);
+    throw new HttpError(400, error instanceof Error ? error.message : String(error));
+  }
+
   res.writeHead(200, {
     "content-type": "text/event-stream; charset=utf-8",
     "cache-control": "no-cache",
@@ -749,7 +795,7 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const message = error instanceof Error ? error.message : String(error);
     // The turn's failure has to be visible outside the browser too.
     console.warn(`[cell] turn aborted: ${message}`);
-    target.append("message/notice", { text: `这一轮中止：${message}` });
+    closeFailedTurn(target, message);
     emit({ type: "error", error: message });
   } finally {
     const held = turns.get(target.id);
@@ -779,12 +825,16 @@ async function steer(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const text = typeof body?.text === "string" ? body.text.trim() : "";
   const ids = Array.isArray(body?.images) ? body.images.filter((id): id is string => typeof id === "string") : [];
   if (text === "" && ids.length === 0) throw new HttpError(400, "text_required");
-  const images = await Promise.all(
-    ids.map(async (id) => {
-      if (!attachments.has(id)) throw new HttpError(400, "unknown_attachment");
-      return attachments.describe(id);
-    })
-  );
+  for (const id of ids) {
+    if (!attachments.has(id)) throw new HttpError(400, "unknown_attachment");
+  }
+  const images = await Promise.all(ids.map((id) => attachments.describe(id)));
+  // The turn may have ended while attachments were being read. Do not accept a
+  // sentence into an inbox that no running turn will ever drain.
+  const still = turns.get(target.id);
+  if (still === undefined || still.controller !== active.controller) {
+    throw new HttpError(409, "no_turn_is_running");
+  }
 
   const delivered = inboxOf(target).deliver(target, { text, images, turnId: active.turnId });
   send(res, 202, { steered: true, session: target.id, turnId: active.turnId, seq: delivered.seq });
@@ -812,8 +862,9 @@ function restartScope(body: Record<string, unknown> | undefined, resume: Restart
 }
 
 async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const denied = checkRequest(req);
+  if (denied !== undefined) throw new HttpError(denied.status, denied.error);
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
-  if (req.method !== "GET" && req.method !== "HEAD") assertSameOrigin(req);
 
   if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/api/health")) {
     refreshCredential();
@@ -1033,12 +1084,11 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       throw new HttpError(400, "bad_attachment_id");
     }
     if (!attachments.has(id)) throw new HttpError(404, "not_found");
-    res.writeHead(200, {
+    await streamFile(res, attachments.pathOf(id), {
       "content-type": attachments.mediaTypeOf(id),
       // Content-addressed: the bytes behind one id never change.
       "cache-control": "public, max-age=31536000, immutable"
     });
-    createReadStream(attachments.pathOf(id)).pipe(res);
     return;
   }
 
@@ -1064,11 +1114,21 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       throw new HttpError(403, "outside_cell");
     }
     if (!existsSync(target) || !statSync(target).isFile()) throw new HttpError(404, "not_found");
-    res.writeHead(200, {
-      "content-type": MIME[extname(target).toLowerCase()] ?? "application/octet-stream",
-      "cache-control": "no-store"
+    const realRoot = realpathSync(CELL_ROOT);
+    let realTarget: string;
+    try {
+      realTarget = realpathSync(target);
+    } catch {
+      throw new HttpError(404, "not_found");
+    }
+    if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
+      throw new HttpError(403, "outside_cell");
+    }
+    await streamFile(res, realTarget, {
+      "content-type": MIME[extname(realTarget).toLowerCase()] ?? "application/octet-stream",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff"
     });
-    createReadStream(target).pipe(res);
     return;
   }
 
@@ -1134,6 +1194,8 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   }
 
   if (req.method === "POST" && url.pathname === "/api/sessions/resume") {
+    refreshCredential();
+    if (!modelReady()) throw new HttpError(503, modelUnavailable() ?? "model_unavailable");
     const body = await readJson(req);
     const target = sessionOf(body?.session);
     if (turns.has(target.id)) throw new HttpError(409, "session_busy");
@@ -1151,9 +1213,13 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const id = typeof body?.id === "string" ? body.id : "";
     if (id === "") throw new HttpError(400, "id_required");
     try {
-      session = register(selectSession(dataDir, id));
+      // Open/reuse through the single-writer registry, then move the pointer.
+      const target = sessionOf(id);
+      setCurrentSession(dataDir, target.id);
+      session = target;
       send(res, 200, { current: session.id });
     } catch (error) {
+      if (error instanceof HttpError) throw error;
       if (error instanceof SessionFormatMismatch) throw new HttpError(409, error.message);
       throw new HttpError(404, error instanceof Error ? error.message : String(error));
     }
@@ -1256,7 +1322,8 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       durable = false;
       console.warn(`[cell] could not write restart marker: ${error instanceof Error ? error.message : String(error)}`);
     }
-    // Background processes belong to this generation; a restart ends them.
+    // Background processes and builds belong to this generation; a restart ends them.
+    abortBuilds();
     await jobs.shutdown();
     // A failed marker write leaves the next boot no evidence of `force`; the
     // response must say so instead of promising a continuation that will not
@@ -1279,7 +1346,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (url.pathname.startsWith("/api/")) throw new HttpError(404, "not_found");
   if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method_not_allowed");
 
-  serveFile(staticFile(shellRoot, url.pathname), res);
+  await serveFile(staticFile(shellRoot, url.pathname), res);
 }
 
 const server: Server = createServer((req, res) => {
@@ -1292,7 +1359,7 @@ const server: Server = createServer((req, res) => {
   });
 });
 
-server.listen(port, "127.0.0.1", () => {
+function onListening(): void {
   const address = server.address();
   const actual = typeof address === "object" && address !== null ? address.port : port;
   actualPort = actual;
@@ -1341,18 +1408,27 @@ server.listen(port, "127.0.0.1", () => {
   const modelProblem = modelUnavailable();
   if (modelProblem !== undefined) console.warn(`model: ${modelProblem}; chat is disabled`);
   else console.log(`model: ${profile.provider}/${profile.model} (${modelSource})`);
-  // A turn the previous process did not finish is closed with a reason here,
-  // and continued when it was cut off rather than stopped.
-  setTimeout(() => {
-    void reclaimInterruptedTurns().catch((error: unknown) => {
-      console.warn(`[cell] resume scan failed: ${error instanceof Error ? error.message : String(error)}`);
-    });
-  }, 500).unref();
-});
+}
+
+/**
+ * Recover before listening. The old delay let a page start a new turn first;
+ * the scan then saw that live turn as the leftover and closed it.
+ */
+async function start(): Promise<void> {
+  try {
+    await reclaimInterruptedTurns();
+  } catch (error) {
+    console.warn(`[cell] resume scan failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  server.listen(port, "127.0.0.1", onListening);
+}
+
+void start();
 
 function shutdown(): void {
-  // Stop the processes this generation owns before the server goes away; the
-  // deadline keeps a stubborn child from blocking the exit.
+  // Stop the processes and builds this generation owns before the server goes away;
+  // the deadline keeps a stubborn child from blocking the exit.
+  abortBuilds();
   void jobs.shutdown().finally(() => server.close(() => process.exit(0)));
   setTimeout(() => process.exit(0), 3000).unref();
 }

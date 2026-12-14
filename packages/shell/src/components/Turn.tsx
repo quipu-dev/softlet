@@ -143,7 +143,7 @@ export function TurnView({
             turn={turn}
             rows={group.rows}
             first={first}
-            clock={working && index === lastRows}
+            clock={working && !clockBelow && index === lastRows}
             onOpenJob={onOpenJob}
           />
         );

@@ -132,8 +132,12 @@ async function liveAcceptance(base: string): Promise<void> {
     problems.push("--live needs the cell session API at /api/sessions");
     return;
   }
-  if (readKey() === undefined) {
-    problems.push("--live asked for model turns but no key is configured outside the cell");
+  const config = (await json(`${base}/api/config`)) as
+    | { key?: { status?: string; name?: string; message?: string }; error?: string }
+    | undefined;
+  if (config?.key?.status !== "configured") {
+    const why = config?.error ?? config?.key?.message ?? (config?.key?.name === undefined ? "no model key" : `missing ${config.key.name}`);
+    problems.push(`--live asked for model turns but the cell has no usable model: ${why}`);
     return;
   }
   const alpha = `ALPHA-${Date.now()}`;
@@ -216,15 +220,16 @@ async function post(url: string, body: unknown): Promise<Record<string, unknown>
 }
 
 async function startCell(): Promise<{ child: ChildProcess; port: number }> {
-  const key = live ? readKey() : undefined;
   const child = spawn(process.execPath, ["start.js"], {
     cwd: CELL,
-    env: {
-      ...process.env,
-      SOFTLET_CREDENTIALS: join(CELL, ".no-credentials"),
-      SOFTLET_CONFIG_HOME: join(CELL, ".no-config-home"),
-      DEEPSEEK_API_KEY: key ?? ""
-    },
+    env: live
+      ? { ...process.env }
+      : {
+          ...process.env,
+          SOFTLET_CREDENTIALS: join(CELL, ".no-credentials"),
+          SOFTLET_CONFIG_HOME: join(CELL, ".no-config-home"),
+          DEEPSEEK_API_KEY: ""
+        },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true
   });
@@ -321,21 +326,6 @@ async function waitFor<T>(probe: () => T | undefined, timeout: number): Promise<
     const value = probe();
     if (value !== undefined) return value;
     await new Promise((wait) => setTimeout(wait, 250));
-  }
-  return undefined;
-}
-
-function readKey(): string | undefined {
-  if (process.env.DEEPSEEK_API_KEY !== undefined && process.env.DEEPSEEK_API_KEY !== "") return process.env.DEEPSEEK_API_KEY;
-  const file = join(homedir(), ".config", "softlet", "credentials.env");
-  if (!existsSync(file)) return undefined;
-  for (const raw of readFileSync(file, "utf8").split("\n")) {
-    const line = raw.trim();
-    const index = line.indexOf("=");
-    if (index > 0 && line.slice(0, index).trim() === "DEEPSEEK_API_KEY") {
-      const value = line.slice(index + 1).trim();
-      if (value !== "") return value;
-    }
   }
   return undefined;
 }

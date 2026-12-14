@@ -153,6 +153,8 @@ export type OutboxItem = {
   id: string;
   text: string;
   images?: ToolImage[];
+  /** The session that owns this waiting sentence. */
+  sessionId?: string;
   /** sending: the request is in flight; failed: refused; unconfirmed: no answer. */
   state: "sending" | "failed" | "unconfirmed";
   time?: number;

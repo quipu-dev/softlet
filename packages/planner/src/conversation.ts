@@ -118,6 +118,8 @@ export function toModelMessages(
       // Error results carry no images; keep them on the old shape.
       const file = message.isError === true || message.image === undefined ? undefined : filePart(message.image, options);
       if (file === undefined) {
+        const omitted =
+          message.isError !== true && message.image !== undefined ? `\n${omittedImageText(message.image)}` : "";
         out.push({
           role: "tool",
           content: [
@@ -127,7 +129,7 @@ export function toModelMessages(
               toolName: message.name,
               output: message.isError === true
                 ? { type: "error-text", value: message.text }
-                : { type: "text", value: message.text }
+                : { type: "text", value: `${message.text}${omitted}` }
             }
           ]
         });
@@ -272,6 +274,7 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
         : observation.error ?? "tool failed";
       const image = observation.success ? imageRefOf(observation.result) : undefined;
       const file = image === undefined ? undefined : filePart(image, options);
+      const omitted = image !== undefined && file === undefined ? `\n${omittedImageText(image)}` : "";
       messages.push({
         role: "tool",
         content: [
@@ -282,7 +285,7 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
             output: !observation.success
               ? { type: "error-text", value: text }
               : file === undefined
-                ? { type: "text", value: text }
+                ? { type: "text", value: `${text}${omitted}` }
                 : { type: "content", value: [{ type: "text", text }, file] }
           }
         ]
@@ -439,6 +442,7 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
       reasoning = "";
       index = 0;
       calls.length = 0;
+      usage = undefined;
       try {
         await streamOnce();
         break;
@@ -446,19 +450,31 @@ export function createConversationPlanner(options: ConversationPlannerOptions): 
         const aborted = error instanceof Error && error.name === "AbortError";
         // The route may refuse images outright (a text-only model behind the
         // same profile). Drop them once and tell the reader; the transcript
-        // keeps its references either way.
-        if (!aborted && !noImages && looksLikeImageRejection(error)) {
+        // keeps its references either way. Retrying after content or a tool
+        // call was already emitted would duplicate what the reader saw.
+        if (
+          !aborted &&
+          !noImages &&
+          index === 0 &&
+          calls.length === 0 &&
+          usage === undefined &&
+          looksLikeImageRejection(error)
+        ) {
           noImages = true;
           continue;
         }
         // A retry is safe only before anything reached the reader or the meter.
         const retryable = !aborted && usage === undefined && index === 0 && calls.length === 0 && attempt < maxAttempts;
         if (retryable) {
+          // The failed attempt still sent a request; account for it before
+          // starting another one, or a retry-then-success hides the cost.
+          onUsage?.(estimatedUsage(attempt));
           await new Promise((done) => setTimeout(done, 200 * attempt));
           continue;
         }
         // The provider billed the request even though no sample arrived.
         if (usage === undefined) onUsage?.(estimatedUsage(attempt));
+        else onUsage?.(usage);
         throw error;
       }
     }

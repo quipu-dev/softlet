@@ -169,5 +169,6 @@ describe("background jobs", () => {
     await delay(50);
     await jobs.shutdown();
     expect(jobs.summary(job.id).status).toBe("stopped");
+    expect(() => jobs.start("echo late", { sessionId: "s", origin: "job", visible: true })).toThrow("shutting_down");
   });
 });

@@ -38,6 +38,12 @@ describe("cell contract", () => {
     expect(paths).toContain("GET /api/catalog");
     expect(paths).toContain("DELETE /api/model");
     expect(paths).toContain("PUT /api/defaults");
+    expect(paths).toContain("POST /api/sessions/rename");
+    expect(paths).toContain("GET /api/jobs");
+    expect(paths).toContain("GET /api/jobs/output");
+    expect(paths).toContain("POST /api/jobs/stop");
+    expect(paths).toContain("POST /api/jobs/clear");
+    expect(paths).toContain("GET /api/health");
   });
 
   it("publishes event shapes, limits and error codes as facts", () => {
@@ -50,14 +56,14 @@ describe("cell contract", () => {
       "done",
       "error"
     ]);
-    expect(contract.history).toEqual({ cursor: "seq", hasMore: "boolean", nextCursor: "string | null" });
+    expect(contract.history).toEqual({ cursor: "none", hasMore: "boolean", nextCursor: "string | null" });
     expect(contract.limits).toMatchObject({
       readBytes: 50 * 1024,
       shellBytes: 50 * 1024,
       writeBytes: 200_000,
       jobs: 8,
       requestBodyBytes: 1_000_000,
-      imageBytes: 64 * 1024 * 1024
+      imageBytes: 50 * 1024 * 1024
     });
     expect(contract.errors).toContain(409);
   });

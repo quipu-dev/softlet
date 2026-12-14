@@ -25,7 +25,7 @@
 
 ```sh
 pnpm install             # 第一次，或依赖变化时
-node start.js            # 重建 dist/ 并启动；端口取自 agent.json（缺省时随机后写回）
+node start.js            # 重建 dist/ 并启动；端口取自 config.json（缺省时随机后写回）
 node start.js --build-only  # 只构建（pnpm build 就是它；cell 在跑时也能用）
 pnpm dev                 # 同一条宿主，从源码跑（tsx），不构建
 pnpm dev:shell           # Vite 开发服务器，代理 /api 到 4319

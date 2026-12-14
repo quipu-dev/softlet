@@ -103,7 +103,12 @@ describe("images in the request", () => {
       resolveImage
     });
     expect(message).toMatchObject({
-      content: [{ type: "tool-result", output: { type: "text", value: "图片" } }]
+      content: [
+        {
+          type: "tool-result",
+          output: { type: "text", value: `图片\n${omittedImageText(ref)}` }
+        }
+      ]
     });
     expect(omittedImageText(ref)).toContain("图片已省略");
   });

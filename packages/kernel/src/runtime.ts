@@ -162,6 +162,11 @@ export class AgentEngine {
 
   async resume(input: AgentResumeInput): Promise<AgentResult> {
     let state = await this.#loadBoundState(input.runId, input);
+    // Reconciliation writes an observation and sets status back to running;
+    // never revive a stopped/failed/completed run just to reconcile its tail.
+    if (isTerminalStatus(state.status)) {
+      return this.#resultForState(state) as AgentResult;
+    }
     state = await this.#reconcileToolTail(state, input);
 
     while (true) {
@@ -297,6 +302,12 @@ export class AgentEngine {
       state = await this.#recordTokenUsage(state, input, usageReports);
       // Recorded: a later failure in this step must not count them again.
       usageReports.length = 0;
+      // A stop can arrive while the planner is returning. Do not dispatch an
+      // action from a run the operator already stopped.
+      const abortedAfterPlan = abortReason(input.runtime?.abortSignal);
+      if (abortedAfterPlan !== undefined) {
+        return this.#stopState(state, input, abortedAfterPlan);
+      }
       plan = this.#stampActionIdentity(plan, state);
 
       // A planner may return an Action[] to request a parallel tool batch. A
@@ -344,6 +355,8 @@ export class AgentEngine {
           // Recording usage must never replace the failure being reported.
         }
       }
+      const aborted = abortReason(input.runtime?.abortSignal);
+      if (aborted !== undefined) return this.#stopState(state, input, aborted);
       return this.#failState(state, input, errorMessage(error));
     }
   }
@@ -438,6 +451,8 @@ export class AgentEngine {
     actions: Action[],
     input: AgentRunInput
   ): Promise<AgentStepResult> {
+    const aborted = abortReason(input.runtime?.abortSignal);
+    if (aborted !== undefined) return this.#stopState(state, input, aborted);
     if (actions.length === 0 || !actions.every((action) => action.type === "tool_call")) {
       return this.#failState(state, input, "invalid_action_batch");
     }
@@ -448,10 +463,19 @@ export class AgentEngine {
     }
 
     const decisions: PolicyDecision[] = [];
-    for (const action of toolActions) {
+    for (const [index, action] of toolActions.entries()) {
+      // Each member sees the step budget the earlier members are about to
+      // spend. Validating all of them against the same unchanged state let a
+      // single large batch walk past maxSteps.
+      const projected: AgentState = {
+        ...state,
+        step: state.step + index,
+        toolCallCount: state.toolCallCount + index,
+        actions: [...state.actions, ...toolActions.slice(0, index)]
+      };
       const decision = await this.#policy.validate({
         action,
-        state,
+        state: projected,
         agent: input.agent,
         host: input.host
       });
@@ -944,7 +968,8 @@ export class AgentEngine {
     pendingChunks: AgentEvent[]
   ): Promise<Action | Action[]> {
     const pushChunk = this.#makeOnChunk(state, input, pendingChunks);
-    let last: PlannerChunk | Action | Action[] | undefined;
+    let lastAction: Action | Action[] | undefined;
+    let actionCount = 0;
     let chunkCount = 0;
 
     for await (const item of stream) {
@@ -957,21 +982,30 @@ export class AgentEngine {
           await this.#flushReasoningChunks(pendingChunks, input);
           chunkCount = 0;
         }
+      } else {
+        lastAction = item;
+        actionCount += 1;
       }
-      last = item;
     }
 
     // Final flush to ensure all remaining chunks are delivered.
     await this.#flushReasoningChunks(pendingChunks, input);
 
-    if (last === undefined || isPlannerChunk(last)) {
+    if (lastAction === undefined) {
       throw new AgentKernelError(
         "PLANNER_STREAM_NO_ACTION",
         "planStream ended without yielding an Action",
         { runId: state.runId }
       );
     }
-    return last;
+    if (actionCount > 1) {
+      throw new AgentKernelError(
+        "PLANNER_STREAM_MULTIPLE_ACTIONS",
+        "planStream yielded more than one Action",
+        { runId: state.runId, actionCount }
+      );
+    }
+    return lastAction;
   }
 
   async #flushReasoningChunks(pendingChunks: AgentEvent[], input: AgentRunInput): Promise<void> {

@@ -68,6 +68,17 @@ describe("turn state", () => {
     expect(canResume(forced, "manual")).toEqual({ ok: true });
   });
 
+  it("reopens a turn when a resume record arrives", () => {
+    const turn = lastTurn([
+      record("turn/start", { turnId: "t1", text: "一" }),
+      record("turn/end", { turnId: "t1", status: "interrupted", reason: "user" }),
+      record("turn/resume", { turnId: "t1", attempt: 1, mode: "manual" })
+    ]);
+    expect(turn?.end).toBeUndefined();
+    expect(isOpen(turn)).toBe(true);
+    expect(turn?.attempts).toBe(1);
+  });
+
   it("keeps a stopped turn resumable until it is closed as done", () => {
     const stopped = lastTurn([
       record("turn/start", { turnId: "t1", text: "一" }),

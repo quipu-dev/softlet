@@ -551,6 +551,40 @@ describe("AgentEngine runtime", () => {
     expect(resumed.state.step).toBe(2);
   });
 
+  it("does not revive a terminal run just to reconcile its tool tail", async () => {
+    const registry = new ToolRegistry();
+    registerEchoTool(registry);
+    const store = new InMemoryStateStore({ clock: fixedClock() });
+    let planned = 0;
+    const planner: Planner = {
+      async plan() {
+        planned += 1;
+        return finalAnswerAction("unexpected", "should not plan");
+      }
+    };
+    const engine = createAgentEngine({
+      planner,
+      policy: new BasicPolicy({ maxSteps: 5, allowedTools: ["echo"] }),
+      toolRegistry: registry,
+      stateStore: store,
+      clock: fixedClock()
+    });
+    const input = { agent: baseAgent({ tools: ["echo"] }), task: baseTask(), host: baseHost() };
+    const initial = await store.create({ agent: input.agent, task: input.task, host: input.host });
+    const stopped = await store.save({
+      ...initial,
+      status: "stopped",
+      actions: [toolCallAction("pending-action", "echo", { text: "once" })]
+    });
+    const result = await engine.resume({ ...input, runId: stopped.runId });
+    expect(result.status).toBe("stopped");
+    expect(planned).toBe(0);
+    await expect(store.load(stopped.runId)).resolves.toMatchObject({
+      status: "stopped",
+      observations: []
+    });
+  });
+
   it("rejects resume and step when loaded run context does not match without mutating state", async () => {
     const cases = [
       {
@@ -1183,10 +1217,12 @@ describe("iteration ceiling and abort", () => {
     }
 
     const planner = new AbortingPlanner();
+    const observer = recordingObserver();
     const engine = createAgentEngine({
       planner,
       policy: new BasicPolicy({ maxSteps: 100, allowedTools: [] }),
       stateStore: new InMemoryStateStore({ clock: fixedClock() }),
+      observer,
       clock: fixedClock()
     });
 
@@ -1201,8 +1237,34 @@ describe("iteration ceiling and abort", () => {
     if (result.status === "stopped") {
       expect(result.reason).toContain("aborted");
     }
-    // Planned exactly once: the second iteration short-circuited on the signal.
+    // Planned exactly once, and the action returned by that round was not
+    // dispatched after the stop request.
     expect(planner.calls).toBe(1);
+    expect(observer.events.some((event) => event.type === "action_selected")).toBe(false);
+  });
+
+  it("records an abort exception as stopped rather than failed", async () => {
+    const controller = new AbortController();
+    class ThrowingAbortPlanner implements Planner {
+      async plan(): Promise<Action> {
+        controller.abort();
+        throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      }
+    }
+    const engine = createAgentEngine({
+      planner: new ThrowingAbortPlanner(),
+      policy: new BasicPolicy({ maxSteps: 100, allowedTools: [] }),
+      stateStore: new InMemoryStateStore({ clock: fixedClock() }),
+      clock: fixedClock()
+    });
+    const result = await engine.run({
+      agent: baseAgent({ tools: [] }),
+      task: baseTask(),
+      host: baseHost(),
+      runtime: { abortSignal: controller.signal }
+    });
+    expect(result.status).toBe("stopped");
+    if (result.status === "stopped") expect(result.reason).toContain("aborted");
   });
 
   it("emits a budget_exhausted event before stopping", async () => {
@@ -1301,6 +1363,45 @@ describe("Action batching (parallel tool calls per round)", () => {
     expect(result.state.toolCallCount).toBe(2);
     // two tool actions + one final_answer = step advanced by the two tool calls
     expect(result.state.step).toBe(2);
+  });
+
+  it("does not let a batch walk past maxSteps", async () => {
+    const registry = new ToolRegistry();
+    let executed = 0;
+    registry.register({
+      name: "echo",
+      description: "echo",
+      inputSchema: {
+        type: "object",
+        properties: { text: { type: "string" } },
+        required: ["text"],
+        additionalProperties: false
+      },
+      sideEffectLevel: "none",
+      requiredScopes: [],
+      execute: async (args) => {
+        executed += 1;
+        return { echoed: args.text as string };
+      }
+    });
+    const planner = new BatchPlanner([
+      [toolCallAction("b-1", "echo", { text: "a" }), toolCallAction("b-2", "echo", { text: "b" })],
+      finalAnswerAction("f-1", "done")
+    ]);
+    const engine = createAgentEngine({
+      planner,
+      policy: new BasicPolicy({ maxSteps: 1, allowedTools: ["echo"] }),
+      toolRegistry: registry,
+      stateStore: new InMemoryStateStore({ clock: fixedClock() }),
+      clock: fixedClock()
+    });
+    const result = await engine.run({
+      agent: baseAgent({ tools: ["echo"] }),
+      task: baseTask(),
+      host: baseHost()
+    });
+    expect(result.status).toBe("stopped");
+    expect(executed).toBe(0);
   });
 
   it("records an observation and per-action events for every action in the batch", async () => {

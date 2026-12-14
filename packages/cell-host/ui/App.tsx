@@ -156,8 +156,15 @@ export function App() {
    */
   const [outbox, setOutbox] = useState<OutboxItem[]>([]);
   const outboxRef = useRef<OutboxItem[]>([]);
+  /** The session this page displays; never the host's mutable current pointer. */
+  const currentRef = useRef("");
+  const historySeq = useRef(0);
+  const sessionsSeq = useRef(0);
+  const streamingRef = useRef(false);
   /** What the host refused because the turn was over: it becomes a turn of its own. */
-  const [fallback, setFallback] = useState<Array<{ text: string; images?: ToolImage[] }>>([]);
+  const [fallback, setFallback] = useState<
+    Array<{ text: string; images?: ToolImage[]; sessionId: string }>
+  >([]);
   const [streaming, setStreaming] = useState(false);
   const [connected, setConnected] = useState(true);
   /**
@@ -184,10 +191,19 @@ export function App() {
     saveTheme(theme);
   }, [theme]);
 
-  const refreshSessions = useCallback(async () => {
+  const refreshSessions = useCallback(async (adoptCurrent = false): Promise<string | undefined> => {
+    const seq = ++sessionsSeq.current;
     const body = await getJson<{ current?: string; sessions?: SessionSummary[] }>("/api/sessions").catch(() => undefined);
-    if (body?.current !== undefined) setCurrent(body.current);
-    setSessions(body?.sessions ?? []);
+    if (seq !== sessionsSeq.current || body === undefined) return undefined;
+    setSessions(body.sessions ?? []);
+    if (adoptCurrent && typeof body.current === "string" && body.current !== "") {
+      currentRef.current = body.current;
+      setCurrent(body.current);
+    }
+    const id = currentRef.current;
+    const summary = (body.sessions ?? []).find((session) => session.id === id);
+    if (summary !== undefined && typeof summary.running === "boolean") setRunning(summary.running);
+    return body.current;
   }, []);
 
   const refreshJobs = useCallback(async () => {
@@ -220,25 +236,44 @@ export function App() {
       getJson<Config>("/api/config").catch(() => undefined),
       getCatalog().catch(() => undefined)
     ]);
-    setConfig(next);
+    if (next !== undefined) setConfig(next);
     if (nextCatalog !== undefined) setCatalog(nextCatalog);
   }, []);
 
-  const loadHistory = useCallback(async () => {
-    const body = await getJson<{ messages?: Array<Record<string, unknown>> }>("/api/history").catch(() => undefined);
-    setItems((body?.messages ?? []).map(itemOf).filter((item): item is Item => item !== undefined));
+  const loadHistory = useCallback(async (sessionId = currentRef.current): Promise<void> => {
+    if (sessionId === "") return;
+    const seq = ++historySeq.current;
+    const body = await getJson<{ session?: string; messages?: Array<Record<string, unknown>> }>(
+      `/api/history?session=${encodeURIComponent(sessionId)}`
+    ).catch(() => undefined);
+    if (body === undefined) return;
+    if (
+      seq !== historySeq.current ||
+      currentRef.current !== sessionId ||
+      (body.session !== undefined && body.session !== sessionId)
+    ) {
+      return;
+    }
+    setItems((body.messages ?? []).map(itemOf).filter((item): item is Item => item !== undefined));
   }, []);
   /** The steered sentences the log already carries, in order. */
-  const landedStatements = useCallback(async (): Promise<Array<{ text: string; time?: number }> | undefined> => {
-    const body = await getJson<{ messages?: Array<Record<string, unknown>> }>("/api/history").catch(() => undefined);
-    if (body === undefined) return undefined;
-    return (body.messages ?? [])
-      .filter((record) => record.kind === "user" && record.steered === true)
-      .map((record) => ({
-        text: typeof record.text === "string" ? record.text : "",
-        ...(typeof record.time === "number" ? { time: record.time } : {})
-      }));
-  }, []);
+  const landedStatements = useCallback(
+    async (sessionId = currentRef.current): Promise<Array<{ text: string; time?: number }> | undefined> => {
+      if (sessionId === "") return undefined;
+      const body = await getJson<{ session?: string; messages?: Array<Record<string, unknown>> }>(
+        `/api/history?session=${encodeURIComponent(sessionId)}`
+      ).catch(() => undefined);
+      if (body === undefined) return undefined;
+      if (body.session !== undefined && body.session !== sessionId) return undefined;
+      return (body.messages ?? [])
+        .filter((record) => record.kind === "user" && record.steered === true)
+        .map((record) => ({
+          text: typeof record.text === "string" ? record.text : "",
+          ...(typeof record.time === "number" ? { time: record.time } : {})
+        }));
+    },
+    []
+  );
 
   /**
    * A sentence that reached the log but whose 202 never arrived must not be
@@ -249,10 +284,14 @@ export function App() {
    * and when a turn ends; never on a timer.
    */
   const reconcile = useCallback(async (): Promise<void> => {
-    const waiting = outboxRef.current.filter((entry) => entry.state !== "sending");
+    const sessionId = currentRef.current;
+    if (sessionId === "") return;
+    const waiting = outboxRef.current.filter(
+      (entry) => entry.state !== "sending" && (entry.sessionId ?? sessionId) === sessionId
+    );
     if (waiting.length === 0) return;
-    const landed = await landedStatements();
-    if (landed === undefined) return;
+    const landed = await landedStatements(sessionId);
+    if (landed === undefined || currentRef.current !== sessionId) return;
     const taken = new Set<number>();
     const dropped = new Set<string>();
     const failed = new Set<string>();
@@ -273,15 +312,15 @@ export function App() {
         dropped.has(entry.id) ? [] : [failed.has(entry.id) ? { ...entry, state: "failed" as const } : entry]
       )
     );
-    if (dropped.size > 0) await loadHistory();
+    if (dropped.size > 0 && currentRef.current === sessionId) await loadHistory(sessionId);
   }, [landedStatements, loadHistory]);
 
 
   useEffect(() => {
     void (async () => {
       await refreshConfig();
-      await refreshSessions();
-      await loadHistory();
+      const currentId = await refreshSessions(true);
+      if (currentId !== undefined) await loadHistory(currentId);
     })();
   }, [refreshConfig, refreshSessions, loadHistory]);
 
@@ -301,10 +340,20 @@ export function App() {
       try {
         const response = await fetch("/health", { cache: "no-store" });
         if (!response.ok) throw new Error(String(response.status));
-        const health = (await response.json()) as HealthSample & { running?: boolean };
+        const health = (await response.json()) as HealthSample & {
+          running?: boolean;
+          runningSessions?: string[];
+        };
         if (cancelled) return;
         setConnected(true);
-        setRunning(health.running === true);
+        const displayed = currentRef.current;
+        if (displayed !== "") {
+          setRunning(
+            Array.isArray(health.runningSessions)
+              ? health.runningSessions.includes(displayed)
+              : health.running === true
+          );
+        }
         // Capture the previous sample now: React may call the updater after
         // `known` has already moved on, which would compare a sample with itself.
         const previous = known;
@@ -339,7 +388,7 @@ export function App() {
   // A turn outlives the page: after a reload, follow the run until it ends.
   useEffect(() => {
     if (running !== true || streaming) return;
-    const timer = setInterval(() => void loadHistory(), 700);
+    const timer = setInterval(() => void loadHistory(currentRef.current), 700);
     return () => clearInterval(timer);
   }, [running, streaming, loadHistory]);
 
@@ -349,7 +398,7 @@ export function App() {
   useEffect(() => {
     if (wasRunning.current === true && running === false) {
       void refreshSessions();
-      void loadHistory();
+      void loadHistory(currentRef.current);
       void reconcile();
     }
     wasRunning.current = running;
@@ -360,13 +409,24 @@ export function App() {
     // made since: whatever was waiting was drained into it, so those sentences
     // have been read, and they become boundaries.
     if (event.type === "thinking" || event.type === "tool" || event.type === "context") {
-      setItems((previous) =>
-        previous.some((item) => item.kind === "user" && item.steered === true && item.read === false)
-          ? previous.map((item) =>
-              item.kind === "user" && item.steered === true && item.read === false ? { ...item, read: true } : item
-            )
-          : previous
-      );
+      setItems((previous) => {
+        // A new event is evidence about the *active* turn only. A steering row
+        // left unread in an older turn must not be rewritten by this turn.
+        let activeStart = -1;
+        for (let index = previous.length - 1; index >= 0; index -= 1) {
+          const item = previous[index];
+          if (item !== undefined && item.kind === "user" && item.steered !== true) {
+            activeStart = index;
+            break;
+          }
+        }
+        if (activeStart === -1) return previous;
+        return previous.map((item, index) =>
+          index > activeStart && item.kind === "user" && item.steered === true && item.read === false
+            ? { ...item, read: true }
+            : item
+        );
+      });
     }
     setItems((previous) => {
       if (event.type === "text") {
@@ -454,38 +514,64 @@ export function App() {
     });
   };
 
-  const send = async (text: string, images?: ToolImage[]): Promise<void> => {
-    if (streaming) return;
+  const send = async (
+    text: string,
+    images?: ToolImage[],
+    sessionId = currentRef.current
+  ): Promise<boolean> => {
+    if (streamingRef.current || sessionId === "") return false;
+    streamingRef.current = true;
     setStreaming(true);
-    setItems((previous) => [
-      ...previous,
-      { kind: "user", text, ...(images === undefined || images.length === 0 ? {} : { images }), time: Date.now() }
-    ]);
+    const optimistic: Item = {
+      kind: "user",
+      text,
+      ...(images === undefined || images.length === 0 ? {} : { images }),
+      time: Date.now()
+    };
+    setItems((previous) => [...previous, optimistic]);
     const controller = new AbortController();
+    let received = false;
+    const onEvent = (event: ChatEvent): void => {
+      received = true;
+      handle(event);
+    };
+    let accepted = false;
     try {
-      await streamChat(text, handle, controller.signal, images);
+      await streamChat(text, onEvent, controller.signal, images, sessionId);
+      accepted = true;
     } catch (failure) {
       if (!controller.signal.aborted) {
         // A turn failure is part of the transcript, not a banner above it.
         const message = failure instanceof Error ? failure.message : String(failure);
-        setItems((previous) => [...previous, { kind: "notice", text: `这一轮失败：${message}`, time: Date.now() }]);
+        setItems((previous) => {
+          const base = received ? previous : previous.filter((item) => item !== optimistic);
+          return [...base, { kind: "notice", text: `这一轮失败：${message}`, time: Date.now() }];
+        });
       }
     } finally {
+      streamingRef.current = false;
       setStreaming(false);
       await refreshSessions();
-      await loadHistory();
+      if (accepted || received) await loadHistory(sessionId);
     }
+    return accepted;
   };
 
   /**
    * Send one waiting sentence. Only the host's 202 puts it in the transcript;
    * everything else is said on the bubble itself.
    */
-  const deliver = async (id: string, text: string, images?: ToolImage[]): Promise<void> => {
+  const deliver = async (
+    id: string,
+    text: string,
+    images: ToolImage[] | undefined,
+    sessionId: string
+  ): Promise<void> => {
     setOutbox((previous) => previous.map((entry) => (entry.id === id ? { ...entry, state: "sending" } : entry)));
     try {
-      await steerChat(text, images);
+      await steerChat(text, images, sessionId);
       setOutbox((previous) => previous.filter((entry) => entry.id !== id));
+      if (currentRef.current !== sessionId) return;
       // Confirmed: it becomes a row where it was said, which opens the next
       // process block underneath it.
       // Delivered, not yet read: no request has carried it. The next thought,
@@ -507,7 +593,10 @@ export function App() {
         // No turn is running any more. The words were meant to be sent, so they
         // become an ordinary turn of their own instead of a refusal.
         setOutbox((previous) => previous.filter((entry) => entry.id !== id));
-        setFallback((previous) => [...previous, { text, ...(images === undefined ? {} : { images }) }]);
+        setFallback((previous) => [
+          ...previous,
+          { text, ...(images === undefined ? {} : { images }), sessionId }
+        ]);
         return;
       }
       // A refusal is a fact; a broken connection is not — it may have landed.
@@ -522,25 +611,29 @@ export function App() {
     if (streaming) return;
     const next = fallback[0];
     if (next === undefined) return;
+    if (currentRef.current !== next.sessionId) return;
     setFallback((previous) => previous.slice(1));
-    void send(next.text, next.images);
+    void send(next.text, next.images, next.sessionId);
   }, [streaming, fallback, send]);
 
   // A message typed while the turn runs. It waits under the transcript as a
   // user bubble until the host confirms it.
   const steer = async (text: string, images?: ToolImage[]): Promise<void> => {
+    const sessionId = currentRef.current;
+    if (sessionId === "") return;
     const id = `out-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
     setOutbox((previous) => [
       ...previous,
       {
         id,
         text,
+        sessionId,
         ...(images === undefined || images.length === 0 ? {} : { images }),
         state: "sending",
         time: Date.now()
       }
     ]);
-    await deliver(id, text, images);
+    await deliver(id, text, images, sessionId);
   };
 
   // Retrying asks the log first: a sentence that landed while the page was cut
@@ -548,53 +641,73 @@ export function App() {
   const retrySteer = async (id: string): Promise<void> => {
     const entry = outboxRef.current.find((item) => item.id === id);
     if (entry === undefined) return;
-    const landed = await landedStatements();
+    const sessionId = entry.sessionId ?? currentRef.current;
+    if (sessionId === "") return;
+    const landed = await landedStatements(sessionId);
     if (landed !== undefined && landed.some((record) => record.text === entry.text && (record.time ?? 0) >= (entry.time ?? 0) - 1000)) {
       setOutbox((previous) => previous.filter((item) => item.id !== id));
-      await loadHistory();
+      if (currentRef.current === sessionId) await loadHistory(sessionId);
       return;
     }
-    await deliver(id, entry.text, entry.images);
+    await deliver(id, entry.text, entry.images, sessionId);
   };
 
   // Stopping is a server-side decision: closing the socket only stops the view.
   const stop = (): void => {
-    void postJson("/api/stop").catch(() => undefined);
+    const sessionId = currentRef.current;
+    void postJson("/api/stop", sessionId === "" ? {} : { session: sessionId }).catch(() => undefined);
   };
 
   // The stopped turn keeps its half-written text; continuing replays it with a
   // reminder, so the model picks up where it left off instead of restarting.
   const resume = (): void => {
-    void postJson("/api/sessions/resume").catch(() => undefined);
+    const sessionId = currentRef.current;
+    void postJson("/api/sessions/resume", sessionId === "" ? {} : { session: sessionId }).catch(() => undefined);
   };
 
   // The page has one visible transcript. Switching it while a stream is open
   // would mix two sessions' events; the API supports it, the view does not yet.
   const newSession = async (): Promise<void> => {
     if (streaming) return;
-    await postJson("/api/sessions");
+    const body = await postJson<{ current?: string }>("/api/sessions");
+    if (typeof body.current === "string" && body.current !== "") {
+      currentRef.current = body.current;
+      setCurrent(body.current);
+      setItems([]);
+    }
     await refreshSessions();
-    await loadHistory();
+    if (currentRef.current !== "") await loadHistory(currentRef.current);
   };
 
   const selectSession = async (id: string): Promise<void> => {
     if (streaming) return;
     await postJson("/api/sessions/select", { id });
+    currentRef.current = id;
+    setCurrent(id);
+    setItems([]);
     await refreshSessions();
-    await loadHistory();
+    await loadHistory(id);
   };
 
   const deleteSession = async (id: string): Promise<void> => {
-    if (streaming) return;
-    await postJson("/api/sessions/delete", { id });
+    if (streaming || id === currentRef.current) return;
+    try {
+      await postJson("/api/sessions/delete", { id });
+    } catch {
+      return;
+    }
     await refreshSessions();
-    await loadHistory();
+    if (currentRef.current !== "") await loadHistory(currentRef.current);
   };
 
   // A rename is an appended title record, so it works for any session the page
   // can read; the list simply shows the newest title.
   const renameSession = async (id: string, title: string): Promise<void> => {
-    await postJson("/api/sessions/rename", { id, title });
+    try {
+      await postJson("/api/sessions/rename", { id, title });
+    } catch {
+      return;
+    }
     await refreshSessions();
   };
 
@@ -661,7 +774,7 @@ export function App() {
           onAttach: attachImage,
           onStop: stop,
           onResume: resume,
-          outbox,
+          outbox: outbox.filter((entry) => (entry.sessionId ?? current) === current),
           onRetry: (id: string) => void retrySteer(id)
         }}
         sessions={{

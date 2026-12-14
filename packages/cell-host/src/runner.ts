@@ -261,6 +261,7 @@ export class CellRunner {
                   block: update.block,
                   digest: update.digest,
                   text: update.text,
+                  ...(update.names === undefined ? {} : { names: update.names }),
                   ...(update.change === undefined ? {} : { change: update.change }),
                   turnId
                 });

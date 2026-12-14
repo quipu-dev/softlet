@@ -35,7 +35,7 @@ const result = await engine.run({ agent, task, host, observer });
 
 审批流、能力注册表、委派、自调度、目标栈、上下文压缩、记忆治理、反思循环、
 执行日志回放、schema 迁移、会话链、权限分级、内建假 planner。裁剪理由与代价见
-[ADR-SSF2QWMF](../../docs/adr/0060-trim-the-kernel.md)；上游来源见 `PROVENANCE.md`。
+[ADR-SSF2QWMF](../../docs/adr/01M9PB6000SNFVFPTMSSF2QWMF.md)；上游来源见 `PROVENANCE.md`。
 
 ## 许可
 

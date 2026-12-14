@@ -27,6 +27,21 @@ export type CopySet = {
   source: "git" | "fallback";
 };
 
+
+/** Per-machine state that must never travel in a fallback copy either. */
+export function isLocalStateName(name: string): boolean {
+  return (
+    name === "config.json" ||
+    name === "credentials.env" ||
+    name === ".env" ||
+    (name.startsWith(".env.") && name !== ".env.example") ||
+    name === ".stitcher" ||
+    name === ".pytest_cache" ||
+    name === ".pnpm-store" ||
+    name === ".DS_Store"
+  );
+}
+
 export type CopySetOptions = {
   /** Never copied, whatever git says (history, memory, artifacts). */
   dropped: Iterable<string>;

@@ -198,6 +198,8 @@ export type BlockUpdate = {
   /** The rendered replacement, ready to be written and sent. */
   text: string;
   digest: string;
+  /** The set the replacement is about, so the next replacement can diff it. */
+  names?: string[];
   change?: NameChange;
 };
 
@@ -230,6 +232,7 @@ export function pendingBlockUpdates(session: SessionFile, input: BlockInput): Bl
       body: block.body,
       text: renderBlock(block.name, body, "update"),
       digest,
+      ...(block.names === undefined ? {} : { names: block.names }),
       ...(change === undefined ? {} : { change })
     });
   }

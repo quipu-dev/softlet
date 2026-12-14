@@ -87,6 +87,11 @@ export function lastTurn(records: readonly SessionRecord[]): TurnState | undefin
         if (mode === "force") turn.forceResumes += 1;
         else if (mode === "manual") turn.manualResumes += 1;
         else turn.autoResumes += 1;
+        // A continuation reopens the turn. Without this, a second crash in a
+        // resumed run still looked like the old closed turn: recovery skipped
+        // dangling calls and a manual resume whose old reason was "user" was
+        // silently abandoned.
+        turn.end = undefined;
         break;
       }
       case "turn/interrupt": {

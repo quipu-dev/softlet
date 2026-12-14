@@ -75,6 +75,8 @@ export type ApplyResult = { ok: boolean; revision: number; log: string };
 const MAX_READ_LINES = 2000;
 const MAX_READ_BYTES = 50 * 1024;
 const MAX_WRITE = 200_000;
+/** The read tool refuses to buffer an arbitrarily large file into memory. */
+const MAX_READ_INPUT = 64 * 1024 * 1024;
 const MAX_SHELL_LINES = 2000;
 const MAX_SHELL_BYTES = 50 * 1024;
 /** How long a shell command may hold the turn before it becomes a background job. */
@@ -152,6 +154,8 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
       if (!existsSync(target)) throw new Error(`not_found: ${rel}`);
       const stat = statSync(target);
       if (stat.isDirectory()) throw new Error(`not_a_file: ${rel} (use shell: ls ${rel})`);
+      if (!stat.isFile()) throw new Error(`not_a_regular_file: ${rel}`);
+      if (stat.size > MAX_READ_INPUT) throw new Error(`file_too_large: ${rel} (${stat.size} bytes; use shell)`);
       const buffer = readFileSync(target);
       if (mediaTypeOfBuffer(buffer) !== undefined) {
         // Admit once: the stored object is immutable, so every later request
@@ -178,7 +182,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     execute: async (args) => {
       const { rel, target } = targetOf(args.path);
       const content = typeof args.content === "string" ? args.content : "";
-      if (content.length > MAX_WRITE) throw new Error("content_too_large");
+      if (Buffer.byteLength(content) > MAX_WRITE) throw new Error("content_too_large");
       mkdirSync(dirname(target), { recursive: true });
       writeFileSync(target, content);
       return { path: rel, bytes: Buffer.byteLength(content) } as unknown as JsonObject;
@@ -211,7 +215,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
       if (first < 0) throw new Error("oldString_not_found");
       if (text.indexOf(oldString, first + oldString.length) >= 0) throw new Error("oldString_not_unique");
       const next = text.slice(0, first) + newString + text.slice(first + oldString.length);
-      if (next.length > MAX_WRITE) throw new Error("content_too_large");
+      if (Buffer.byteLength(next) > MAX_WRITE) throw new Error("content_too_large");
       writeFileSync(target, next);
       return { path: rel, replaced: 1 } as unknown as JsonObject;
     }

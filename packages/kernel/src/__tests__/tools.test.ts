@@ -884,6 +884,40 @@ describe("ToolExecutor", () => {
     expect(stages).toEqual(["semantic_validate", "failure"]);
   });
 
+  it("turns a throwing semantic validator into a failed observation", async () => {
+    let executed = false;
+    const registry = new ToolRegistry();
+    registry.register({
+      name: "throwing_validator",
+      description: "Throwing validator",
+      inputSchema: { type: "object" },
+      sideEffectLevel: "none",
+      requiredScopes: [],
+      validateInput: () => {
+        throw new Error("validator exploded");
+      },
+      execute: async () => {
+        executed = true;
+        return { ok: true };
+      }
+    });
+    const executor = new ToolExecutor({
+      registry,
+      policy: new BasicPolicy({ maxSteps: 3, allowedTools: ["throwing_validator"] })
+    });
+    const observation = await executor.execute({
+      action: toolCall("throwing_validator", {}),
+      state,
+      host
+    });
+    expect(observation).toMatchObject({
+      success: false,
+      error: "Semantic validation failed: validator exploded",
+      errorCode: "semantic_validation_failed"
+    });
+    expect(executed).toBe(false);
+  });
+
   it("handles sanitization and hook failures as observations without masking originals", async () => {
     const registry = new ToolRegistry();
     registry.register({

@@ -7,7 +7,9 @@ import {
   SessionFormatMismatch,
   createSession,
   currentSession,
+  deleteSession,
   inspectSession,
+  isValidSessionId,
   listSessions,
   mintSessionFormat,
   openSession,
@@ -104,6 +106,18 @@ describe("torn session files", () => {
     const reopened = openSession(dir, session.id);
     expect(reopened.records()).toHaveLength(1);
     expect(reopened.torn).toBe(2);
+  });
+
+  it("skips syntactically valid lines that lack the record shape", () => {
+    const dir = instance();
+    const session = createSession(dir, "demo");
+    session.append("session/title", { title: "ok" });
+    const path = join(dir, "sessions", session.id, "session.jsonl");
+    appendFileSync(path, '{"type":"session/title"}\n{"type":"turn/start","seq":2,"time":1,"data":null}\n');
+    const reopened = openSession(dir, session.id);
+    expect(reopened.records()).toHaveLength(1);
+    expect(reopened.torn).toBe(2);
+    expect(reopened.title()).toBe("ok");
   });
 
   it("starts a fresh line after a torn tail so the next record survives", () => {
@@ -259,5 +273,55 @@ describe("format boundary", () => {
     expect(listSessions(dir).map((summary) => summary.state).sort()).toEqual(["ok", "unreadable-format"]);
     // The old file is not rewritten or removed to make the new session work.
     expect(readFileSync(path, "utf8")).toContain('"2099-01-01.1"');
+  });
+});
+
+
+describe("session id boundary", () => {
+  it("rejects path-shaped session ids everywhere", () => {
+    const dir = instance();
+    const session = createSession(dir, "demo");
+    expect(isValidSessionId(session.id)).toBe(true);
+    expect(isValidSessionId("../outside")).toBe(false);
+    expect(isValidSessionId("./" + session.id)).toBe(false);
+    expect(isValidSessionId("a/b")).toBe(false);
+    expect(isValidSessionId("a\\b")).toBe(false);
+    expect(isValidSessionId("")).toBe(false);
+    expect(() => openSession(dir, "../outside")).toThrow("invalid session id");
+    expect(() => selectSession(dir, "../outside")).toThrow("invalid session id");
+    expect(() => inspectSession(dir, "../outside")).toThrow("invalid session id");
+    expect(() => deleteSession(dir, "../outside")).toThrow("invalid session id");
+    expect(() => createSession(dir, "demo", { id: "../outside" })).toThrow("invalid session id");
+  });
+
+  it("cannot delete the current session through an alias", () => {
+    const dir = instance();
+    const session = createSession(dir, "demo");
+    expect(() => deleteSession(dir, session.id)).toThrow("cannot delete the current session");
+    expect(() => deleteSession(dir, "./" + session.id)).toThrow("invalid session id");
+    expect(() => deleteSession(dir, "../../victim")).toThrow("invalid session id");
+    expect(existsSync(join(dir, "sessions", session.id, "session.jsonl"))).toBe(true);
+  });
+
+  it("refuses a session directory whose header names another session", () => {
+    const dir = instance();
+    const path = join(dir, "sessions", "sess-alpha", "session.jsonl");
+    mkdirSync(join(dir, "sessions", "sess-alpha"), { recursive: true });
+    writeFileSync(
+      path,
+      `${JSON.stringify({ type: "session", format: SESSION_FORMAT, id: "sess-beta", instanceId: "demo", createdAt: 1 })}\n`
+    );
+    expect(() => openSession(dir, "sess-alpha")).toThrow("header id does not match");
+    expect(inspectSession(dir, "sess-alpha").state).toBe("unreadable-header");
+  });
+
+  it("adopts another writer's records before computing the next seq", () => {
+    const dir = instance();
+    const first = createSession(dir, "demo", { id: "sess-shared" });
+    first.append("turn/start", { turnId: "t1", text: "a" });
+    const second = openSession(dir, "sess-shared");
+    second.append("turn/user", { text: "b" });
+    first.append("turn/end", { turnId: "t1", status: "done" });
+    expect(first.records().map((record) => record.seq)).toEqual([1, 2, 3]);
   });
 });

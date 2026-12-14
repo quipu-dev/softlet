@@ -20,7 +20,7 @@ import { cpSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } 
 import { spawnSync } from "node:child_process";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { topLevelCopySet, type CopySet } from "./copy-set.js";
+import { isLocalStateName, topLevelCopySet, type CopySet } from "./copy-set.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -29,7 +29,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  * memory. Only the first path segment counts — a `dist/` inside `node_modules`
  * is that dependency's source, not a build artifact.
  */
-const DROPPED = [".git", ".tmp", "tmp", "coverage", "dist", ".softlet", "data", "machines"];
+const DROPPED = [".git", ".tmp", "tmp", "coverage", "dist", ".softlet", "data", "machines", ".stitcher", ".pytest_cache", "config.json"];
 
 const IGNORE = `node_modules/
 dist/
@@ -141,6 +141,7 @@ function copy(): void {
       // Dependencies are the caller's install step, never carried: a copied
       // hoisted tree is a second physical copy of the store (ADR-DSX5WM23).
       if (first === "node_modules") return false;
+      if (copySet.allow === undefined && isLocalStateName(first)) return false;
       return copySet.allow === undefined ? !dropped.has(first) : copySet.allow.has(first);
     }
   });
@@ -218,6 +219,8 @@ function verifyStructure(): void {
 
   const kept = DROPPED.filter((entry) => existsSync(join(options.target, entry)));
   if (kept.length > 0) throw new Error(`copy kept ${kept.join(", ")}`);
+  const localState = readdirSync(options.target).filter((entry) => isLocalStateName(entry));
+  if (localState.length > 0) throw new Error(`copy kept local state: ${localState.join(", ")}`);
 
   // A copied folder that is itself a repository becomes a gitlink in the
   // child's first commit: its contents are not in this history and a clone

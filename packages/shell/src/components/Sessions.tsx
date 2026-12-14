@@ -265,8 +265,14 @@ export function Sessions(props: {
                         <button
                           type="button"
                           className="session-menu-item danger"
-                          disabled={props.sessions.length <= 1}
-                          title={props.sessions.length <= 1 ? "最后一个会话不能删除" : undefined}
+                          disabled={props.sessions.length <= 1 || session.id === props.current}
+                          title={
+                            session.id === props.current
+                              ? "不能删除当前会话"
+                              : props.sessions.length <= 1
+                                ? "最后一个会话不能删除"
+                                : undefined
+                          }
                           onClick={() => open({ id: session.id, step: "confirm" })}
                         >
                           删除会话

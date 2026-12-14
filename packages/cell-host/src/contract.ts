@@ -35,6 +35,7 @@ export type EventDescription = {
 
 const ENDPOINTS: readonly Endpoint[] = [
   { method: "GET", path: "/health", response: "ok, cell, version, planner, model, provider, baseURL, modelSource, key, keyName, error?, tools, revision, bootId, running, runningSessions, turns" },
+  { method: "GET", path: "/api/health", response: "same as /health" },
   { method: "GET", path: "/api/contract", response: "protocol, cell, tools, concurrency, endpoints, events, history, limits, errors" },
   { method: "GET", path: "/api/catalog", response: "providers, default?, error?" },
   { method: "GET", path: "/api/config", response: "name, version, profile, modelSource, key, defaults?, error?, port, actualPort, contextWindow, revision" },
@@ -51,6 +52,11 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: "POST", path: "/api/sessions/delete", request: "id", response: "ok" },
   { method: "POST", path: "/api/sessions/resume", request: "session?", response: "ok, session, turnId" },
   { method: "POST", path: "/api/sessions/select", request: "id", response: "current" },
+  { method: "POST", path: "/api/sessions/rename", request: "id, title", response: "ok, id, title" },
+  { method: "GET", path: "/api/jobs", response: "foregroundSeconds, jobs" },
+  { method: "GET", path: "/api/jobs/output", request: "id, offset?", response: "offset, next, bytes, text, truncated" },
+  { method: "POST", path: "/api/jobs/stop", request: "id", response: "id, stopped, status" },
+  { method: "POST", path: "/api/jobs/clear", response: "cleared" },
   { method: "POST", path: "/api/chat", request: "session?, text, images?", response: "text/event-stream of events" },
   { method: "POST", path: "/api/steer", request: "session?, text, images?", response: "steered, session, turnId, seq" },
   { method: "POST", path: "/api/stop", request: "session?", response: "ok, session, turnId" },
@@ -85,7 +91,7 @@ export type Contract = {
   };
   endpoints: readonly Endpoint[];
   events: readonly EventDescription[];
-  history: { cursor: "seq"; hasMore: "boolean"; nextCursor: "string | null" };
+  history: { cursor: "none"; hasMore: "boolean"; nextCursor: "string | null" };
   limits: typeof CELL_LIMITS & { requestBodyBytes: number; imageBytes: number };
   errors: readonly number[];
 };
@@ -109,11 +115,11 @@ export function buildContract(input: ContractInput): Contract {
     },
     endpoints: ENDPOINTS,
     events: EVENTS,
-    history: { cursor: "seq", hasMore: "boolean", nextCursor: "string | null" },
+    history: { cursor: "none", hasMore: "boolean", nextCursor: "string | null" },
     limits: {
       ...CELL_LIMITS,
       requestBodyBytes: 1_000_000,
-      imageBytes: 64 * 1024 * 1024
+      imageBytes: 50 * 1024 * 1024
     },
     errors: [400, 403, 404, 405, 409, 413, 500, 503]
   };

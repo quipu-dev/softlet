@@ -2,6 +2,7 @@ import type { JsonValue } from "./contracts.js";
 
 export type AgentKernelErrorCode =
   | "PLANNER_STREAM_NO_ACTION"
+  | "PLANNER_STREAM_MULTIPLE_ACTIONS"
   | "STATE_VERSION_CONFLICT"
   | "STATE_SCHEMA_MISMATCH"
   | "STATE_LOCK_TIMEOUT"

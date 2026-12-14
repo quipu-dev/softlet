@@ -13,11 +13,11 @@
  * traces dropped. A detached check should not carry local indexes either.
  */
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { topLevelCopySet, type CopySet } from "./copy-set.js";
+import { isLocalStateName, topLevelCopySet, type CopySet } from "./copy-set.js";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -51,7 +51,7 @@ const bwrap = canBwrap();
 let server: ChildProcess | undefined;
 
 /** VCS internals, run traces and the scratch dirs this tool creates. */
-const DROPPED = [".git", ".softlet", ".detach-home", ".detach-tmp"];
+const DROPPED = [".git", ".softlet", ".detach-home", ".detach-tmp", "data", "machines", "tmp", ".tmp", "config.json", ".stitcher", ".pytest_cache"];
 let copySet: CopySet;
 try {
   copySet = topLevelCopySet(source, { dropped: DROPPED, keep: ["node_modules"] });
@@ -72,8 +72,13 @@ try {
       const rel = relative(source, path);
       if (rel === "") return true;
       const relative_ = rel.split(sep);
-      if (relative_.some((segment) => DROPPED.includes(segment) || segment.startsWith(".detach-"))) return false;
-      return copySet.allow === undefined ? true : copySet.allow.has(relative_[0] ?? "");
+      const first = relative_[0] ?? "";
+      if (DROPPED.includes(first) || first.startsWith(".detach-")) return false;
+      if (copySet.allow === undefined && isLocalStateName(first)) return false;
+      if (relative_.some((segment) => segment === ".git" || segment === ".softlet" || segment.startsWith(".detach-"))) {
+        return false;
+      }
+      return copySet.allow === undefined ? true : copySet.allow.has(first);
     }
   });
   if (copySet.skipped.length > 0) {
@@ -107,29 +112,41 @@ try {
     if (!stat.isFile() || stat.size > 512 * 1024) continue;
     if (/\.(tgz|png|ico|woff2|map)$/.test(file)) continue;
     const text = readFileSync(file, "utf8");
-    if (text.includes(REPO) || text.includes(REPO + sep)) referenced.push(relative(cell, file));
+    const needles = source === REPO ? [REPO] : [REPO, source];
+    if (needles.some((needle) => text.includes(needle) || text.includes(needle + sep))) {
+      referenced.push(relative(cell, file));
+    }
   }
   check(escaped.length === 0, `no symlink escapes the cell${escaped.length === 0 ? "" : `: ${escaped.join(", ")}`}`);
-  check(referenced.length === 0, `no file names the repo${referenced.length === 0 ? "" : `: ${referenced.join(", ")}`}`);
+  check(referenced.length === 0, `no file names the source or repo${referenced.length === 0 ? "" : `: ${referenced.join(", ")}`}`);
 
   // 2. Everything below runs from the copy with a minimal environment, and
   //    with the repo path replaced by an empty mount when bwrap is present.
-  const env = {
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
-    HOME: home,
-    TMPDIR: temp,
-    LANG: "C.UTF-8"
-  };
+  // Non-live runs get no machine config and no secrets. Live runs must inherit
+  // the operator's environment so a cell with no pin follows the machine
+  // default (including its named credential), rather than falling back to the
+  // official endpoint.
+  const env = live
+    ? { ...process.env, PATH: process.env.PATH ?? "/usr/bin:/bin", TMPDIR: temp, LANG: "C.UTF-8" }
+    : {
+        PATH: process.env.PATH ?? "/usr/bin:/bin",
+        HOME: home,
+        TMPDIR: temp,
+        LANG: "C.UTF-8"
+      };
 
   // 3. Artifacts are not shipped: the copy rebuilds them from its own sources.
   rmSync(join(cell, "dist"), { recursive: true, force: true });
 
-  const key = live ? readKey() : undefined;
-  server = spawnIn(env, {
-    SOFTLET_CREDENTIALS: join(cell, "no-credentials"),
-    SOFTLET_CONFIG_HOME: join(cell, "no-config-home"),
-    ...(key === undefined ? {} : { DEEPSEEK_API_KEY: key })
-  });
+  server = spawnIn(
+    env,
+    live
+      ? {}
+      : {
+          SOFTLET_CREDENTIALS: join(cell, "no-credentials"),
+          SOFTLET_CONFIG_HOME: join(cell, "no-config-home")
+        }
+  );
   let output = "";
   server.stdout?.on("data", (chunk) => (output += String(chunk)));
   server.stderr?.on("data", (chunk) => (output += String(chunk)));
@@ -158,8 +175,12 @@ try {
   rmSync(probe, { force: true });
 
   if (live) {
-    if (key === undefined) {
-      problems.push("--live asked for a model turn but no key is configured outside the cell");
+    const config = (await json(`http://127.0.0.1:${port}/api/config`)) as
+      | { key?: { status?: string; name?: string; message?: string }; error?: string }
+      | undefined;
+    if (config?.key?.status !== "configured") {
+      const why = config?.error ?? config?.key?.message ?? (config?.key?.name === undefined ? "no model key" : `missing ${config.key.name}`);
+      problems.push(`--live asked for a model turn but the cell has no usable model: ${why}`);
     } else {
       const token = `DETACH-${Date.now()}`;
       const response = await fetch(`http://127.0.0.1:${port}/api/chat`, {
@@ -221,6 +242,7 @@ function wrapper(argv: string[]): { file: string; argv: string[] } {
       "--dev", "/dev",
       "--proc", "/proc",
       "--tmpfs", REPO,
+      ...(source === REPO ? [] : ["--tmpfs", source]),
       "--bind", cell, cell,
       "--chdir", cell,
       process.execPath,
@@ -229,7 +251,7 @@ function wrapper(argv: string[]): { file: string; argv: string[] } {
   };
 }
 
-function spawnIn(env: Record<string, string>, extra: Record<string, string> = {}): ChildProcess {
+function spawnIn(env: NodeJS.ProcessEnv, extra: Record<string, string> = {}): ChildProcess {
   const spec = wrapper(["start.js"]);
   return spawn(spec.file, spec.argv, {
     cwd: cell,
@@ -254,21 +276,6 @@ async function stop(child: ChildProcess): Promise<void> {
   if (child.exitCode === null) signal("SIGKILL");
   child.stdout?.destroy();
   child.stderr?.destroy();
-}
-
-function readKey(): string | undefined {
-  if (process.env.DEEPSEEK_API_KEY !== undefined && process.env.DEEPSEEK_API_KEY !== "") return process.env.DEEPSEEK_API_KEY;
-  const file = join(homedir(), ".config", "softlet", "credentials.env");
-  if (!existsSync(file)) return undefined;
-  for (const raw of readFileSync(file, "utf8").split("\n")) {
-    const line = raw.trim();
-    const index = line.indexOf("=");
-    if (index > 0 && line.slice(0, index).trim() === "DEEPSEEK_API_KEY") {
-      const value = line.slice(index + 1).trim();
-      if (value !== "") return value;
-    }
-  }
-  return undefined;
 }
 
 function walk(root: string): string[] {

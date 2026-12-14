@@ -221,7 +221,20 @@ export class ToolExecutor {
       );
     }
 
-    const inputResult = this.#compile(tool.inputSchema)(args);
+    let inputResult: ReturnType<CompiledSchemaValidator>;
+    try {
+      inputResult = this.#compile(tool.inputSchema)(args);
+    } catch (error) {
+      const normalized = toError(error);
+      await this.#runErrorHook(tool, normalized, args, baseContext);
+      return this.#failedObservation(
+        input.action,
+        startedAt,
+        `Schema validation failed: ${normalized.message}`,
+        "schema_validation_failed",
+        progressEvents
+      );
+    }
     if (!inputResult.valid) {
       return this.#failedObservation(
         input.action,
@@ -233,7 +246,20 @@ export class ToolExecutor {
     }
 
     if (tool.validateInput !== undefined) {
-      const validationError = await tool.validateInput(args, baseContext);
+      let validationError: string | undefined;
+      try {
+        validationError = await tool.validateInput(args, baseContext);
+      } catch (error) {
+        const normalized = toError(error);
+        await this.#runErrorHook(tool, normalized, args, baseContext);
+        return this.#failedObservation(
+          input.action,
+          startedAt,
+          `Semantic validation failed: ${normalized.message}`,
+          "semantic_validation_failed",
+          progressEvents
+        );
+      }
       if (validationError !== undefined) {
         const error = new Error(`Semantic validation failed: ${validationError}`);
         await this.#runErrorHook(tool, error, args, baseContext);
@@ -317,25 +343,37 @@ export class ToolExecutor {
     progressEvents: JsonObject[]
   ): Promise<JsonValue> {
     if (tool.timeoutMs === undefined) {
-      return tool.execute(args, {
-        ...this.#toolContext(tool, input, progressEvents),
-        abortSignal: input.runtime?.abortSignal
+      const runtimeSignal = input.runtime?.abortSignal;
+      if (runtimeSignal === undefined) {
+        return tool.execute(args, {
+          ...this.#toolContext(tool, input, progressEvents),
+          abortSignal: undefined
+        });
+      }
+      if (runtimeSignal.aborted) throw new Error("aborted");
+      return await new Promise<JsonValue>((resolve, reject) => {
+        const onAbort = (): void => reject(new Error("aborted"));
+        runtimeSignal.addEventListener("abort", onAbort, { once: true });
+        Promise.resolve()
+          .then(() =>
+            tool.execute(args, {
+              ...this.#toolContext(tool, input, progressEvents),
+              abortSignal: runtimeSignal
+            })
+          )
+          .then(resolve, reject)
+          .finally(() => runtimeSignal.removeEventListener("abort", onAbort));
       });
     }
 
     const timeoutMs = Math.max(0, Math.floor(tool.timeoutMs));
     const abortController = new AbortController();
     const runtimeSignal = input.runtime?.abortSignal;
-    const abortFromRuntime = () => abortController.abort(runtimeSignal?.reason);
-
-    if (runtimeSignal?.aborted) {
-      abortFromRuntime();
-    } else {
-      runtimeSignal?.addEventListener("abort", abortFromRuntime, { once: true });
-    }
+    if (runtimeSignal?.aborted) throw new Error("aborted");
 
     let timeout: ReturnType<typeof setTimeout> | undefined;
     let timedOut = false;
+    let onAbort: (() => void) | undefined;
     const toolPromise = Promise.resolve().then(() =>
       tool.execute(args, {
         ...this.#toolContext(tool, input, progressEvents),
@@ -349,17 +387,25 @@ export class ToolExecutor {
         reject(new Error(`Tool timed out after ${timeoutMs}ms`));
       }, timeoutMs);
     });
+    const abortPromise = new Promise<JsonValue>((_resolve, reject) => {
+      if (runtimeSignal === undefined) return;
+      onAbort = () => {
+        abortController.abort(runtimeSignal.reason);
+        reject(new Error("aborted"));
+      };
+      runtimeSignal.addEventListener("abort", onAbort, { once: true });
+    });
 
     try {
-      return await Promise.race([toolPromise, timeoutPromise]);
+      return await Promise.race([toolPromise, timeoutPromise, abortPromise]);
     } finally {
       if (timeout !== undefined) {
         clearTimeout(timeout);
       }
-      runtimeSignal?.removeEventListener("abort", abortFromRuntime);
-      if (timedOut) {
-        toolPromise.catch(() => undefined);
+      if (runtimeSignal !== undefined && onAbort !== undefined) {
+        runtimeSignal.removeEventListener("abort", onAbort);
       }
+      void toolPromise.catch(() => undefined);
     }
   }
 

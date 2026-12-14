@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve, sep } from "node:path";
 
 /**
  * Execution records, shaped after the session format this project's agent
@@ -114,8 +114,36 @@ export function sessionsRoot(instanceDir: string): string {
   return join(instanceDir, "sessions");
 }
 
+/** Session ids are directory names, never paths. Keep old ids readable. */
+const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+
+export function isValidSessionId(id: unknown): id is string {
+  return typeof id === "string" && SESSION_ID.test(id) && id !== "." && id !== "..";
+}
+
+function checkedSessionId(id: string): string {
+  if (!isValidSessionId(id)) throw new Error(`invalid session id: ${JSON.stringify(id)}`);
+  return id;
+}
+
+/**
+ * Resolve one session directory and prove it stays under the sessions root.
+ * The id check is the primary boundary; the path check catches future callers
+ * that hand in something other than an id.
+ */
 function sessionDir(instanceDir: string, id: string): string {
-  return join(sessionsRoot(instanceDir), id);
+  const clean = checkedSessionId(id);
+  const root = resolve(sessionsRoot(instanceDir));
+  const dir = resolve(root, clean);
+  if (dir === root || !dir.startsWith(root + sep)) {
+    throw new Error(`invalid session id: ${JSON.stringify(id)}`);
+  }
+  try {
+    if (lstatSync(dir).isSymbolicLink()) throw new Error(`session directory is a symlink: ${clean}`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  return dir;
 }
 
 /** The existing log for a session: the plain name, else the pre-ULID name. */
@@ -126,6 +154,18 @@ function sessionPath(instanceDir: string, id: string): string {
   const legacy = join(dir, LEGACY_FILE_NAME);
   if (existsSync(legacy)) return legacy;
   return canonical;
+}
+
+/** A readable record has the shape every projection relies on. */
+function isSessionRecord(value: unknown): value is SessionRecord {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  if (typeof record.type !== "string" || record.type === "") return false;
+  if (typeof record.seq !== "number" || !Number.isInteger(record.seq) || record.seq < 1) return false;
+  if (typeof record.time !== "number" || !Number.isFinite(record.time)) return false;
+  if (record.data === null || typeof record.data !== "object" || Array.isArray(record.data)) return false;
+  if (record.eventId !== undefined && typeof record.eventId !== "string") return false;
+  return true;
 }
 
 export class SessionFile {
@@ -186,9 +226,11 @@ export class SessionFile {
   }
 
   append(type: string, data: Record<string, unknown>, options: { eventId?: string; time?: number } = {}): SessionRecord | undefined {
+    // Adopt records another writer appended before computing the next seq.
+    // The old check-before-refresh let two writers both emit the same seq.
+    this.refresh();
     if (options.eventId !== undefined && this.hasEvent(options.eventId)) return undefined;
 
-    if (this.#records === undefined) this.#load();
     const records = this.#records ?? [];
     const record: SessionRecord = {
       type,
@@ -203,7 +245,7 @@ export class SessionFile {
     this.#size += Buffer.byteLength(line);
     this.#tailBroken = false;
     records.push(record);
-    this.#eventIds?.add(record.eventId ?? "");
+    if (record.eventId !== undefined && record.eventId !== "") this.#eventIds?.add(record.eventId);
     return record;
   }
 
@@ -232,18 +274,26 @@ export class SessionFile {
         let record: SessionRecord;
         try {
           const parsed = JSON.parse(line) as unknown;
-          if (parsed === null || typeof parsed !== "object" || typeof (parsed as SessionRecord).type !== "string") {
+          // Line 0 is the header, not a record.
+          if (
+            index === 0 &&
+            parsed !== null &&
+            typeof parsed === "object" &&
+            !Array.isArray(parsed) &&
+            (parsed as { type?: unknown }).type === "session"
+          ) {
+            continue;
+          }
+          if (!isSessionRecord(parsed)) {
             torn += 1;
             continue;
           }
-          record = parsed as SessionRecord;
+          record = parsed;
         } catch {
           // A line cut in half by a crash: skip it, keep the rest.
           torn += 1;
           continue;
         }
-        // Line 0 is the header, not a record.
-        if (index === 0 && record.type === "session") continue;
         records.push(record);
         if (record.eventId !== undefined) eventIds.add(record.eventId);
       }
@@ -357,7 +407,8 @@ export function openSession(instanceDir: string, id: string): SessionFile {
   const read = readHeader(path);
   if (read.kind === "unreadable") throw new Error(`session header unreadable: ${id}`);
   if (read.kind === "format") throw new SessionFormatMismatch(id, read.found, SESSION_FORMAT);
-  return new SessionFile(instanceDir, read.header);
+  if (read.header.id !== id) throw new Error(`session header id does not match ${id}`);
+  return new SessionFile(instanceDir, read.header, path);
 }
 
 /**
@@ -392,6 +443,10 @@ export function inspectSession(instanceDir: string, id: string): SessionSummary 
       ...(updatedAt === undefined ? {} : { updatedAt })
     };
   }
+  if (read.header.id !== id) {
+    const updatedAt = modifiedAt(path);
+    return { id, state: "unreadable-header", ...(updatedAt === undefined ? {} : { updatedAt }) };
+  }
   try {
     const file = new SessionFile(instanceDir, read.header);
     const records = file.records();
@@ -412,20 +467,27 @@ export function inspectSession(instanceDir: string, id: string): SessionSummary 
 }
 
 /** Point the instance at an existing session without creating one. */
+export function setCurrentSession(instanceDir: string, id: string): void {
+  const clean = checkedSessionId(id);
+  if (!existsSync(sessionPath(instanceDir, clean))) throw new Error(`session not found: ${clean}`);
+  writeFileSync(join(sessionsRoot(instanceDir), CURRENT_POINTER), `${clean}\n`);
+}
+
 export function selectSession(instanceDir: string, id: string): SessionFile {
   const file = openSession(instanceDir, id);
-  writeFileSync(join(sessionsRoot(instanceDir), CURRENT_POINTER), `${id}\n`);
+  setCurrentSession(instanceDir, file.id);
   return file;
 }
 
 /** Delete a session that is not current. */
 export function deleteSession(instanceDir: string, id: string): void {
+  const clean = checkedSessionId(id);
   const pointer = join(sessionsRoot(instanceDir), CURRENT_POINTER);
-  if (existsSync(pointer) && readFileSync(pointer, "utf8").trim() === id) {
+  if (existsSync(pointer) && readFileSync(pointer, "utf8").trim() === clean) {
     throw new Error("cannot delete the current session");
   }
-  const dir = sessionDir(instanceDir, id);
-  if (!existsSync(dir)) throw new Error(`session not found: ${id}`);
+  const dir = sessionDir(instanceDir, clean);
+  if (!existsSync(dir)) throw new Error(`session not found: ${clean}`);
   rmSync(dir, { recursive: true, force: true });
 }
 
@@ -434,18 +496,26 @@ export function currentSession(instanceDir: string, instanceId: string): Session
   const pointer = join(sessionsRoot(instanceDir), CURRENT_POINTER);
   if (existsSync(pointer)) {
     const id = readFileSync(pointer, "utf8").trim();
-    if (id !== "" && existsSync(sessionPath(instanceDir, id))) {
+    if (isValidSessionId(id)) {
+      let present = false;
       try {
-        return openSession(instanceDir, id);
-      } catch (error) {
-        // Neither a crash-destroyed header nor a format this build does not
-        // read may keep the cell from starting; the old files stay untouched
-        // and remain visible through `inspectSession`.
-        const why =
-          error instanceof SessionFormatMismatch
-            ? `format "${error.found}" is not "${error.expected}"`
-            : "unreadable header";
-        console.warn(`session ${id}: ${why}; starting a new session, old files untouched`);
+        present = existsSync(sessionPath(instanceDir, id));
+      } catch {
+        present = false;
+      }
+      if (present) {
+        try {
+          return openSession(instanceDir, id);
+        } catch (error) {
+          // Neither a crash-destroyed header nor a format this build does not
+          // read may keep the cell from starting; the old files stay untouched
+          // and remain visible through `inspectSession`.
+          const why =
+            error instanceof SessionFormatMismatch
+              ? `format "${error.found}" is not "${error.expected}"`
+              : "unreadable header";
+          console.warn(`session ${id}: ${why}; starting a new session, old files untouched`);
+        }
       }
     }
   }

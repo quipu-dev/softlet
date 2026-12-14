@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   Catalog,
   CatalogModel,
@@ -114,6 +114,8 @@ export function SettingsPane({
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savingPort, setSavingPort] = useState(false);
+  const draftRef = useRef<ModelProfile | undefined>(undefined);
+  draftRef.current = draft;
   const [portDraft, setPortDraft] = useState("");
   const [notices, setNotices] = useState<Partial<Record<Scope, Notice>>>({});
   /** A destructive action asks in place, twice, instead of a native dialog. */
@@ -205,13 +207,20 @@ export function SettingsPane({
 
   const save = async (): Promise<void> => {
     if (draft === undefined || saving) return;
+    const submitted = draft;
     setSaving(true);
     note("cell", { text: "保存中…", tone: "muted" });
     try {
-      const next = await onSave(draft);
-      setDraft(next);
-      setTouched(false);
-      note("cell", { text: "已保存，下一轮生效", tone: "ok" });
+      const next = await onSave(submitted);
+      const unchanged = profileKey(draftRef.current ?? submitted) === profileKey(submitted);
+      if (unchanged) {
+        setDraft(next);
+        setTouched(false);
+      }
+      note("cell", {
+        text: unchanged ? "已保存，下一轮生效" : "已保存提交时的设置；你后来改的内容还保留着",
+        tone: unchanged ? "ok" : "warn"
+      });
     } catch (error) {
       note("cell", { text: messageOf(error), tone: "warn" });
     } finally {
@@ -232,6 +241,7 @@ export function SettingsPane({
       const next = await onFollowDefault();
       setDraft(next);
       setTouched(false);
+      note("machine", undefined);
       note("cell", { text: "已恢复跟随本机默认", tone: "ok" });
     } catch (error) {
       note("machine", { text: messageOf(error), tone: "warn" });

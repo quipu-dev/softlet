@@ -196,12 +196,17 @@ export async function clearJobs(): Promise<{ cleared: number }> {
  * not a stream: the turn keeps its socket and the sentence rides the next
  * model request.
  */
-export async function steerChat(text: string, images?: ToolImage[]): Promise<{ turnId: string; seq: number }> {
+export async function steerChat(
+  text: string,
+  images?: ToolImage[],
+  session?: string
+): Promise<{ turnId: string; seq: number }> {
   const response = await fetch("/api/steer", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
       text,
+      ...(session === undefined || session === "" ? {} : { session }),
       ...(images === undefined || images.length === 0
         ? {}
         : { images: images.map((image) => ("id" in image ? image.id : image.path)) })
@@ -220,12 +225,17 @@ export async function streamChat(
   text: string,
   onEvent: (event: ChatEvent) => void,
   signal: AbortSignal,
-  images?: ToolImage[]
+  images?: ToolImage[],
+  session?: string
 ): Promise<void> {
   const response = await fetch("/api/chat", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ text, ...(images === undefined || images.length === 0 ? {} : { images: images.map((image) => ("id" in image ? image.id : image.path)) }) }),
+    body: JSON.stringify({
+      text,
+      ...(session === undefined || session === "" ? {} : { session }),
+      ...(images === undefined || images.length === 0 ? {} : { images: images.map((image) => ("id" in image ? image.id : image.path)) })
+    }),
     signal
   });
   if (!response.ok) {

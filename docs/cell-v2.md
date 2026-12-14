@@ -87,7 +87,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
   Vite 与 TypeScript 各自通过 alias / `paths` 指向 `packages/shell/src`。
 - `node_modules/@softlet/*` 在 `pnpm install` 后指向 `packages/*`；`start.js` 启动时把它们重指到
   `../../dist/*`，Node 因此加载产物而不是源码。两种链接都在 cell 内，复制后都能用。
-- 源码比产物新即重建；构建失败时错误进入 `.softlet/run.log`，进程以非零码退出。
+- 构建输入（源文件集合、内容/时间戳、根 tsconfig 等）变化或产物缺失即重建；构建失败时错误进入 `.softlet/run.log`，进程以非零码退出。
 - `pnpm build` 就是 `node start.js --build-only`，所以产物只有一个来源（根 `dist/`）。
 - 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物并让 revision 加一。页面不自动刷新，只把变化记成「界面已更新」并给出刷新按钮。**没有文件监听**——构建失败时页面保持旧版本，错误作为工具结果回到模型上下文。
 
@@ -162,7 +162,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `GET /health`：还活着吗，以及名字、模型、`provider`、`baseURL`、`modelSource`（cell/machine/code）、密钥状态与变量名、`revision`、`running`（当前 session）、`runningSessions`、`turns` 与 `bootId`（每次进程启动不同，页面据此判定“换了一代”）；
 - `GET /api/contract`：这个 cell 的接口事实（协议版本、端点、事件、游标、限制、错误码）；它属于这个软件，不是平台协议；
 - `POST /api/chat` + SSE：对话；body 可带 `session`，缺省落到当前 session；同一 session 已有回合时 409 `session_busy`（这时想说话用 `/api/steer`），不同 session 可以同时运行；
-- `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete}`：会话；history 带 `hasMore`/`nextCursor`，默认返回完整日志，不静默截断；
+- `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete,rename}`：会话；history 带 `hasMore`/`nextCursor`，当前始终返回完整日志（`hasMore: false`、`nextCursor: null`），不静默截断；
 - `GET /api/jobs`：宿主级后台任务名册与 `foregroundSeconds`（shell 转后台的预算）；`GET /api/jobs/output?id=&offset=` 读日志尾部或指定偏移；`POST /api/jobs/stop`、`POST /api/jobs/clear` 停止与清空已结束任务；
 - `GET /api/catalog`：`models.json` 的 provider/model 目录、每个 provider 的密钥状态（不含值）与机器默认；
 - `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、`modelSource`、密钥状态（`status/name/source`）、机器默认、`error`、`port`（`config.json` 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）。冻结的元规则只作为会话里的 `session/prompt` 记录存在，不再经接口回报（ADR-AR9DRZFD）；

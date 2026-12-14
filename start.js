@@ -40,6 +40,9 @@ const CONFIG_FILE = join(CELL, "config.json");
 const SOFTLET = join(CELL, ".softlet");
 const RUN_FILE = join(SOFTLET, "run.json");
 const LOG_FILE = join(SOFTLET, "run.log");
+const STAMP_FILE = join(SOFTLET, "build.json");
+const BUILD_LOCK = join(SOFTLET, "build.lock");
+const INSTANCE_LOCK = join(SOFTLET, "instance.lock");
 /** One previous generation is enough to debug a crash loop. */
 const MAX_LOG_BYTES = 1024 * 1024;
 
@@ -54,6 +57,65 @@ function rotateLog() {
 function fail(message) {
   console.error(`start: ${message}`);
   process.exit(1);
+}
+
+function sleepSync(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function lockOwnerAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+/** Two builds must not share a staging root or swap artifacts underneath each other. */
+function acquireBuildLock() {
+  mkdirSync(SOFTLET, { recursive: true });
+  const deadline = Date.now() + 180_000;
+  for (;;) {
+    try {
+      const fd = openSync(BUILD_LOCK, "wx");
+      writeSync(fd, String(process.pid));
+      closeSync(fd);
+      return () => {
+        try {
+          unlinkSync(BUILD_LOCK);
+        } catch {
+          // Another process already recovered a stale lock.
+        }
+      };
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      let owner;
+      try {
+        owner = Number(readFileSync(BUILD_LOCK, "utf8").trim());
+      } catch {
+        owner = Number.NaN;
+      }
+      if (Number.isInteger(owner) && owner > 0) {
+        if (!lockOwnerAlive(owner)) {
+          rmSync(BUILD_LOCK, { force: true });
+          continue;
+        }
+      } else {
+        try {
+          if (Date.now() - statSync(BUILD_LOCK).mtimeMs > 5000) {
+            rmSync(BUILD_LOCK, { force: true });
+            continue;
+          }
+        } catch {
+          // lock vanished; retry
+        }
+      }
+      if (Date.now() > deadline) fail(`build lock timeout: ${relative(CELL, BUILD_LOCK)}`);
+      sleepSync(100);
+    }
+  }
 }
 
 /** Local config is optional: a missing or corrupt file means "use defaults". */
@@ -82,10 +144,22 @@ if (typeof manifest.runtime?.entry !== "string" || manifest.runtime.entry === ""
   fail("agent.json: runtime.entry is required");
 }
 
-const sourceRoot = resolve(CELL, manifest.source ?? "packages");
-const outRoot = resolve(CELL, manifest.out ?? "dist");
+function insideCell(value, label) {
+  const target = resolve(CELL, value);
+  if (target === CELL || !target.startsWith(CELL + sep)) {
+    fail(`agent.json: ${label} must stay inside the cell`);
+  }
+  return target;
+}
+
+const sourceRoot = insideCell(manifest.source ?? "packages", "source");
+const outRoot = insideCell(manifest.out ?? "dist", "out");
 const packages = sortByDependencies(listPackages(sourceRoot));
 if (packages.length === 0) fail(`no packages under ${relative(CELL, sourceRoot)}/`);
+function hasBuild(pkg) {
+  return typeof pkg.pkg.scripts?.build === "string" && pkg.pkg.scripts.build !== "";
+}
+const builtPackages = packages.filter(hasBuild);
 
 const flags = new Set(process.argv.slice(2));
 for (const flag of flags) {
@@ -100,6 +174,7 @@ rotateLog();
 // that another instance owns the port.
 if (flags.has("--build-only")) process.exit(build() ? 0 : 1);
 
+acquireInstanceLock();
 const running = runningPid();
 if (running !== undefined) fail(`already running (pid ${running}); see ${relative(CELL, RUN_FILE)}`);
 if (needsBuild() && !build()) process.exit(1);
@@ -185,25 +260,70 @@ function outDirOf(pkg) {
   return join(outRoot, basename(pkg.dir));
 }
 
-function needsBuild() {
-  const newest = newestMtime(sourceRoot, MANIFEST);
-  for (const pkg of packages) {
-    const artifact = join(outDirOf(pkg), "package.json");
-    if (!existsSync(artifact)) {
-      console.log(`start: ${basename(pkg.dir)} has no artifact yet`);
-      return true;
-    }
-    if (statSync(artifact).mtimeMs < newest) {
-      console.log(`start: ${basename(pkg.dir)} artifact is older than its source`);
-      return true;
-    }
+function launcherAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    return error?.code === "EPERM";
   }
-  return false;
+  if (process.platform !== "linux") return true;
+  try {
+    return resolve(readlinkSync(`/proc/${pid}/cwd`)) === CELL;
+  } catch {
+    return false;
+  }
 }
 
-function newestMtime(...paths) {
-  let newest = 0;
+/** A run.json can be deleted or corrupted; a separate lock still owns the cell. */
+function acquireInstanceLock() {
+  mkdirSync(SOFTLET, { recursive: true });
+  for (;;) {
+    try {
+      const fd = openSync(INSTANCE_LOCK, "wx");
+      writeSync(fd, String(process.pid));
+      closeSync(fd);
+      const release = () => {
+        try {
+          if (readFileSync(INSTANCE_LOCK, "utf8").trim() === String(process.pid)) unlinkSync(INSTANCE_LOCK);
+        } catch {
+          // already gone
+        }
+      };
+      process.once("exit", release);
+      return release;
+    } catch (error) {
+      if (error?.code !== "EEXIST") throw error;
+      let owner = Number.NaN;
+      try {
+        owner = Number(readFileSync(INSTANCE_LOCK, "utf8").trim());
+      } catch {
+        owner = Number.NaN;
+      }
+      if (Number.isInteger(owner) && owner > 0) {
+        if (launcherAlive(owner)) fail(`already running (pid ${owner}); see ${relative(CELL, INSTANCE_LOCK)}`);
+        rmSync(INSTANCE_LOCK, { force: true });
+        continue;
+      }
+      // The owner writes its pid right after creating the file. A momentarily
+      // empty lock is not stale yet.
+      try {
+        if (Date.now() - statSync(INSTANCE_LOCK).mtimeMs > 5000) {
+          rmSync(INSTANCE_LOCK, { force: true });
+          continue;
+        }
+      } catch {
+        continue;
+      }
+      sleepSync(50);
+    }
+  }
+}
+
+function buildInputs() {
+  const files = [];
   const walk = (path) => {
+    if (!existsSync(path)) return;
     const stat = statSync(path);
     if (stat.isDirectory()) {
       const name = basename(path);
@@ -211,18 +331,65 @@ function newestMtime(...paths) {
       for (const entry of readdirSync(path)) walk(join(path, entry));
       return;
     }
-    if (stat.mtimeMs > newest) newest = stat.mtimeMs;
+    files.push([relative(CELL, path), stat.size, stat.mtimeMs]);
   };
-  for (const path of paths) if (existsSync(path)) walk(path);
-  return newest;
+  walk(sourceRoot);
+  // Root files that package builds read but are outside sourceRoot.
+  for (const name of ["agent.json", "tsconfig.base.json"]) walk(join(CELL, name));
+  files.sort((left, right) => (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0));
+  return files;
+}
+
+function readStamp() {
+  try {
+    const value = JSON.parse(readFileSync(STAMP_FILE, "utf8"));
+    return Array.isArray(value?.files) ? value.files : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeStamp() {
+  mkdirSync(SOFTLET, { recursive: true });
+  writeFileSync(STAMP_FILE, `${JSON.stringify({ files: buildInputs() }, null, 2)}\n`);
+}
+
+function needsBuild() {
+  for (const pkg of builtPackages) {
+    const artifact = join(outDirOf(pkg), "package.json");
+    if (!existsSync(artifact)) {
+      console.log(`start: ${basename(pkg.dir)} has no artifact yet`);
+      return true;
+    }
+  }
+  const recorded = readStamp();
+  if (recorded === undefined) {
+    console.log("start: no build stamp; rebuilding");
+    return true;
+  }
+  const current = buildInputs();
+  if (recorded.length !== current.length) {
+    console.log("start: source file set changed; rebuilding");
+    return true;
+  }
+  for (const [index, entry] of current.entries()) {
+    const old = recorded[index];
+    if (old === undefined || old[0] !== entry[0] || old[1] !== entry[1] || old[2] !== entry[2]) {
+      console.log("start: source or build input changed; rebuilding");
+      return true;
+    }
+  }
+  return false;
 }
 
 function build() {
-  console.log(`start: rebuilding ${relative(CELL, outRoot)}/`);
+  const releaseLock = acquireBuildLock();
+  try {
+    console.log(`start: rebuilding ${relative(CELL, outRoot)}/`);
   const bin = join(CELL, "node_modules", ".bin");
   // Build beside the artifact root and swap only when every package compiled:
   // a failed build must leave the software serving its previous artifact.
-  const stage = join(SOFTLET, "build");
+  const stage = join(SOFTLET, `build-${process.pid}-${Date.now().toString(36)}`);
   rmSync(stage, { recursive: true, force: true });
   mkdirSync(stage, { recursive: true });
   // A build failure is the most likely reason a cell will not start; it belongs
@@ -233,26 +400,25 @@ function build() {
   linkPackages(stage);
 
   for (const pkg of packages) {
+    if (!hasBuild(pkg)) continue;
     const stageDir = join(stage, basename(pkg.dir));
     mkdirSync(stageDir, { recursive: true });
     // Each package owns its build; the launcher only sets where the artifact goes.
-    const script = pkg.pkg.scripts?.build;
-    if (typeof script === "string" && script !== "") {
-      try {
-        execFileSync("sh", ["-c", script], {
-          cwd: pkg.dir,
-          env: { ...process.env, OUT_DIR: stageDir, PATH: `${bin}:${process.env.PATH ?? ""}` },
-          stdio: ["inherit", log, log]
-        });
-      } catch (error) {
-        console.error(
-          `start: build failed in ${basename(pkg.dir)}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`
-        );
-        closeSync(log);
-        rmSync(stage, { recursive: true, force: true });
-        linkPackages();
-        return false;
-      }
+    const script = pkg.pkg.scripts.build;
+    try {
+      execFileSync("sh", ["-c", script], {
+        cwd: pkg.dir,
+        env: { ...process.env, OUT_DIR: stageDir, PATH: `${bin}:${process.env.PATH ?? ""}` },
+        stdio: ["inherit", log, log]
+      });
+    } catch (error) {
+      console.error(
+        `start: build failed in ${basename(pkg.dir)}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`
+      );
+      closeSync(log);
+      rmSync(stage, { recursive: true, force: true });
+      linkPackages();
+      return false;
     }
     writeArtifactManifest(pkg, stageDir);
     const shell = join(pkg.dir, "shell");
@@ -262,14 +428,22 @@ function build() {
 
   // A cell that never built has no artifact root yet; rename needs its parent.
   mkdirSync(outRoot, { recursive: true });
-  for (const pkg of packages) {
+  for (const pkg of builtPackages) {
     const outDir = outDirOf(pkg);
     rmSync(outDir, { recursive: true, force: true });
     renameSync(join(stage, basename(pkg.dir)), outDir);
   }
+  // Source-only packages have no artifact; remove stale ones from old builds.
+  for (const pkg of packages) {
+    if (!hasBuild(pkg)) rmSync(outDirOf(pkg), { recursive: true, force: true });
+  }
   rmSync(stage, { recursive: true, force: true });
   linkPackages();
+  writeStamp();
   return true;
+  } finally {
+    releaseLock();
+  }
 }
 
 /** The artifact keeps the package identity but points at the compiled files. */
@@ -311,7 +485,9 @@ function linkPackages(root = outRoot) {
       } catch {
         // nothing to replace
       }
-      symlinkSync(relative(dirname(link), join(root, basename(pkg.dir))), link, "dir");
+      // Source-only packages (the shell) never had an artifact; keep them on source.
+      const target = hasBuild(pkg) ? join(root, basename(pkg.dir)) : pkg.dir;
+      symlinkSync(relative(dirname(link), target), link, "dir");
     }
   }
 }
@@ -397,7 +573,7 @@ function previousRun() {
 /** One generation: resolves with the code the launcher should exit with. */
 function run(port) {
   return new Promise((done) => {
-    const entry = resolve(CELL, manifest.runtime.entry);
+    const entry = insideCell(manifest.runtime.entry, "runtime.entry");
     if (!existsSync(entry)) fail(`runtime.entry not found: ${manifest.runtime.entry} (run the build with a valid source tree)`);
 
     mkdirSync(SOFTLET, { recursive: true });

@@ -19,7 +19,7 @@ export function Chat(props: {
   /** The host's per-session flag; `undefined` until the page has sampled it. */
   running?: boolean;
   active: boolean;
-  onSend: (text: string, images?: ToolImage[]) => Promise<void>;
+  onSend: (text: string, images?: ToolImage[]) => Promise<boolean>;
   /** A message typed while the turn runs: admitted, then sent with the next request. */
   onSteer: (text: string, images?: ToolImage[]) => Promise<void>;
   /** Admit one picture into the cell; the page owns the transport. */
@@ -123,7 +123,7 @@ export function Chat(props: {
     }
   };
 
-  const submit = (): void => {
+  const submit = async (): Promise<void> => {
     const text = draft.trim();
     if ((text === "" && pending.length === 0) || attaching) return;
     const images = pending;
@@ -135,9 +135,17 @@ export function Chat(props: {
     // run keeps going and the sentence rides its next request. `working` is the
     // confirmed flag — a page that has not sampled the host yet must send, not
     // steer, or it would be refused by a host with nothing running.
-    void (working
-      ? props.onSteer(text, images.length === 0 ? undefined : images)
-      : props.onSend(text, images.length === 0 ? undefined : images));
+    if (working) {
+      void props.onSteer(text, images.length === 0 ? undefined : images);
+      return;
+    }
+    const accepted = await props.onSend(text, images.length === 0 ? undefined : images);
+    if (!accepted) {
+      // A refused turn never entered the log. Put the words back instead of
+      // silently losing what the reader typed.
+      setDraft((current) => (current === "" ? text : current));
+      setPending((current) => (current.length === 0 ? images : current));
+    }
   };
 
   const attached = pending.length > 0 || attaching || attachError !== undefined;
@@ -232,9 +240,10 @@ export function Chat(props: {
             void addFiles(files);
           }}
           onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
             if (event.key === "Enter" && !event.shiftKey) {
               event.preventDefault();
-              submit();
+              void submit();
             }
           }}
           placeholder={working ? "正在运行；发送会作为插话，排在模型下一次请求前" : "说说要改什么；可以粘贴或拖入截图"}
@@ -244,7 +253,7 @@ export function Chat(props: {
         {/* A fixed column: the two actions keep their places whether or not a
             turn is running, so the composer never changes height mid-typing. */}
         <div className="composer-actions">
-          <button className="send" onClick={submit} disabled={draft.trim() === "" && pending.length === 0}>
+          <button className="send" onClick={() => void submit()} disabled={draft.trim() === "" && pending.length === 0}>
             {working ? "插话" : "发送"}
           </button>
           <button className="stop" onClick={props.onStop} disabled={!working}>

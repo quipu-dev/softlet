@@ -63,7 +63,8 @@ try {
       SOFTLET_CREDENTIALS: join(home, "no-credentials"),
       DEEPSEEK_API_KEY: ""
     },
-    stdio: ["ignore", "pipe", "pipe"]
+    stdio: ["ignore", "pipe", "pipe"],
+    detached: true
   });
   child.stdout?.on("data", (chunk) => (output += String(chunk)));
   child.stderr?.on("data", (chunk) => (output += String(chunk)));
@@ -163,9 +164,19 @@ try {
   console.log(`ui: ${ui.status} ${ui.headers.get("content-type")}`);
 } finally {
   if (child !== undefined) {
-    child.kill("SIGTERM");
-    await new Promise((wait) => setTimeout(wait, 500));
-    if (child.exitCode === null) child.kill("SIGKILL");
+    const signal = (name: NodeJS.Signals): void => {
+      try {
+        if (child?.pid !== undefined) process.kill(-child.pid, name);
+        else child?.kill(name);
+      } catch {
+        child?.kill(name);
+      }
+    };
+    signal("SIGTERM");
+    if (!(await waitForExit(child, 3000))) {
+      signal("SIGKILL");
+      await waitForExit(child, 2000);
+    }
   }
   // Only the in-place path owns this folder's trace. A copy is removed whole.
   if (!isolated && runFile !== undefined) rmSync(runFile, { force: true });
@@ -252,6 +263,20 @@ function portInUse(port: number): Promise<boolean> {
     const probe = createServer();
     probe.once("error", () => done(true));
     probe.listen(port, "127.0.0.1", () => probe.close(() => done(false)));
+  });
+}
+
+async function waitForExit(target: ChildProcess, ms: number): Promise<boolean> {
+  if (target.exitCode !== null) return true;
+  return await new Promise<boolean>((done) => {
+    let settled = false;
+    const finish = (value: boolean): void => {
+      if (settled) return;
+      settled = true;
+      done(value);
+    };
+    target.once("exit", () => finish(true));
+    setTimeout(() => finish(target.exitCode !== null), ms);
   });
 }
 

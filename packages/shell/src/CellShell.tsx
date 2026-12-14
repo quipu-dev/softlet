@@ -85,7 +85,7 @@ export type CellShellProps = {
     streaming: boolean;
     /** The host's per-session flag; `undefined` until the page has sampled it. */
     running?: boolean;
-    onSend: (text: string) => Promise<void>;
+    onSend: (text: string, images?: ToolImage[]) => Promise<boolean>;
     /** A message typed while the turn runs: admitted, then sent with the next request. */
     onSteer: (text: string) => Promise<void>;
     /** Admit one picture into the cell; the page owns the transport. */

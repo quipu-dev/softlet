@@ -102,6 +102,7 @@ export class JobService {
   readonly #dir: string;
   readonly #jobs = new Map<string, Job>();
   #sequence = 0;
+  #stopping = false;
 
   readonly #onSettled?: (job: JobSummary) => void;
 
@@ -115,6 +116,7 @@ export class JobService {
     command: string,
     options: { sessionId: string; origin: JobOrigin; visible: boolean; turnId?: string; label?: string }
   ): JobSummary {
+    if (this.#stopping) throw new Error("shutting_down");
     if (command.trim() === "") throw new Error("command_required");
     this.#evictFinished();
     if (this.runningCount() >= MAX_RUNNING_JOBS) {
@@ -375,6 +377,7 @@ export class JobService {
 
   /** Stop every process this generation started. Called on restart and exit. */
   async shutdown(): Promise<void> {
+    this.#stopping = true;
     const running = [...this.#jobs.values()].filter(
       (job) => job.status === "running" || job.status === "stopping"
     );

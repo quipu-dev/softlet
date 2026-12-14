@@ -7,7 +7,8 @@ description: node start.js 是唯一入口：依赖检查、按需重建、执�
 入口：`start.js`；`pnpm build` 就是 `node start.js --build-only`。
 
 - 依赖缺失时明确报错并指出 `pnpm install`；不自动安装、不联网。
-- 源码比产物新或产物缺失时，按包拓扑重建；构建失败进 `.softlet/run.log`。
+- 构建输入（源文件集合、内容/时间戳、根 tsconfig 等）变化或产物缺失时，按包拓扑重建；构建失败进 `.softlet/run.log`。
+- 没有 `build` 脚本的源码包（shell）不生成独立产物，`node_modules/@softlet/shell` 留在源码链接。
 - 入口以 75 退出是「重建后回来」：重启并起下一代，端口沿用。
 - 运行痕迹在 `.softlet/run.json` 与 `run.log`；同一 cell 的第二个实例拒绝启动。
 
