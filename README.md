@@ -1,78 +1,53 @@
 # Softlet
 
-Self-growing software: one folder is one software, and it grows at runtime
-through conversation.
+自生长的软件：一个文件夹就是一个软件，它通过对话在运行时生长。
 
-## A cell
+## 一个 cell
 
-A cell is one folder. `node start.js` is the whole interface.
+一个 cell 就是一个文件夹。`node start.js` 就是全部接口。
 
 ```sh
 pnpm install
-node start.js            # rebuilds dist/, serves http://127.0.0.1:4319
-pnpm dev                 # the same host from source (tsx), no build
+node start.js            # 重建 dist/，在 http://127.0.0.1:4319 提供服务
+pnpm dev                 # 同一条宿主，从源码（tsx）运行，不构建
 ```
 
-Layout, manifest, build and runtime contract: [docs/cell-v2.md](docs/cell-v2.md).
-`packages/` holds every source (agent kernel, planner, session log, cell host
-and the shell package); `dist/` is the artifact root; `data/` is memory. There is no `app/`
-directory and no instance manager — the folder is the software.
+目录布局、清单、构建与运行契约：[docs/cell-v2.md](docs/cell-v2.md)。
+`packages/` 存放全部源码（agent 内核、planner、会话记录、cell 宿主与 shell 包）；`dist/` 是产物根；`data/` 是记忆。没有 `app/` 目录，也没有实例管理器——文件夹就是软件。
 
-## What you can do
+## 你能做什么
 
-- **对话**: the draggable floating ball opens the transcript. Replies stream
-  token by token; tool calls and reasoning are collapsed cards. 停止 aborts the
-  turn; while it runs, 插话 sends a message into the running turn. Clicking
-  outside the floating layer does not dismiss it; the `×` does.
-- **会话**: several sessions per cell, switchable, renameable and deletable.
-  Sessions are memory, not software state — switching never changes the sources.
-- **设置**: the settings tab picks a provider/model from the machine catalog and
-  edits the profile (thinking strength, base URL, temperature, max output
-  tokens). Fields are grouped by the file they write: this cell, this browser,
-  this host. Defaults live outside the folder in
-  `~/.config/softlet/models.json` + `settings.json`; `config.json` only holds a
-  complete pin. The key stays outside the folder.
-- **编辑**: the agent tools work on the whole cell. Writes land immediately;
-  there is no candidate, no approval, no rollback. `apply` rebuilds the
-  artifacts and the page offers a refresh — the agent decides when a change
-  becomes visible, not a file watcher.
+- **对话**：可拖动的浮球打开对话记录。回复逐 token 流式输出；工具调用与推理是折叠卡片。点「停止」会中止当前回合；回合运行中，「插话」把一条消息送进正在运行的回合。点击浮层外部不会关闭它；`×` 才会。
+- **会话**：每个 cell 可以有多个会话，可切换、重命名和删除。会话是记忆，不是软件状态——切换不会改变源码。
+- **设置**：设置 tab 从本机模型目录选择 provider/model，并编辑 profile（思考强度、base URL、温度、最大输出 token）。字段按它们写入的文件分组：这个 cell、这个浏览器、这台主机。默认值在文件夹之外：`~/.config/softlet/models.json` + `settings.json`；`config.json` 只放完整的 pin。密钥留在文件夹之外。
+- **编辑**：agent 工具作用于整个 cell。写入立即生效；没有候选、没有审批、没有回滚。`apply` 重建产物，页面提示刷新——何时让变更可见由 agent 决定，而不是文件监听器。
 
-## Capabilities
+## 能力
 
-`catalog/` is this cell's capability map: one Markdown file per capability, with
-a one-line `description` and a body that is read on demand. It travels with the
-cell because it is tracked; different branches carry different catalogs. There
-is no central index and no tool — `ls catalog/` and `grep '^description:'` are
-the list.
+`catalog/` 是这个 cell 的能力地图：一个能力一个 Markdown 文件，带一行 `description`，正文按需阅读。它随 cell 一起走，因为它是被跟踪的；不同分支携带不同的 catalog。没有中心索引，也没有工具——`ls catalog/` 和 `grep '^description:'` 就是清单。
 
-## Making another cell
+## 造另一个 cell
 
 ```sh
-pnpm cell:new <dir> --name first          # copy this cell's git view; install its deps there
-# the child has no model pin, so it follows this machine's ~/.config/softlet defaults
-pnpm cell:check <dir> [--live]            # contract + boot (+ real model turns)
-pnpm cell:detach <dir>                    # copy elsewhere, mask this repo, prove it lives
+pnpm cell:new <dir> --name first          # 复制这个 cell 的 git 视图；在那边安装依赖
+# 子代没有模型 pin，因此跟随本机的 ~/.config/softlet 默认值
+pnpm cell:check <dir> [--live]            # 契约 + 启动（+ 真实模型回合）
+pnpm cell:detach <dir>                    # 复制到别处、遮住本仓库、证明它能活
 ```
 
-Copies drop version-control internals, `dist/`, `data/`, `.softlet/` and
-`node_modules/`, take a new name and an ephemeral port, and start a fresh git
-repository whose initial commit is the baseline for outside repair. The copy is
-what `git clone` would hand over: run `pnpm install` in it, then `node start.js`
-does the first build. No lineage is recorded. `cell:check` is the full acceptance.
+副本会丢弃版本控制内部文件、`dist/`、`data/`、`.softlet/` 和 `node_modules/`，取一个新名字和一个临时端口，并初始化一个全新的 git 仓库，其初始提交是外部修复的基线。副本就是 `git clone` 会交出来的东西：在它里面运行 `pnpm install`，然后 `node start.js` 做首次构建。不记录任何谱系。`cell:check` 是完整的验收。
 
-## Verify
+## 验证
 
 ```sh
-pnpm verify      # build + typecheck + tests + copy/build e2e + HTTP smoke
-pnpm test        # unit tests only; they run even when the build is broken
-pnpm test:e2e    # copy -> clean build -> boot (needs a working toolchain)
-pnpm walkthrough # CDP browser pass (needs a running cell and headless Chrome)
+pnpm verify      # 构建 + 类型检查 + 测试 + 复制/构建 e2e + HTTP 冒烟
+pnpm test        # 仅单元测试；构建坏了也能跑
+pnpm test:e2e    # 复制 → 干净构建 → 启动（需要可用的工具链）
+pnpm walkthrough # CDP 浏览器走查（需要运行中的 cell 和无头 Chrome）
 ```
 
-## Repository rules
+## 仓库规则
 
-- `packages/kernel` is a fork of `@agentic-kernel/core` 0.9.0; upstream is a
-  donor, not a tracked base. See `packages/kernel/PROVENANCE.md` and ADR-JJKD3XG0.
-- `dist/`, `data/`, `.softlet/` and `node_modules/` are ignored; no credential
-  ever enters git.
-- Decisions are recorded in `docs/adr/`.
+- `packages/kernel` 是 `@agentic-kernel/core` 0.9.0 的 fork；上游是来源，不是被跟踪的基线。见 `packages/kernel/PROVENANCE.md` 和 ADR-JJKD3XG0。
+- `dist/`、`data/`、`.softlet/` 和 `node_modules/` 被忽略；任何凭据都不进入 git。
+- 决策记录在 `docs/adr/`。
