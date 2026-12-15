@@ -24,7 +24,7 @@ import { ensureBlocks, pendingBlockUpdates } from "./blocks.js";
 import { blockLabel } from "./history.js";
 import { CELL_TOOL_NAMES, createCellTools, type ApplyResult } from "./tools.js";
 import { projectConversation } from "./conversation.js";
-import type { SessionInbox } from "./inbox.js";
+import type { InboxMessage, SessionInbox } from "./inbox.js";
 import { ensureSessionTitle } from "./title.js";
 import { ensurePrompt } from "./prompt-snapshot.js";
 import { resumeNotice } from "./resume-notice.js";
@@ -280,20 +280,11 @@ export class CellRunner {
                 ...(turnId === undefined ? {} : { turnId }),
                 seqs: fresh.map((message) => message.seq)
               });
-              // A block that changes mid-turn is news the page can show now
-              // rather than after the turn ends. Steering is not: the page that
-              // typed it already holds an echo, and a second copy would double up.
-              for (const message of fresh) {
-                if (message.kind === "steer") continue;
-                emit({
-                  type: "context",
-                  block: message.block ?? "",
-                  label: blockLabel(message.block ?? ""),
-                  mode: message.mode ?? "update",
-                  text: message.text,
-                  ...(message.change === undefined ? {} : { change: message.change })
-                });
-              }
+              // Everything the request just took reaches the page in the order
+              // it entered the request. A block can be shown where it changed;
+              // a steering sentence becomes a transcript row now, at the
+              // request boundary, and never at its delivery position.
+              for (const event of requestEvents(fresh)) emit(event);
               return fresh;
             }
           }),
@@ -519,6 +510,34 @@ export class CellRunner {
       steps: toolSteps
     };
   }
+}
+
+/**
+ * The live events for the messages a request just took.
+ *
+ * The order is the request's order, not grouped by kind: a steering sentence
+ * and a block update carried by the same request must keep their relative
+ * position on screen.
+ */
+export function requestEvents(fresh: readonly InboxMessage[]): Array<Record<string, unknown>> {
+  return fresh.map((message) =>
+    message.kind === "steer"
+      ? {
+          type: "steer",
+          seq: message.seq,
+          text: message.text,
+          ...(message.time === undefined ? {} : { time: message.time }),
+          ...(message.images === undefined ? {} : { images: message.images })
+        }
+      : {
+          type: "context",
+          block: message.block ?? "",
+          label: blockLabel(message.block ?? ""),
+          mode: message.mode ?? "update",
+          text: message.text,
+          ...(message.change === undefined ? {} : { change: message.change })
+        }
+  );
 }
 
 function asRecord(value: unknown): Record<string, unknown> {

@@ -120,6 +120,13 @@ function projectItems(records: SessionRecord[], readSeqs: Set<number> | undefine
       finished.add(record.data.draftId);
     }
   }
+  /** Steering sentences by record, so a request can place the ones it carried. */
+  const steers = new Map<number, SessionRecord>();
+  for (const record of records) {
+    if (record.type === "message/user" && record.data.steer === true) steers.set(record.seq, record);
+  }
+  /** The sentences already shown at the request that first carried them. */
+  const placedSteers = new Set<number>();
 
   const items: HistoryItem[] = [];
   const drafts = new Map<string, Draft>();
@@ -145,6 +152,23 @@ function projectItems(records: SessionRecord[], readSeqs: Set<number> | undefine
     }
     if (record.type === "turn/resume") {
       resumed = true;
+      continue;
+    }
+    // A steering sentence enters the transcript where a request first carried
+    // it, not where the reader typed it. The log keeps the delivery record in
+    // place; only the projection moves the sentence to the request boundary.
+    if (record.type === "turn/request") {
+      const seqs = record.data.seqs;
+      if (readSeqs !== undefined && Array.isArray(seqs)) {
+        for (const seq of seqs) {
+          if (typeof seq !== "number" || placedSteers.has(seq)) continue;
+          const steer = steers.get(seq);
+          if (steer === undefined || !readSeqs.has(seq)) continue;
+          const item = historyItem(steer, readSeqs);
+          if (item !== undefined) items.push(item);
+          placedSteers.add(seq);
+        }
+      }
       continue;
     }
     // Older logs may have a prompt without `turn/start`; the prompt still
@@ -231,6 +255,11 @@ function projectItems(records: SessionRecord[], readSeqs: Set<number> | undefine
       if (named !== undefined && named.toolCallId === undefined) named.toolCallId = id;
       continue;
     }
+    // A sentence a request carried is emitted at that request (above), so its
+    // delivery record must not also become a row of its own.
+    if (record.type === "message/user" && record.data.steer === true && readSeqs?.has(record.seq) === true) {
+      continue;
+    }
     const item = historyItem(record, readSeqs);
     if (item === undefined) continue;
     // Sessions written before `tool/*` records carried an id still have one in
@@ -285,6 +314,7 @@ function historyItem(record: SessionRecord, readSeqs: Set<number> | undefined): 
       // `turn/request` records, and nothing is claimed about it.
       return {
         kind: "user",
+        seq: record.seq,
         text,
         steered: true,
         ...(readSeqs === undefined ? {} : { read: readSeqs.has(record.seq) }),

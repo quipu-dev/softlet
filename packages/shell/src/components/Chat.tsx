@@ -8,6 +8,7 @@ import { TurnView } from "./Turn.js";
 /** What a waiting sentence is waiting for. */
 const OUTBOX_TAG: Record<OutboxItem["state"], string> = {
   sending: "插话中",
+  waiting: "等待模型读到",
   failed: "未送达",
   unconfirmed: "未确认"
 };
@@ -28,9 +29,9 @@ export function Chat(props: {
   /** Continue the stopped turn the reader is looking at. */
   onResume: () => void;
   /**
-   * Sentences typed mid-turn that the host has not confirmed yet. They are
-   * ordinary user bubbles stacked under the transcript; only a 202 turns one
-   * into a row, which is what splits the process area.
+   * Sentences typed mid-turn that no model request has carried yet. They are
+   * ordinary user bubbles stacked under the transcript; a request carrying one
+   * turns it into a row and splits the process area.
    */
   outbox?: OutboxItem[];
   /** Deliver one of them again. */
@@ -185,7 +186,7 @@ export function Chat(props: {
                   </div>
                   <span>{entry.text}</span>
                 </div>
-                {entry.state !== "sending" && last && props.onRetry !== undefined ? (
+                {(entry.state === "failed" || entry.state === "unconfirmed") && last && props.onRetry !== undefined ? (
                   <button type="button" className="outbox-retry" onClick={() => props.onRetry?.(entry.id)}>
                     重发
                   </button>

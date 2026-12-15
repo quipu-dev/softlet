@@ -149,12 +149,12 @@ export function TurnView({
         );
       })}
 
-      {/* Delivered, never read: the model had already started answering when
-          this arrived, so it belongs under the answer rather than inside the
-          work it did not influence. */}
+      {/* Delivered but not carried by a request: it belongs under the answer
+          rather than inside work it did not influence. While the turn is still
+          running a later request may still take it. */}
       {turn.unread.map((said, index) => (
         <div className="msg user" key={`unread-${index}`}>
-          <div className="msg-tag">插话 · 本轮未读到</div>
+          <div className="msg-tag">{turn.running ? "插话 · 等待模型读到" : "插话 · 本轮未读到"}</div>
           <span>{said.text}</span>
         </div>
       ))}

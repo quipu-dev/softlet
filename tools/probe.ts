@@ -670,7 +670,17 @@ try {
   });
   const steeredBody = (await steered.json()) as { steered?: boolean; turnId?: string };
   check(steered.status === 202 && steeredBody.steered === true, "steer: the running turn admits a message");
-  await steeringTurn;
+  const steering = await steeringTurn;
+  const steerAt = steering.events.findIndex(
+    (event) => event.type === "steer" && event.text === "steer marker please"
+  );
+  const steerResultAt = steering.events
+    .map((event) => event.type === "tool" && event.phase === "result")
+    .lastIndexOf(true);
+  check(
+    steerAt > steerResultAt,
+    "steer: the page is told at the request boundary, after the old request's last result"
+  );
   const wire = requests.at(-1) ?? "";
   check(
     wire.includes("<softlet:interjection>") && wire.includes("steer marker please"),

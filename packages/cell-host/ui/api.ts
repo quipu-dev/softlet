@@ -79,6 +79,8 @@ export type ChatEvent =
       change?: { added: string[]; removed: string[] };
     }
   | { type: "thinking"; text: string }
+  /** A steering sentence a request just carried; placed at the request boundary. */
+  | { type: "steer"; seq: number; text: string; time?: number; images?: ToolImage[] }
   | { type: "tool"; phase: "call"; name: string; arguments: unknown; toolCallId?: string }
   | { type: "tool"; phase: "output"; name: string; text: string; toolCallId?: string }
   | {

@@ -22,6 +22,25 @@ describe("history projection", () => {
     ]);
   });
 
+  it("places a carried sentence at the request that took it, not where it was said", () => {
+    const items = historyItems([
+      record("turn/user", { text: "改页脚" }, 1),
+      record("message/user", { text: "顺便改标题", steer: true, turnId: "t1" }, 2),
+      record("tool/call", { name: "read", arguments: { path: "agent.json" } }, 3),
+      record("tool/result", { name: "read", ok: true, preview: "{}" }, 4),
+      record("turn/request", { turnId: "t1", seqs: [2] }, 5),
+      record("message/assistant", { text: "改好了" }, 6)
+    ]);
+    expect(items.map((item) => item.kind)).toEqual(["user", "tool", "tool", "user", "assistant"]);
+    expect(items[3]).toMatchObject({
+      kind: "user",
+      seq: 2,
+      text: "顺便改标题",
+      steered: true,
+      read: true
+    });
+  });
+
   it("tells an unread session apart from an old log", () => {
     // The record is written on every request, empty list included, so its mere
     // presence means "this host reports what it read". Without that, a session

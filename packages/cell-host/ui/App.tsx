@@ -34,8 +34,8 @@ import {
   type SessionSummary,
   type ToolImage
 } from "./api.js";
-import { placeContextRow } from "@softlet/shell";
 import { applyTheme, readTheme, saveTheme } from "./theme.js";
+import { applyChatEvent } from "./live.js";
 
 /** The names a block replacement added or removed, when the record carries them. */
 function changeOf(value: unknown): { change?: { added: string[]; removed: string[] } } {
@@ -55,6 +55,7 @@ function itemOf(record: Record<string, unknown>): Item | undefined {
     return {
       kind: "user",
       text: String(record.text ?? ""),
+      ...(typeof record.seq === "number" ? { seq: record.seq } : {}),
       ...(images.length === 0 ? {} : { images }),
       ...(record.steered === true ? { steered: true } : {}),
       ...(typeof record.read === "boolean" ? { read: record.read } : {}),
@@ -156,6 +157,8 @@ export function App() {
    */
   const [outbox, setOutbox] = useState<OutboxItem[]>([]);
   const outboxRef = useRef<OutboxItem[]>([]);
+  /** Session-scoped seqs the host has already announced as carried by a request. */
+  const readSeqsRef = useRef<Set<string>>(new Set());
   /** The session this page displays; never the host's mutable current pointer. */
   const currentRef = useRef("");
   const historySeq = useRef(0);
@@ -254,7 +257,22 @@ export function App() {
     ) {
       return;
     }
-    setItems((body.messages ?? []).map(itemOf).filter((item): item is Item => item !== undefined));
+    const messages = (body.messages ?? []).map(itemOf).filter((item): item is Item => item !== undefined);
+    setItems(messages);
+    // A confirmed sentence is now in the log projection; the local waiting
+    // bubble must give way to that authoritative row.
+    const landedSeqs = new Set(
+      messages.flatMap((item) => (item.kind === "user" && typeof item.seq === "number" ? [item.seq] : []))
+    );
+    setOutbox((previous) =>
+      previous.filter(
+        (entry) =>
+          entry.state !== "waiting" ||
+          entry.seq === undefined ||
+          (entry.sessionId ?? sessionId) !== sessionId ||
+          !landedSeqs.has(entry.seq)
+      )
+    );
   }, []);
   /** The steered sentences the log already carries, in order. */
   const landedStatements = useCallback(
@@ -287,7 +305,9 @@ export function App() {
     const sessionId = currentRef.current;
     if (sessionId === "") return;
     const waiting = outboxRef.current.filter(
-      (entry) => entry.state !== "sending" && (entry.sessionId ?? sessionId) === sessionId
+      (entry) =>
+        (entry.state === "failed" || entry.state === "unconfirmed") &&
+        (entry.sessionId ?? sessionId) === sessionId
     );
     if (waiting.length === 0) return;
     const landed = await landedStatements(sessionId);
@@ -405,113 +425,16 @@ export function App() {
   }, [running, refreshSessions, loadHistory, reconcile]);
 
   const handle = (event: ChatEvent): void => {
-    // A thought, a tool call or a block update is proof that a request has been
-    // made since: whatever was waiting was drained into it, so those sentences
-    // have been read, and they become boundaries.
-    if (event.type === "thinking" || event.type === "tool" || event.type === "context") {
-      setItems((previous) => {
-        // A new event is evidence about the *active* turn only. A steering row
-        // left unread in an older turn must not be rewritten by this turn.
-        let activeStart = -1;
-        for (let index = previous.length - 1; index >= 0; index -= 1) {
-          const item = previous[index];
-          if (item !== undefined && item.kind === "user" && item.steered !== true) {
-            activeStart = index;
-            break;
-          }
-        }
-        if (activeStart === -1) return previous;
-        return previous.map((item, index) =>
-          index > activeStart && item.kind === "user" && item.steered === true && item.read === false
-            ? { ...item, read: true }
-            : item
-        );
-      });
+    if (event.type === "steer") {
+      // The host only emits this when a request carries the sentence, so this
+      // is the first moment it may split the process area. It never comes from
+      // the stream shape of the request already in flight.
+      readSeqsRef.current.add(`${currentRef.current}:${event.seq}`);
+      setOutbox((previous) =>
+        previous.filter((entry) => !(entry.state === "waiting" && entry.seq === event.seq))
+      );
     }
-    setItems((previous) => {
-      if (event.type === "text") {
-        const last = previous.at(-1);
-        if (last?.kind === "assistant") {
-          // `time` is when the text last changed: once the turn ends it is the
-          // moment the bubble was finished, and the host's record confirms it.
-          return [...previous.slice(0, -1), { ...last, text: last.text + event.text, time: Date.now() }];
-        }
-        return [...previous, { kind: "assistant", text: event.text, time: Date.now() }];
-      }
-      if (event.type === "thinking") {
-        const last = previous.at(-1);
-        if (last?.kind === "thinking") {
-          return [...previous.slice(0, -1), { ...last, text: last.text + event.text }];
-        }
-        return [...previous, { kind: "thinking", text: event.text, time: Date.now() }];
-      }
-      if (event.type === "context") {
-        // A block arrived while the turn runs: show it now, and let the next
-        // history load replace this row with the logged one. A load belongs
-        // above the prompt it was installed for; updates and events belong
-        // where they happened.
-        return placeContextRow(previous, {
-          kind: "context",
-          block: event.block,
-          label: event.label,
-          mode: event.mode,
-          ...(event.title === undefined ? {} : { title: event.title }),
-          text: event.text,
-          ...(event.change === undefined ? {} : { change: event.change }),
-          time: Date.now()
-        });
-      }
-      if (event.type === "usage") {
-        const { type, ...usage } = event;
-        return [...previous, { kind: "usage", ...usage, time: Date.now() }];
-      }
-      if (event.type === "tool" && event.phase === "call") {
-        return [
-          ...previous,
-          {
-            kind: "tool",
-            phase: "call",
-            name: event.name,
-            arguments: event.arguments,
-            ...(event.toolCallId === undefined ? {} : { toolCallId: event.toolCallId }),
-            time: Date.now()
-          }
-        ];
-      }
-      if (event.type === "tool" && event.phase === "output") {
-        return [
-          ...previous,
-          {
-            kind: "tool",
-            phase: "output",
-            name: event.name,
-            text: event.text,
-            ...(event.toolCallId === undefined ? {} : { toolCallId: event.toolCallId }),
-            time: Date.now()
-          }
-        ];
-      }
-      if (event.type === "tool") {
-        return [
-          ...previous,
-          {
-            kind: "tool",
-            phase: "result",
-            name: event.name,
-            ok: event.ok,
-            preview: event.preview,
-            ...(event.toolCallId === undefined ? {} : { toolCallId: event.toolCallId }),
-            ...(event.image === undefined ? {} : { image: event.image }),
-            ...(event.sourcePath === undefined ? {} : { sourcePath: event.sourcePath }),
-            time: Date.now()
-          }
-        ];
-      }
-      if (event.type === "error") {
-        return [...previous, { kind: "notice", text: `这一轮中止：${event.error}`, time: Date.now() }];
-      }
-      return previous;
-    });
+    setItems((previous) => applyChatEvent(previous, event));
   };
 
   const send = async (
@@ -558,8 +481,8 @@ export function App() {
   };
 
   /**
-   * Send one waiting sentence. Only the host's 202 puts it in the transcript;
-   * everything else is said on the bubble itself.
+   * Send one waiting sentence. The host's 202 confirms delivery only; the
+   * sentence stays outside the transcript until a request carries it.
    */
   const deliver = async (
     id: string,
@@ -569,25 +492,14 @@ export function App() {
   ): Promise<void> => {
     setOutbox((previous) => previous.map((entry) => (entry.id === id ? { ...entry, state: "sending" } : entry)));
     try {
-      await steerChat(text, images, sessionId);
-      setOutbox((previous) => previous.filter((entry) => entry.id !== id));
-      if (currentRef.current !== sessionId) return;
-      // Confirmed: it becomes a row where it was said, which opens the next
-      // process block underneath it.
-      // Delivered, not yet read: no request has carried it. The next thought,
-      // tool call or block update proves one did; until then it is not a
-      // boundary and the turn shows it under its own answer.
-      setItems((previous) => [
-        ...previous,
-        {
-          kind: "user",
-          text,
-          steered: true,
-          read: false,
-          ...(images === undefined || images.length === 0 ? {} : { images }),
-          time: Date.now()
-        }
-      ]);
+      const confirmed = await steerChat(text, images, sessionId);
+      const alreadyRead = readSeqsRef.current.has(`${sessionId}:${confirmed.seq}`);
+      setOutbox((previous) =>
+        previous.flatMap((entry) => {
+          if (entry.id !== id) return [entry];
+          return alreadyRead ? [] : [{ ...entry, state: "waiting" as const, seq: confirmed.seq }];
+        })
+      );
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 409) {
         // No turn is running any more. The words were meant to be sent, so they

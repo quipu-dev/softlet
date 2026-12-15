@@ -30,6 +30,8 @@ export type InboxMessage = {
   seq: number;
   kind: InboxKind;
   text: string;
+  /** When the person said it; the live page and the log agree on this time. */
+  time?: number;
   images?: ImageRef[];
   /** For a block: which one, which version, and what moved in it. */
   block?: string;
@@ -71,6 +73,7 @@ export class SessionInbox {
       seq: record?.seq ?? Number.MAX_SAFE_INTEGER,
       kind: "steer",
       text: input.text,
+      ...(record === undefined ? {} : { time: record.time }),
       ...(images === undefined ? {} : { images })
     };
     this.#pending.push(message);

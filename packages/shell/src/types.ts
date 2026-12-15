@@ -146,8 +146,8 @@ export type ToolImage =
  * A sentence the reader typed while a turn was running.
  *
  * It is shown as an ordinary user bubble under the transcript, but it is not
- * part of it yet: only the host's 202 makes it a row (and therefore a boundary
- * between process blocks). Until then the bubble says what it is waiting for.
+ * part of it yet: the 202 only confirms delivery. It becomes a row (and a
+ * process boundary) when the host reports a request carried it.
  */
 export type OutboxItem = {
   id: string;
@@ -155,8 +155,13 @@ export type OutboxItem = {
   images?: ToolImage[];
   /** The session that owns this waiting sentence. */
   sessionId?: string;
-  /** sending: the request is in flight; failed: refused; unconfirmed: no answer. */
-  state: "sending" | "failed" | "unconfirmed";
+  /**
+   * sending: the request is in flight; waiting: delivered, no model request has
+   * carried it yet; failed: refused; unconfirmed: no answer.
+   */
+  state: "sending" | "waiting" | "failed" | "unconfirmed";
+  /** The log position a delivered sentence landed at, once the host confirmed it. */
+  seq?: number;
   time?: number;
 };
 
@@ -181,6 +186,8 @@ export type Item =
   | {
       kind: "user";
       text: string;
+      /** The log position of a steering sentence; identifies it across live and history. */
+      seq?: number;
       images?: ToolImage[];
       time?: number;
       /** Said while the turn was running: it stays inside that turn. */
