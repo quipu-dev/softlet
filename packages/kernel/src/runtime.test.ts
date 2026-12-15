@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { incrementalIds, recordingObserver, type RecordingObserver } from "./helpers.js";
+import { incrementalIds, recordingObserver, type RecordingObserver } from "./test-helpers.js";
 import {
   AgentEngine,
   BasicPolicy,
@@ -28,7 +28,7 @@ import {
   type StateStore,
   type Task,
   type ToolDefinition
-} from "../index.js";
+} from "./index.js";
 
 const NOW = "2026-05-28T00:00:00.000Z";
 
@@ -1017,14 +1017,14 @@ describe("AgentEngine runtime", () => {
   });
 
   it("enriches all emitted events with root-level agentId, taskId, and step", async () => {
-    const events: import("../index.js").AgentEvent[] = [];
-    const observer: import("../index.js").Observer = {
+    const events: import("./index.js").AgentEvent[] = [];
+    const observer: import("./index.js").Observer = {
       async emit(event) {
         events.push(event);
       }
     };
 
-    const streamingPlanner: import("../index.js").Planner = {
+    const streamingPlanner: import("./index.js").Planner = {
       async plan(_ctx, onChunk) {
         onChunk?.({ type: "thinking", content: "chunk-1", index: 0 });
         return finalAnswerAction("action-1", "done");

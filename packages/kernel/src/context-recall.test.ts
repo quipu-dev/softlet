@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ContextBuilder } from "../context.js";
+import { ContextBuilder } from "./context.js";
 import {
   AGENT_KERNEL_SCHEMA_VERSION,
   type AgentState,
@@ -8,7 +8,7 @@ import {
   type MemoryQuery,
   type Message,
   type Observation
-} from "../index.js";
+} from "./index.js";
 
 const NOW = "2026-06-23T00:00:00.000Z";
 

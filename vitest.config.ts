@@ -1,8 +1,8 @@
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitest/config";
 
-// Tests import workspace packages by name, so the aliases keep them running
-// against source instead of a stale `dist/`.
+// Source-level tests: workspace aliases keep them running against source
+// instead of a stale `dist/`. System tests live in `vitest.e2e.config.ts`.
 export default defineConfig({
   resolve: {
     alias: {
@@ -16,9 +16,9 @@ export default defineConfig({
     environment: "node",
     include: [
       "packages/*/src/**/*.test.ts",
-      "packages/*/test/**/*.test.ts",
       "packages/*/ui/**/*.test.ts",
-      "tests/**/*.test.ts"
+      "tests/integration/**/*.test.ts",
+      "tests/tools/**/*.test.ts"
     ]
   }
 });

@@ -18,7 +18,7 @@
   .softlet/        # 运行痕迹：run.json（pid/端口/状态）、run.log
   docs/            # 契约与决策记录
   tools/           # 造 cell 的手势（cell:new / cell:check / cell:detach / smoke / walkthrough）
-  tests/           # 端到端测试
+  tests/           # 跨包集成、工具与端到端测试（分层见 tests/README.md）
   .git/            # 可选；默认由 cell:new 初始化
 ```
 
@@ -99,7 +99,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 | 段 | 内容 |
 |---|---|
 | `<context_blocks>` | 怎么读上下文里的命名块（`<softlet:…>`）、同名块以最后一份为准、用户当前这句话高于任何块 |
-| `<rules>` | 通用工作规矩（只改要求的、写进去就是当前状态、密钥不进文件夹……） |
+| `<rules>` | 通用工作规矩（只改要求的、源码是当前状态、改完按工具目录重建或重启、密钥不进文件夹……） |
 
 它不提 cell 名字、根目录、工具或 `AGENTS.md`，所以同一构建的两个 cell 冻结出逐字节相同的提示词。
 这么做是因为提示词是请求的第一个 token：会变的东西留在里面，任何一次编辑都会让整段前缀缓存失效。

@@ -14,8 +14,8 @@
   },
   "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.json --outDir \"${OUT_DIR:-dist}\"",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json"
+    "build": "tsc -p tsconfig.build.json --outDir \"${OUT_DIR:-dist}\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "license": "Apache-2.0"
 }

@@ -7,7 +7,7 @@ import {
   type JsonObject,
   type PolicyManager,
   type ToolDefinition
-} from "../index.js";
+} from "./index.js";
 
 const host = {
   tenantId: "tenant-1",

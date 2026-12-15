@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { incrementalIds } from "./helpers.js";
+import { incrementalIds } from "./test-helpers.js";
 import {
   AGENT_KERNEL_SCHEMA_VERSION,
   InMemoryStateStore,
   NoopObserver,
   createDefaultClock
-} from "../index.js";
+} from "./index.js";
 
 const host = {
   tenantId: "tenant-1",

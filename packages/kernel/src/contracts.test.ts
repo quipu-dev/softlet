@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, expectTypeOf, it } from "vitest";
-import { AGENT_KERNEL_SCHEMA_VERSION, AgentKernelError, isTerminalStatus } from "../index.js";
-import type { AgentResult, HostContext, JsonObject, RuntimeControl } from "../index.js";
+import { AGENT_KERNEL_SCHEMA_VERSION, AgentKernelError, isTerminalStatus } from "./index.js";
+import type { AgentResult, HostContext, JsonObject, RuntimeControl } from "./index.js";
 
 describe("core contracts", () => {
-  const contractsSource = readFileSync(new URL("../contracts.ts", import.meta.url), "utf8");
+  const contractsSource = readFileSync(new URL("./contracts.ts", import.meta.url), "utf8");
 
   it("exports a schema version", () => {
     expect(AGENT_KERNEL_SCHEMA_VERSION).toBe("2026-07-12.1");

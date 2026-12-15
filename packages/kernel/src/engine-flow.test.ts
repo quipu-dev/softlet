@@ -12,7 +12,7 @@ import {
  * M0 acceptance: the absorbed kernel runs a full task here, on this host,
  * without any upstream package or build config.
  */
-describe("kernel end to end", () => {
+describe("kernel engine flow", () => {
   it("walks a fake planner from task_started to task_completed", async () => {
     const events: AgentEvent[] = [];
     const observer = {

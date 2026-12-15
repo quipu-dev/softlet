@@ -1,13 +1,13 @@
 /**
  * The integration between the server's history projection and the shell's turn
- * grouping. It lives at the repository root because each package must stay
+ * grouping. It lives under `tests/integration` because each package must stay
  * inside its own boundary: `cell-host` projects records, `shell` groups items,
  * and this test is the only place both are imported together.
  */
 import { describe, expect, it } from "vitest";
 import type { SessionRecord } from "@softlet/session";
-import { historyItems } from "../packages/cell-host/src/history.js";
-import { groupTurns, rowsOfTurn } from "../packages/shell/src/transcript.js";
+import { historyItems } from "../../packages/cell-host/src/history.js";
+import { groupTurns, rowsOfTurn } from "../../packages/shell/src/transcript.js";
 
 function record(type: string, data: Record<string, unknown>, seq: number, time = 1000 + seq): SessionRecord {
   return { type, seq, time, data };

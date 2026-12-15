@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BasicPolicy, type Action } from "../index.js";
+import { BasicPolicy, type Action } from "./index.js";
 
 const NOW = "2026-05-28T00:00:00.000Z";
 

@@ -13,7 +13,7 @@ import {
   type SchemaValidator,
   type Task,
   type ToolDefinition
-} from "../index.js";
+} from "./index.js";
 
 const NOW = "2026-05-28T00:00:00.000Z";
 

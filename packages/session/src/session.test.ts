@@ -14,7 +14,7 @@ import {
   mintSessionFormat,
   openSession,
   selectSession
-} from "../src/index.js";
+} from "./index.js";
 
 const instance = () => mkdtempSync(join(tmpdir(), "softlet-session-"));
 

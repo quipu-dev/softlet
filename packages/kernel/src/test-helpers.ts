@@ -3,7 +3,7 @@
  * an incrementing id generator (ADR-SSF2QWMF), so tests that need to record events
  * or assert on stable ids bring their own tiny versions.
  */
-import type { AgentEvent, IdGenerator, Observer } from "../index.js";
+import type { AgentEvent, IdGenerator, Observer } from "./index.js";
 
 export type RecordingObserver = Observer & { readonly events: AgentEvent[] };
 

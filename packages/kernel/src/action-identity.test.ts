@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { incrementalIds, recordingObserver } from "./helpers.js";
+import { incrementalIds, recordingObserver } from "./test-helpers.js";
 import {
   AgentEngine,
   BasicPolicy,
@@ -7,7 +7,7 @@ import {
   type Action,
   type AgentContext,
   type Planner
-} from "../index.js";
+} from "./index.js";
 
 const NOW = "2026-07-11T00:00:00.000Z";
 const HOST = {

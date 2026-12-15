@@ -39,11 +39,17 @@ pnpm cell:detach <dir>                    # 复制到别处、遮住本仓库、
 
 ## 验证
 
+测试分层与命令分工见 [`tests/README.md`](tests/README.md)。
+
 ```sh
-pnpm verify      # 构建 + 类型检查 + 测试 + 复制/构建 e2e + HTTP 冒烟
-pnpm test        # 仅单元测试；构建坏了也能跑
-pnpm test:e2e    # 复制 → 干净构建 → 启动（需要可用的工具链）
-pnpm walkthrough # CDP 浏览器走查（需要运行中的 cell 和无头 Chrome）
+pnpm check        # 类型检查 + 源码类型检查 + ADR 检查
+pnpm test         # 源码级测试；不依赖构建
+pnpm test <path>  # 只跑匹配的测试文件或目录
+pnpm test:e2e     # 复制 → 干净构建 → 启动（需要可用的工具链）
+pnpm probe        # 临时实例 + 假模型，验证对话与计量
+pnpm smoke        # HTTP 冒烟
+pnpm walkthrough  # CDP 浏览器走查（需要运行中的 cell 和无头 Chrome）
+pnpm verify       # 构建 + check + test + e2e + smoke + probe
 ```
 
 ## 仓库规则

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { recordingObserver, type RecordingObserver } from "./helpers.js";
+import { recordingObserver, type RecordingObserver } from "./test-helpers.js";
 import {
   AgentEngine,
   BasicPolicy,
@@ -11,7 +11,7 @@ import {
   type PlannerChunk,
   type TokenUsage,
   type UsageReporter
-} from "../index.js";
+} from "./index.js";
 
 const NOW = "2026-06-18T00:00:00.000Z";
 const HOST: HostContext = {

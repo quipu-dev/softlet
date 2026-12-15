@@ -6,8 +6,8 @@ import {
   type AgentEvent,
   type AgentRunInput,
   type Planner
-} from "../index.js";
-import { recordingObserver } from "./helpers.js";
+} from "./index.js";
+import { recordingObserver } from "./test-helpers.js";
 
 const NOW = "2026-05-28T00:00:00.000Z";
 

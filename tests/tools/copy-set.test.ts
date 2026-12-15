@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
-import { topLevelCopySet } from "../tools/copy-set.js";
+import { topLevelCopySet } from "../../tools/copy-set.js";
 
 const scratch: string[] = [];
 
