@@ -1,4 +1,4 @@
-# Cell 契约（manifestVersion 2）
+# Cell 契约
 
 一个文件夹就是一个软件：可读源码、可重建产物、一条命令启动。
 
@@ -28,13 +28,15 @@
 
 | 字段 | 必填 | 含义 |
 |---|---|---|
-| `manifestVersion` | 是 | `2` |
-| `name` | 是 | 细胞名 |
-| `version` | 否 | 软件版本 |
+| `format` | 是 | 清单格式 id：字段词表的标识，只做相等比较，不比较新旧（ADR-ZG2KTHRQ） |
+| `id` | 是 | 细胞个体的身份：小写 UUID v4（ADR-7TWA2KZ9） |
+| `name` | 是 | 易变标签：可重复、可修改；不是身份 |
 | `runtime.entry` | 是 | 产物里的入口，相对 cell 根，例如 `dist/cell-host/main.js` |
 | `source` / `out` / `data` | 否 | 路径覆盖，默认 `packages` / `dist` / `data` |
 
-没有 `runtime.port`、`model`、`check`、`core.hash`、`lineage`：端口与模型是本地配置，见下一节。
+没有 `runtime.port`、`model`、`check`、`core.hash`、`lineage`、`manifestVersion`、`version`：端口与模型是本地配置，见下一节；`id` 是随机标识而不是来源或出生记录；形态就是源码，不再有软件版本号。
+
+`manifestVersion: 2`（没有 `format`）的旧清单被一次性认作当前格式 id；写方只写 `format`。`format` 与列表外的字段是破坏性变更，要铸新 id；`start.js` 与 `models.ts` 各有一个字面量，测试锁定二者一致。复制（`cell:new` / `cell:detach`）会铸新 `id` 并重写 `package.json` 的 `name` 为 `cell-<id>`。
 
 ## 本地配置
 
@@ -159,13 +161,13 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 
 软件可以选择提供，也可以不提供：
 
-- `GET /health`：还活着吗，以及名字、模型、`provider`、`baseURL`、`modelSource`（cell/machine/code）、密钥状态与变量名、`revision`、`running`（当前 session）、`runningSessions`、`turns` 与 `bootId`（每次进程启动不同，页面据此判定“换了一代”）；
-- `GET /api/contract`：这个 cell 的接口事实（协议版本、端点、事件、游标、限制、错误码）；它属于这个软件，不是平台协议；
+- `GET /health`：还活着吗，以及 `id`（UUID v4）、名字、模型、`provider`、`baseURL`、`modelSource`（cell/machine/code）、密钥状态与变量名、`revision`、`running`（当前 session）、`runningSessions`、`turns` 与 `bootId`（每次进程启动不同，页面据此判定“换了一代”）；
+- `GET /api/contract`：这个 cell 的接口事实（`format` 契约格式 id、`cell.id`/`cell.name`、端点、事件、游标、限制、错误码）；它属于这个软件，不是平台协议；
 - `POST /api/chat` + SSE：对话；body 可带 `session`，缺省落到当前 session；同一 session 已有回合时 409 `session_busy`（这时想说话用 `/api/steer`），不同 session 可以同时运行；
 - `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete,rename}`：会话；history 带 `hasMore`/`nextCursor`，当前始终返回完整日志（`hasMore: false`、`nextCursor: null`），不静默截断；
 - `GET /api/jobs`：宿主级后台任务名册与 `foregroundSeconds`（shell 转后台的预算）；`GET /api/jobs/output?id=&offset=` 读日志尾部或指定偏移；`POST /api/jobs/stop`、`POST /api/jobs/clear` 停止与清空已结束任务；
 - `GET /api/catalog`：`models.json` 的 provider/model 目录、每个 provider 的密钥状态（不含值）与机器默认；
-- `GET /api/config`：外壳渲染设置 tab 需要的名字、版本、模型 profile、`modelSource`、密钥状态（`status/name/source`）、机器默认、`error`、`port`（`config.json` 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）。冻结的元规则只作为会话里的 `session/prompt` 记录存在，不再经接口回报（ADR-AR9DRZFD）；
+- `GET /api/config`：外壳渲染设置 tab 需要的 `id`、名字、模型 profile、`modelSource`、密钥状态（`status/name/source`）、机器默认、`error`、`port`（`config.json` 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）。冻结的元规则只作为会话里的 `session/prompt` 记录存在，不再经接口回报（ADR-AR9DRZFD）；
 - `PUT /api/model`：校验并写回 `config.json` 的完整 `model` pin；下一轮对话生效。设置页的「图片输入」写的是 `inputModalities`，缺省视为 `["text", "image"]`；
 - `DELETE /api/model`：删掉 pin，恢复跟随机器默认；
 - `PUT /api/defaults`：校验并写回 `<home>/.config/softlet/settings.json` 的 provider/model/thinkingLevel；影响所有未 pin 的 cell；

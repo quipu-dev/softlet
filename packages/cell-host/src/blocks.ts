@@ -80,7 +80,7 @@ function identityBody(input: BlockInput): string {
     `- 根目录：${input.cellRoot}`,
     `- 入口：${manifest.entry ?? "dist/cell-host/main.js"}（产物根 dist/ 由 start.js 重建）`,
     `- 记忆：${manifest.data ?? "data/"}（会话 JSONL，明文）`,
-    "- 文档：`docs/cell-v2.md` 是契约；`docs/adr/` 是决策记录（约束、选了什么、代价）；改代码前先读相关那条，别的不用读。",
+    "- 文档：`docs/cell.md` 是契约；`docs/adr/` 是决策记录（约束、选了什么、代价）；改代码前先读相关那条，别的不用读。",
     "- 界面：由入口和源码决定；不要假设一定存在浏览器外壳或某个固定的页面文件。"
   ].join("\n");
 }

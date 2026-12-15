@@ -43,8 +43,8 @@ export type {
 
 export type Health = {
   ok: boolean;
+  id: string;
   cell: string;
-  version: string;
   planner: string;
   model?: string;
   provider?: string;

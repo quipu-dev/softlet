@@ -1,18 +1,22 @@
 import { describe, expect, it } from "vitest";
-import { buildContract, CONTRACT_VERSION } from "./contract.js";
+import { buildContract, CONTRACT_FORMAT } from "./contract.js";
 import { CELL_TOOL_NAMES } from "./tools.js";
 
 const contract = buildContract({
+  id: "44444444-4444-4444-8444-444444444444",
   name: "probe",
-  version: "0.1.0",
   model: "probe-model",
   tools: [...CELL_TOOL_NAMES]
 });
 
 describe("cell contract", () => {
-  it("names the protocol and the cell identity", () => {
-    expect(contract.protocol).toBe(CONTRACT_VERSION);
-    expect(contract.cell).toEqual({ name: "probe", version: "0.1.0", model: "probe-model" });
+  it("names the contract format and the cell identity", () => {
+    expect(contract.format).toBe(CONTRACT_FORMAT);
+    expect(contract.cell).toEqual({
+      id: "44444444-4444-4444-8444-444444444444",
+      name: "probe",
+      model: "probe-model"
+    });
     expect(contract.tools).toEqual([...CELL_TOOL_NAMES]);
   });
 

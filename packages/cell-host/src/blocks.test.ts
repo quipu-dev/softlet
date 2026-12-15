@@ -13,7 +13,8 @@ function setup(options: { agents?: string; entry?: string; machineAgents?: strin
   writeFileSync(
     join(root, "agent.json"),
     JSON.stringify({
-      manifestVersion: 2,
+      format: "01M9WJKG022D2QB71QA3JEESPX",
+      id: "33333333-3333-4333-8333-333333333333",
       name: "probe",
       runtime: { entry: options.entry ?? "dist/cell-host/main.js" }
     })

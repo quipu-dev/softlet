@@ -11,20 +11,51 @@
  */
 import { readFileSync } from "node:fs";
 
+/**
+ * Format id of the manifest vocabulary. Compared for equality only; never
+ * ordered, never treated as a compatibility promise. A breaking change to the
+ * field vocabulary mints a new id (ADR-ZG2KTHRQ) — `start.js` keeps the same
+ * literal and a test holds the two together.
+ */
+export const MANIFEST_FORMAT = "01M9WJKG022D2QB71QA3JEESPX";
+
+/** Lowercase UUID v4: the opaque identity of one cell. */
+const CELL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
 export type CellManifest = {
-  manifestVersion?: number;
+  /** Manifest format id this manifest claims. */
+  format?: string;
+  /** Individual identity, lowercase UUID v4. */
+  id?: string;
+  /** Mutable human label; may repeat and may change. */
   name: string;
-  version?: string;
   source?: string;
   out?: string;
   data?: string;
   runtime?: { entry?: string; port?: number };
   /** Read only to warn about the old shape; not written any more. */
   model?: Record<string, unknown>;
+  /** Legacy field, adopted once as {@link MANIFEST_FORMAT}; never written. */
+  manifestVersion?: number;
 };
 
 export function readManifest(file: string): CellManifest {
   return JSON.parse(readFileSync(file, "utf8")) as CellManifest;
+}
+
+/** The format a manifest claims; the legacy `manifestVersion: 2` is adopted once. */
+export function manifestFormat(manifest: CellManifest): string | undefined {
+  if (typeof manifest.format === "string" && manifest.format !== "") return manifest.format;
+  if (manifest.manifestVersion === 2) return MANIFEST_FORMAT;
+  return undefined;
+}
+
+export function hasCurrentManifestFormat(manifest: CellManifest): boolean {
+  return manifestFormat(manifest) === MANIFEST_FORMAT;
+}
+
+export function isCellId(value: unknown): value is string {
+  return typeof value === "string" && CELL_ID.test(value);
 }
 
 /** A port from JSON input: an integer in 1…65535, or the reasons it is not. */

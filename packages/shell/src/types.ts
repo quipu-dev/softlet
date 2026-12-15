@@ -69,8 +69,8 @@ export type Catalog = {
 };
 
 export type Config = {
+  id: string;
   name: string;
-  version: string;
   profile: ModelProfile;
   modelSource: "cell" | "machine" | "code";
   key: KeyState;

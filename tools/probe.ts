@@ -25,6 +25,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { connectCdp } from "./cdp.js";
+import { MANIFEST_FORMAT } from "../packages/cell-host/src/models.js";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const args = new Set(process.argv.slice(2));
@@ -425,7 +426,12 @@ try {
     writeFileSync(
       join(cell, "agent.json"),
       `${JSON.stringify(
-        { manifestVersion: 2, name: "probe", version: "0.1.0", runtime: { entry: "dist/cell-host/main.js" } },
+        {
+          format: MANIFEST_FORMAT,
+          id: "11111111-1111-4111-8111-111111111111",
+          name: "probe",
+          runtime: { entry: "dist/cell-host/main.js" }
+        },
         null,
         2
       )}\n`

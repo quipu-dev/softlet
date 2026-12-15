@@ -12,6 +12,7 @@
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { MANIFEST_FORMAT, isCellId } from "../packages/cell-host/src/models.js";
 import { spawn, type ChildProcess } from "node:child_process";
 
 const argv = process.argv.slice(2);
@@ -41,15 +42,31 @@ const packages = existsSync(join(CELL, "packages"))
 check(packages.length > 0, "no package under packages/");
 
 const manifest = JSON.parse(readFileSync(join(CELL, "agent.json"), "utf8")) as {
-  manifestVersion?: number;
+  format?: unknown;
+  manifestVersion?: unknown;
+  id?: unknown;
   name?: string;
   runtime?: { entry?: string; port?: number };
   core?: unknown;
 };
-check(manifest.manifestVersion === 2, `manifestVersion is ${String(manifest.manifestVersion)}, expected 2`);
+const claimedFormat =
+  typeof manifest.format === "string" && manifest.format !== ""
+    ? manifest.format
+    : manifest.manifestVersion === 2
+      ? MANIFEST_FORMAT
+      : undefined;
+check(claimedFormat === MANIFEST_FORMAT, `manifest format is ${String(claimedFormat ?? "")}, expected ${MANIFEST_FORMAT}`);
+check(manifest.manifestVersion === undefined, "manifest still records manifestVersion");
+check(isCellId(manifest.id), `manifest.id is ${String(manifest.id)}, expected lowercase UUID v4`);
 check(typeof manifest.name === "string" && manifest.name !== "", "manifest.name missing");
 check(typeof manifest.runtime?.entry === "string" && manifest.runtime.entry !== "", "manifest.runtime.entry missing");
 check(manifest.core === undefined, "manifest still records core");
+try {
+  const pkg = JSON.parse(readFileSync(join(CELL, "package.json"), "utf8")) as { name?: string };
+  check(pkg.name === `cell-${String(manifest.id)}`, `package.json name is ${String(pkg.name)}, expected cell-${String(manifest.id)}`);
+} catch (error) {
+  check(false, `package.json unreadable: ${error instanceof Error ? error.message : String(error)}`);
+}
 
 for (const file of walkSources(CELL)) {
   const text = readFileSync(file, "utf8");
@@ -71,6 +88,7 @@ try {
   if (health !== undefined) {
     check(health.ok === true, `health not ok: ${JSON.stringify(health)}`);
     if ("cell" in health) check(health.cell === manifest.name, `health cell mismatch: ${String(health.cell)}`);
+    if ("id" in health) check(health.id === manifest.id, `health id mismatch: ${String(health.id)}`);
     check(health.core === undefined, "health still reports a core hash");
   }
 

@@ -12,11 +12,15 @@
 import { CELL_LIMITS } from "./tools.js";
 import { MAX_AUTO_RESUME, MAX_FORCE_RESUME } from "./turn.js";
 
-export const CONTRACT_VERSION = 1;
+/**
+ * Format id of the contract vocabulary. Equality only, like the manifest and
+ * session formats: a breaking change to the contract shape mints a new id.
+ */
+export const CONTRACT_FORMAT = "01M9WJKG030VKZ71TMHRTCJ2Z6";
 
 export type ContractInput = {
+  id: string;
   name: string;
-  version: string;
   model?: string;
   tools: readonly string[];
 };
@@ -34,11 +38,11 @@ export type EventDescription = {
 };
 
 const ENDPOINTS: readonly Endpoint[] = [
-  { method: "GET", path: "/health", response: "ok, cell, version, planner, model, provider, baseURL, modelSource, key, keyName, error?, tools, revision, bootId, running, runningSessions, turns" },
+  { method: "GET", path: "/health", response: "ok, id, cell, planner, model, provider, baseURL, modelSource, key, keyName, error?, tools, revision, bootId, running, runningSessions, turns" },
   { method: "GET", path: "/api/health", response: "same as /health" },
-  { method: "GET", path: "/api/contract", response: "protocol, cell, tools, concurrency, endpoints, events, history, limits, errors" },
+  { method: "GET", path: "/api/contract", response: "format, cell, tools, concurrency, endpoints, events, history, limits, errors" },
   { method: "GET", path: "/api/catalog", response: "providers, default?, error?" },
-  { method: "GET", path: "/api/config", response: "name, version, profile, modelSource, key, defaults?, error?, port, actualPort, contextWindow, revision" },
+  { method: "GET", path: "/api/config", response: "id, name, profile, modelSource, key, defaults?, error?, port, actualPort, contextWindow, revision" },
   { method: "PUT", path: "/api/port", request: "port", response: "port" },
   { method: "PUT", path: "/api/model", request: "profile", response: "profile, modelSource, key, error?" },
   { method: "DELETE", path: "/api/model", response: "profile, modelSource, key, error?" },
@@ -75,8 +79,8 @@ const EVENTS: readonly EventDescription[] = [
 ];
 
 export type Contract = {
-  protocol: number;
-  cell: { name: string; version: string; model?: string };
+  format: string;
+  cell: { id: string; name: string; model?: string };
   tools: readonly string[];
   concurrency: {
     turns: "per-session";
@@ -98,10 +102,10 @@ export type Contract = {
 
 export function buildContract(input: ContractInput): Contract {
   return {
-    protocol: CONTRACT_VERSION,
+    format: CONTRACT_FORMAT,
     cell: {
+      id: input.id,
       name: input.name,
-      version: input.version,
       ...(input.model === undefined ? {} : { model: input.model })
     },
     tools: [...input.tools],

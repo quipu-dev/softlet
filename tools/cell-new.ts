@@ -16,10 +16,12 @@
  * caller, and lets `node start.js` report the missing dependencies if the
  * caller forgets.
  */
+import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { MANIFEST_FORMAT, isCellId } from "../packages/cell-host/src/models.js";
 import { isLocalStateName, topLevelCopySet, type CopySet } from "./copy-set.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -147,14 +149,20 @@ function copy(): void {
   });
 }
 
-/** A copy is a peer: new name, ephemeral port, no memory. */
+/** A copy is a peer: new id, new label, ephemeral port, no memory. */
 function reidentify(): void {
   const manifestPath = join(options.target, "agent.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+    format?: string;
+    manifestVersion?: number;
+    id?: string;
     name?: string;
     runtime?: { entry?: string; port?: number };
     model?: unknown;
   };
+  manifest.format = MANIFEST_FORMAT;
+  manifest.id = randomUUID();
+  delete manifest.manifestVersion;
   manifest.name = options.name;
   // Identity only: the port and model are local config, and a copy does not
   // inherit someone else's machine settings.
@@ -164,7 +172,7 @@ function reidentify(): void {
 
   const packagePath = join(options.target, "package.json");
   const pkg = JSON.parse(readFileSync(packagePath, "utf8")) as { name?: string };
-  pkg.name = `cell-${options.name}`;
+  pkg.name = `cell-${String(manifest.id)}`;
   writeFileSync(packagePath, `${JSON.stringify(pkg, null, 2)}\n`);
 
   ensureIgnore();
@@ -196,12 +204,16 @@ function verifyStructure(): void {
   if (missing.length > 0) throw new Error(`copy is missing ${missing.join(", ")}`);
 
   const manifest = JSON.parse(readFileSync(join(options.target, "agent.json"), "utf8")) as {
+    format?: string;
     manifestVersion?: number;
+    id?: string;
     name?: string;
     runtime?: { entry?: string; port?: number };
     model?: unknown;
   };
-  if (manifest.manifestVersion !== 2) throw new Error("agent.json: manifestVersion is not 2");
+  if (manifest.format !== MANIFEST_FORMAT) throw new Error(`agent.json: format is ${String(manifest.format)}`);
+  if (manifest.manifestVersion !== undefined) throw new Error("agent.json: manifestVersion was not removed");
+  if (!isCellId(manifest.id)) throw new Error(`agent.json: id is ${String(manifest.id)}, expected lowercase UUID v4`);
   if (manifest.name !== options.name) throw new Error(`agent.json: name is ${String(manifest.name)}`);
   if (typeof manifest.runtime?.entry !== "string" || manifest.runtime.entry === "") {
     throw new Error("agent.json: runtime.entry is missing");
@@ -210,7 +222,7 @@ function verifyStructure(): void {
   if (manifest.model !== undefined) throw new Error("agent.json: model was not reset");
 
   const pkg = JSON.parse(readFileSync(join(options.target, "package.json"), "utf8")) as { name?: string };
-  if (pkg.name !== `cell-${options.name}`) throw new Error(`package.json: name is ${String(pkg.name)}`);
+  if (pkg.name !== `cell-${String(manifest.id)}`) throw new Error(`package.json: name is ${String(pkg.name)}`);
 
   const packages = readdirSync(join(options.target, "packages"), { withFileTypes: true }).filter(
     (entry) => entry.isDirectory() && existsSync(join(options.target, "packages", entry.name, "package.json"))
@@ -286,7 +298,7 @@ try {
   if (!options.git) console.log("cell:new: --no-git; the copy is a plain folder");
   console.log("cell:new: structure ok; run `pnpm install`, then `node start.js`");
   console.log(`\ncell created: ${options.target}`);
-  console.log(`  name: ${options.name}  port: ephemeral (written on first start)`);
+  console.log(`  name: ${options.name}  id: ${String(JSON.parse(readFileSync(join(options.target, "agent.json"), "utf8")).id)}  port: ephemeral (written on first start)`);
   console.log(`  git: ${git ? "repository with an initial commit" : "none"}`);
   console.log("  dependencies: not copied; run `pnpm install` in the copy");
   console.log(`  dropped: ${[...dropped].join(", ")}`);

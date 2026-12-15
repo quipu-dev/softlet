@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { CONTRACT_FORMAT } from "../packages/cell-host/src/contract.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const manifest = JSON.parse(readFileSync(join(ROOT, "agent.json"), "utf8")) as {
@@ -102,11 +103,11 @@ try {
   if (defaults.status !== 400) throw new Error(`defaults without a catalog should be 400, got ${defaults.status}`);
 
   const contract = (await (await fetch(`${base}/api/contract`)).json()) as {
-    protocol?: number;
+    format?: string;
     endpoints?: Array<{ method?: string; path?: string }>;
     concurrency?: { turns?: string; autoResume?: string };
   };
-  if (contract.protocol !== 1) throw new Error(`contract protocol is ${String(contract.protocol)}`);
+  if (contract.format !== CONTRACT_FORMAT) throw new Error(`contract format is ${String(contract.format)}`);
   if (contract.concurrency?.turns !== "per-session") throw new Error("contract does not describe per-session turns");
   if (contract.concurrency?.autoResume !== "all") throw new Error("contract does not describe all-session auto-resume");
   if (!contract.endpoints?.some((endpoint) => endpoint.method === "POST" && endpoint.path === "/api/chat")) {

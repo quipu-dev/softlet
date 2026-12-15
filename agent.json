@@ -1,7 +1,7 @@
 {
-  "manifestVersion": 2,
+  "format": "01M9WJKG022D2QB71QA3JEESPX",
+  "id": "295076d2-cd43-40de-92d1-4e315c92b1a2",
   "name": "softlet",
-  "version": "0.1.0",
   "runtime": {
     "entry": "dist/cell-host/main.js"
   }

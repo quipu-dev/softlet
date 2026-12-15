@@ -136,9 +136,23 @@ function readJson(path) {
   }
 }
 
+/**
+ * Format id of the manifest vocabulary. Equality only; `manifestVersion: 2`
+ * without a `format` is adopted once, never written back.
+ */
+const MANIFEST_FORMAT = "01M9WJKG022D2QB71QA3JEESPX";
 const manifestFile = MANIFEST;
 let manifest = readJson(manifestFile);
-if (manifest.manifestVersion !== 2) fail("agent.json: manifestVersion must be 2");
+const manifestFormat =
+  typeof manifest.format === "string" && manifest.format !== ""
+    ? manifest.format
+    : manifest.manifestVersion === 2
+      ? MANIFEST_FORMAT
+      : undefined;
+if (manifestFormat !== MANIFEST_FORMAT) {
+  fail(`agent.json: manifest format "${String(manifestFormat ?? "")}" is not "${MANIFEST_FORMAT}"`);
+}
+if (typeof manifest.id !== "string" || manifest.id === "") fail("agent.json: id is required");
 if (typeof manifest.name !== "string" || manifest.name === "") fail("agent.json: name is required");
 if (typeof manifest.runtime?.entry !== "string" || manifest.runtime.entry === "") {
   fail("agent.json: runtime.entry is required");

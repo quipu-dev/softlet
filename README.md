@@ -12,7 +12,7 @@ node start.js            # 重建 dist/，在 http://127.0.0.1:4319 提供服务
 pnpm dev                 # 同一条宿主，从源码（tsx）运行，不构建
 ```
 
-目录布局、清单、构建与运行契约：[docs/cell-v2.md](docs/cell-v2.md)。
+目录布局、清单、构建与运行契约：[docs/cell.md](docs/cell.md)。
 `packages/` 存放全部源码（agent 内核、planner、会话记录、cell 宿主与 shell 包）；`dist/` 是产物根；`data/` 是记忆。没有 `app/` 目录，也没有实例管理器——文件夹就是软件。
 
 ## 你能做什么
@@ -35,7 +35,7 @@ pnpm cell:check <dir> [--live]            # 契约 + 启动（+ 真实模型回�
 pnpm cell:detach <dir>                    # 复制到别处、遮住本仓库、证明它能活
 ```
 
-副本会丢弃版本控制内部文件、`dist/`、`data/`、`.softlet/` 和 `node_modules/`，取一个新名字和一个临时端口，并初始化一个全新的 git 仓库，其初始提交是外部修复的基线。副本就是 `git clone` 会交出来的东西：在它里面运行 `pnpm install`，然后 `node start.js` 做首次构建。不记录任何谱系。`cell:check` 是完整的验收。
+副本会丢弃版本控制内部文件、`dist/`、`data/`、`.softlet/` 和 `node_modules/`，铸一个新 id、取一个新名字和一个临时端口，并初始化一个全新的 git 仓库，其初始提交是外部修复的基线。副本就是 `git clone` 会交出来的东西：在它里面运行 `pnpm install`，然后 `node start.js` 做首次构建。不记录任何谱系。`cell:check` 是完整的验收。
 
 ## 验证
 

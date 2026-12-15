@@ -86,6 +86,8 @@ import { checkRequest } from "./request-guard.js";
 const CELL_ROOT = process.env.SOFTLET_CELL_ROOT ?? process.cwd();
 const manifestPath = join(CELL_ROOT, "agent.json");
 let manifest: CellManifest = readManifest(manifestPath);
+/** Identity is immutable; `manifest.name` is a label. */
+const cellId = manifest.id ?? "";
 // Port and model are this machine's, not the software's: they live beside the
 // manifest in a gitignored file, so saving settings never dirties the tree.
 const localConfigPath = configPath(CELL_ROOT);
@@ -881,8 +883,8 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const ready = modelReady();
     send(res, 200, {
       ok: true,
+      id: cellId,
       cell: manifest.name,
-      version: manifest.version ?? "0.1.0",
       planner: ready ? "ai" : "none",
       model: ready ? profile.model : undefined,
       ...(profileError === undefined
@@ -914,8 +916,8 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       res,
       200,
       buildContract({
+        id: cellId,
         name: manifest.name,
-        version: manifest.version ?? "0.1.0",
         ...(modelReady() ? { model: profile.model } : {}),
         tools: [...CELL_TOOL_NAMES]
       })
@@ -965,8 +967,8 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (req.method === "GET" && url.pathname === "/api/config") {
     refreshCredential();
     send(res, 200, {
+      id: cellId,
       name: manifest.name,
-      version: manifest.version ?? "0.1.0",
       profile,
       modelSource,
       key: {

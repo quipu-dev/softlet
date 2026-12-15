@@ -12,12 +12,14 @@
  * untracked non-ignored files plus `node_modules`, with VCS internals and run
  * traces dropped. A detached check should not carry local indexes either.
  */
+import { randomUUID } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isLocalStateName, topLevelCopySet, type CopySet } from "./copy-set.js";
+import { MANIFEST_FORMAT } from "../packages/cell-host/src/models.js";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
@@ -89,6 +91,17 @@ try {
   for (const name of [".pnpm-workspace-state-v1.json", ".modules.yaml"]) {
     rmSync(join(cell, "node_modules", name), { force: true });
   }
+  // A copy is a new individual: fresh id, same manifest format and package name.
+  const manifestPath = join(cell, "agent.json");
+  const detachManifest = JSON.parse(readFileSync(manifestPath, "utf8")) as Record<string, unknown>;
+  detachManifest.format = MANIFEST_FORMAT;
+  detachManifest.id = randomUUID();
+  delete detachManifest.manifestVersion;
+  writeFileSync(manifestPath, `${JSON.stringify(detachManifest, null, 2)}\n`);
+  const pkgPath = join(cell, "package.json");
+  const detachPkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { name?: string };
+  detachPkg.name = `cell-${String(detachManifest.id)}`;
+  writeFileSync(pkgPath, `${JSON.stringify(detachPkg, null, 2)}\n`);
   mkdirSync(home, { recursive: true });
   mkdirSync(temp, { recursive: true });
 

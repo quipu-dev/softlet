@@ -96,9 +96,9 @@ function makeCell(entry: string, port: number): string {
     join(cell, "agent.json"),
     `${JSON.stringify(
       {
-        manifestVersion: 2,
+        format: "01M9WJKG022D2QB71QA3JEESPX",
+        id: "22222222-2222-4222-8222-222222222222",
         name: "restart-e2e",
-        version: "0.1.0",
         runtime: { entry: "dist/fake/main.mjs" }
       },
       null,

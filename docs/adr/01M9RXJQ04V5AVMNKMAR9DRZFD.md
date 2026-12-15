@@ -58,7 +58,7 @@
 - 正面：设置页只剩能改变状态的东西；“解释实现”的散文少了 152px。
 - 正面：同一事实只印一次——模型 id 在面板里从 3 次降到 **1** 次，provider id 从 3 次降到 1 次。
 - 负面：`/api/model/test` 与 `/api/system/reload` 从契约里消失，任何按旧契约写的外部脚本会 404；
-  `docs/cell-v2.md`、`catalog/prompt-freeze.md` 同一次改。
+  `docs/cell.md`、`catalog/prompt-freeze.md` 同一次改。
 - 负面：模型输入框的候选只剩 `models.json` 里的名字（原来还会并入测试端点返回的列表）；自己维护目录才成立。
 - 负面：配错地址/密钥的反馈变迟钝——从“立刻测”变成“保存后看 `config.error`”。
 - 负面：段内提交的前提是“段高 < 面板可视高”。窗口更矮或字段更多时会失效。
