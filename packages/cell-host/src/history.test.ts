@@ -107,7 +107,8 @@ describe("history projection", () => {
       record("session/prompt", { text: "元规则", hash: "sha256:x" }, 3)
     ]);
     expect(items[0]).toMatchObject({ kind: "context", block: "system_prompt", title: "系统提示词", text: "元规则" });
-    expect(items[1]).toMatchObject({ kind: "user", text: "嗨" });
+    expect(items.find((item) => item.kind === "user")).toMatchObject({ kind: "user", text: "嗨" });
+    expect(items.find((item) => item.kind === "turn")).toMatchObject({ kind: "turn", event: "start" });
   });
 
   it("shows only the newest prompt snapshot", () => {
@@ -190,7 +191,7 @@ describe("history projection", () => {
       record("turn/start", { turnId: "t2" }, 3),
       record("turn/assistant", { text: "好的" }, 4)
     ]);
-    expect(items.map((item) => item.text)).toEqual(["好的", "好的"]);
+    expect(items.filter((item) => item.kind === "assistant").map((item) => item.text)).toEqual(["好的", "好的"]);
   });
 
   it("keeps a later draft when an earlier message finished", () => {
@@ -237,9 +238,15 @@ describe("history projection", () => {
       record("assistant/partial", { draftId: "run-b:0", text: "，接着写完。", thinking: "" }, 6)
     ]);
     // Two assistant items: the interrupted half, then what the resume wrote.
-    expect(items[1]).toMatchObject({ text: "写到一半", draft: true });
-    expect(items[1]?.resumed).toBeUndefined();
-    expect(items[2]).toMatchObject({ text: "，接着写完。", draft: true, resumed: true });
+    const assistants = items.filter((item) => item.kind === "assistant");
+    expect(assistants[0]).toMatchObject({ text: "写到一半", draft: true });
+    expect(assistants[0]?.resumed).toBeUndefined();
+    expect(assistants[1]).toMatchObject({ text: "，接着写完。", draft: true, resumed: true });
+    expect(items.filter((item) => item.kind === "turn").map((item) => item.event)).toEqual([
+      "interrupt",
+      "end",
+      "resume"
+    ]);
   });
 
   it("names old call and result records from the message stream", () => {
@@ -286,8 +293,9 @@ describe("history projection", () => {
       record("assistant/partial", { draftId: "run:0", text: "", thinking: "先看看结构" }, 3),
       record("assistant/partial", { draftId: "run:0", text: "", thinking: "，再动手" }, 4)
     ]);
-    expect(items.map((item) => item.kind)).toEqual(["user", "thinking"]);
-    expect(items[1]).toMatchObject({ text: "先看看结构，再动手", draft: true });
+    const visible = items.filter((item) => item.kind !== "turn");
+    expect(visible.map((item) => item.kind)).toEqual(["user", "thinking"]);
+    expect(visible[1]).toMatchObject({ text: "先看看结构，再动手", draft: true });
   });
 
   it("adds the bubble once the draft has text, below its thinking", () => {

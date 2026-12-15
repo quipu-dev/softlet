@@ -63,10 +63,14 @@ export type TurnPiece =
   | { kind: "answer"; block: AnswerBlock }
   | { kind: "said"; text: string; time?: number };
 
+export type TurnStatus = "running" | "pending" | "stopped" | "done" | "failed";
+
 export type Turn = {
   index: number;
   running: boolean;
-  status: "running" | "done" | "stopped";
+  status: TurnStatus;
+  /** Why an unfinished turn waits, or why it was stopped/abandoned. */
+  reason?: string;
   user?: string;
   /** Pictures the reader attached to this prompt. */
   userImages?: ToolImage[];
@@ -460,7 +464,13 @@ export function groupTurns(items: Item[], streaming: boolean): Turn[] {
   const drafts: Draft[] = [];
   let user: UserItem | undefined;
   let body: Item[] = [];
+  /** A lifecycle start written before its prompt belongs to the next turn. */
+  let starts: Item[] = [];
   for (const item of items) {
+    if (item.kind === "turn" && item.event === "start") {
+      starts.push(item);
+      continue;
+    }
     if (item.kind === "user") {
       // A steering message is not a new turn: it belongs to the turn it
       // interrupted, so it stays in that turn's stream — at the position it
@@ -471,7 +481,8 @@ export function groupTurns(items: Item[], streaming: boolean): Turn[] {
       }
       drafts.push({ user, body });
       user = item;
-      body = [];
+      body = starts;
+      starts = [];
       continue;
     }
     body.push(item);
@@ -485,7 +496,62 @@ export function groupTurns(items: Item[], streaming: boolean): Turn[] {
 }
 
 function buildTurn(draft: Draft, index: number, running: boolean): Turn {
-  const pieces = piecesOf(draft.body, running);
+  // Lifecycle records are durable facts; `running` is only today's liveness
+  // signal. A closed turn stays closed, and an interrupted one stays pending
+  // until a resume record or a new terminal decision arrives.
+  let seenLifecycle = false;
+  let end: { status: string; reason?: string } | undefined;
+  let interruptedReason: string | undefined;
+  let abandonReason: string | undefined;
+  for (const item of draft.body) {
+    if (item.kind !== "turn") continue;
+    seenLifecycle = true;
+    switch (item.event) {
+      case "start":
+      case "resume":
+        end = undefined;
+        interruptedReason = undefined;
+        abandonReason = undefined;
+        break;
+      case "interrupt":
+        interruptedReason = item.reason;
+        break;
+      case "end":
+        end = {
+          status: item.status ?? "done",
+          ...(item.reason === undefined ? {} : { reason: item.reason })
+        };
+        break;
+      case "abandon":
+        abandonReason = item.reason ?? "unknown";
+        break;
+    }
+  }
+  const stoppedNotice = draft.body.some(
+    (item) => item.kind === "notice" && /未完成|中止|已停止/.test(item.text)
+  );
+  let status: TurnStatus;
+  let reason: string | undefined;
+  if (abandonReason !== undefined) {
+    status = "stopped";
+    reason = abandonReason;
+  } else if (end !== undefined) {
+    reason = end.reason ?? interruptedReason;
+    if (end.status === "interrupted") {
+      status = reason === "restart" || reason === "crash" ? "pending" : "stopped";
+    } else {
+      status = end.status === "failed" ? "failed" : "done";
+    }
+  } else if (seenLifecycle) {
+    status = running ? "running" : "pending";
+    reason = interruptedReason;
+  } else {
+    // Old logs have no lifecycle records; keep the notice-based fallback.
+    status = running ? "running" : stoppedNotice ? "stopped" : "done";
+  }
+  if (status === "pending" && running) status = "running";
+  const active = status === "running";
+  const pieces = piecesOf(draft.body, active);
   const rows = pieces.flatMap((piece) => (piece.kind === "row" ? [piece.row] : []));
   const unread = draft.body.flatMap((item) =>
     item.kind === "user" && item.steered === true && item.read === false
@@ -496,7 +562,6 @@ function buildTurn(draft: Draft, index: number, running: boolean): Turn {
   const calls = draft.body.filter((item): item is Extract<Item, { kind: "tool"; phase: "call" }> =>
     item.kind === "tool" && item.phase === "call"
   );
-  const stopped = rows.some((row) => row.kind === "notice" && /未完成|中止|已停止/.test(row.text));
   // Start at the prompt, not the first token: the reader asked how long the
   // model has been working, including the wait before anything came back.
   const startedAt = draft.user?.time ?? times[0];
@@ -504,8 +569,9 @@ function buildTurn(draft: Draft, index: number, running: boolean): Turn {
 
   return {
     index,
-    running,
-    status: running ? "running" : stopped ? "stopped" : "done",
+    running: active,
+    status,
+    ...(reason === undefined ? {} : { reason }),
     ...(draft.user === undefined ? {} : { user: draft.user.text }),
     loadOnly:
       draft.user === undefined &&
@@ -523,10 +589,26 @@ function buildTurn(draft: Draft, index: number, running: boolean): Turn {
 
 /** The collapsed header: state, duration, size of the work. */
 export function turnLabel(turn: Turn): string {
-  const parts = [turn.running ? "正在执行" : turn.status === "stopped" ? "已停止" : "已完成"];
+  const state =
+    turn.status === "running"
+      ? "正在执行"
+      : turn.status === "pending"
+        ? turn.reason === "restart"
+          ? "重启中 · 等待续跑"
+          : turn.reason === "crash"
+            ? "意外中断 · 等待续跑"
+            : "等待续跑"
+        : turn.status === "stopped"
+          ? turn.reason === undefined || turn.reason === "user"
+            ? "已停止"
+            : "未续跑"
+          : turn.status === "failed"
+            ? "未完成"
+            : "已完成";
+  const parts = [state];
   const duration =
     turn.startedAt === undefined || turn.endedAt === undefined ? undefined : formatDuration(Math.max(0, turn.endedAt - turn.startedAt));
-  if (duration !== undefined && !turn.running) parts.push(duration);
+  if (duration !== undefined && turn.status !== "running") parts.push(duration);
   if (turn.steps > 0) parts.push(`${turn.steps} 步`);
   if (turn.tools.length > 0) parts.push(`${turn.tools.map(toolTitle).join("、")}`);
   return parts.join(" · ");

@@ -943,7 +943,9 @@
 }
 
 .turn-state[data-status="running"] { background: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
-.turn-state[data-status="stopped"] { background: var(--warn); }
+.turn-state[data-status="pending"],
+.turn-state[data-status="stopped"],
+.turn-state[data-status="failed"] { background: var(--warn); }
 
 .turn-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

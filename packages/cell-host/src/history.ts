@@ -145,12 +145,17 @@ function projectItems(records: SessionRecord[], readSeqs: Set<number> | undefine
 
   for (const record of records) {
     if (record.type === "turn/start") {
+      // Kept as a lifecycle item so the transcript can tell an open turn from
+      // an old log that never wrote one. Grouping attaches it to the next user
+      // message, which is the turn it starts.
+      items.push({ kind: "turn", event: "start", time: record.time });
       resumed = false;
       batch = [];
       lastAnswer = "";
       continue;
     }
     if (record.type === "turn/resume") {
+      items.push({ kind: "turn", event: "resume", time: record.time });
       resumed = true;
       continue;
     }
@@ -363,6 +368,28 @@ function historyItem(record: SessionRecord, readSeqs: Set<number> | undefined): 
         time
       };
     }
+    case "turn/interrupt":
+      return {
+        kind: "turn",
+        event: "interrupt",
+        ...(typeof record.data.reason === "string" ? { reason: record.data.reason } : {}),
+        time
+      };
+    case "turn/end":
+      return {
+        kind: "turn",
+        event: "end",
+        ...(typeof record.data.status === "string" ? { status: record.data.status } : {}),
+        ...(typeof record.data.reason === "string" ? { reason: record.data.reason } : {}),
+        time
+      };
+    case "turn/abandon":
+      return {
+        kind: "turn",
+        event: "abandon",
+        ...(typeof record.data.reason === "string" ? { reason: record.data.reason } : {}),
+        time
+      };
     case "message/notice":
       return { kind: "notice", text: typeof record.data.text === "string" ? record.data.text : "", time };
     case "usage": {

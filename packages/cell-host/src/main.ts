@@ -582,6 +582,11 @@ async function reclaimInterruptedTurns(): Promise<void> {
       const eventId =
         mode === "force" ? `${turn.turnId}:resume-force-limit` : `${turn.turnId}:resume-limit`;
       file.append(
+        "turn/abandon",
+        { turnId: turn.turnId, reason: "limit" },
+        { eventId: `${turn.turnId}:abandon:${file.records().length}` }
+      );
+      file.append(
         "message/notice",
         {
           text:
@@ -595,6 +600,11 @@ async function reclaimInterruptedTurns(): Promise<void> {
     }
     refreshCredential();
     if (!modelReady()) {
+      file.append(
+        "turn/abandon",
+        { turnId: turn.turnId, reason: "model_unavailable" },
+        { eventId: `${turn.turnId}:abandon:${file.records().length}` }
+      );
       file.append(
         "message/notice",
         {

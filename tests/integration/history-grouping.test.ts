@@ -46,4 +46,31 @@ describe("history grouping", () => {
       ["sed -n 1,20p", true, "1: 前二十行"]
     ]);
   });
+
+  it("keeps a restart-interrupted turn pending through history reload", () => {
+    const records = [
+      record("turn/start", { turnId: "t1", text: "重启一下" }, 1),
+      record("message/user", { text: "重启一下" }, 2),
+      record("turn/user", { text: "重启一下" }, 3),
+      record("turn/end", { turnId: "t1", status: "interrupted", reason: "restart" }, 4)
+    ];
+    const [pending] = groupTurns(historyItems(records) as never, false);
+    expect(pending?.status).toBe("pending");
+    expect(pending?.reason).toBe("restart");
+
+    const abandoned = [
+      ...records,
+      record("turn/abandon", { turnId: "t1", reason: "limit" }, 5)
+    ];
+    const [stopped] = groupTurns(historyItems(abandoned) as never, false);
+    expect(stopped?.status).toBe("stopped");
+    expect(stopped?.reason).toBe("limit");
+
+    const reused = [
+      ...records,
+      record("turn/resume", { turnId: "t1", attempt: 1, mode: "force" }, 5)
+    ];
+    const [running] = groupTurns(historyItems(reused) as never, true);
+    expect(running?.status).toBe("running");
+  });
 });

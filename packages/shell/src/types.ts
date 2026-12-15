@@ -239,5 +239,16 @@ export type Item =
       sourcePath?: string;
       time?: number;
     }
+  | {
+      /**
+       * A durable turn-lifecycle fact. It renders nothing itself; the turn
+       * projection uses it to tell "waiting to continue" from "finished".
+       */
+      kind: "turn";
+      event: "start" | "resume" | "interrupt" | "end" | "abandon";
+      status?: string;
+      reason?: string;
+      time?: number;
+    }
   | { kind: "notice"; text: string; time?: number }
   | ({ kind: "usage"; time?: number } & UsageNumbers);

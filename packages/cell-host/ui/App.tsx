@@ -50,6 +50,19 @@ function itemOf(record: Record<string, unknown>): Item | undefined {
   const kind = record.kind;
   const time = typeof record.time === "number" ? record.time : undefined;
   const stamp = time === undefined ? {} : { time };
+  if (kind === "turn") {
+    const event = record.event;
+    if (event !== "start" && event !== "resume" && event !== "interrupt" && event !== "end" && event !== "abandon") {
+      return undefined;
+    }
+    return {
+      kind: "turn",
+      event,
+      ...(typeof record.status === "string" ? { status: record.status } : {}),
+      ...(typeof record.reason === "string" ? { reason: record.reason } : {}),
+      ...stamp
+    };
+  }
   if (kind === "user") {
     const images = Array.isArray(record.images) ? (record.images.filter(isImage) as ToolImage[]) : [];
     return {
@@ -445,13 +458,15 @@ export function App() {
     if (streamingRef.current || sessionId === "") return false;
     streamingRef.current = true;
     setStreaming(true);
+    const now = Date.now();
+    const optimisticStart: Item = { kind: "turn", event: "start", time: now };
     const optimistic: Item = {
       kind: "user",
       text,
       ...(images === undefined || images.length === 0 ? {} : { images }),
-      time: Date.now()
+      time: now
     };
-    setItems((previous) => [...previous, optimistic]);
+    setItems((previous) => [...previous, optimisticStart, optimistic]);
     const controller = new AbortController();
     let received = false;
     const onEvent = (event: ChatEvent): void => {
@@ -467,15 +482,20 @@ export function App() {
         // A turn failure is part of the transcript, not a banner above it.
         const message = failure instanceof Error ? failure.message : String(failure);
         setItems((previous) => {
-          const base = received ? previous : previous.filter((item) => item !== optimistic);
+          const base = received
+            ? previous
+            : previous.filter((item) => item !== optimistic && item !== optimisticStart);
           return [...base, { kind: "notice", text: `这一轮失败：${message}`, time: Date.now() }];
         });
       }
     } finally {
       streamingRef.current = false;
       setStreaming(false);
-      await refreshSessions();
+      // Read the log before asking the host whether it is still running: a
+      // leaving generation answers "not running" while the durable turn is
+      // only interrupted and waiting for its continuation.
       if (accepted || received) await loadHistory(sessionId);
+      await refreshSessions();
     }
     return accepted;
   };

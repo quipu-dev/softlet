@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   backgroundReceiptOf,
   formatElapsed,
@@ -170,6 +170,12 @@ export function TurnView({
   );
 }
 
+/** A block follows the turn's lifecycle until the reader takes it over. */
+export function processBlockOpen(turn: Pick<Turn, "status">, choice: boolean | undefined): boolean {
+  if (choice !== undefined) return choice;
+  return turn.status === "running" || turn.status === "pending";
+}
+
 /**
  * One process block. The first carries the turn's state, duration and size of
  * the work; a block opened by an interjection says only 「继续」 — the numbers
@@ -188,14 +194,10 @@ function ProcessBlock({
   clock?: boolean;
   onOpenJob?: (id: string) => void;
 }) {
-  const [open, setOpen] = useState(turn.running);
+  /** Undefined means "follow the turn"; a click pins this block from then on. */
+  const [choice, setChoice] = useState<boolean | undefined>(undefined);
+  const open = processBlockOpen(turn, choice);
   const anchor = useCollapseAnchor(open);
-  const wasRunning = useRef(turn.running);
-
-  useEffect(() => {
-    if (wasRunning.current !== turn.running) setOpen(turn.running);
-    wasRunning.current = turn.running;
-  }, [turn.running]);
 
   const label = first ? (turn.loadOnly ? `上下文装载 · ${rows.length} 块` : turnLabel(turn)) : "继续";
 
@@ -208,7 +210,7 @@ function ProcessBlock({
         aria-expanded={open}
         onClick={() => {
           anchor.take();
-          setOpen((value) => !value);
+          setChoice(!open);
         }}
       >
         {/* A turn that only carries the loaded context has no run to report:

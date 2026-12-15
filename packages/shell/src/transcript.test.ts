@@ -336,6 +336,78 @@ describe("turns", () => {
     expect(turnLabel(turn!)).toContain("已停止");
   });
 
+  it("keeps a restart-interrupted turn pending instead of calling it done", () => {
+    const [turn] = groupTurns(
+      [
+        { kind: "turn", event: "start", time: 1000 },
+        { kind: "user", text: "重启一下", time: 1000 },
+        { kind: "thinking", text: "准备重启", time: 1100 },
+        { kind: "notice", text: "这一轮因重启结束；新进程会从断开处继续。", time: 1200 },
+        { kind: "turn", event: "end", status: "interrupted", reason: "restart", time: 1200 }
+      ],
+      false
+    );
+    expect(turn?.status).toBe("pending");
+    expect(turn?.running).toBe(false);
+    expect(turn?.reason).toBe("restart");
+    expect(turnLabel(turn!)).toContain("等待续跑");
+    expect(turnLabel(turn!)).not.toContain("已完成");
+  });
+
+  it("continues the same turn after a resume and folds it only on a terminal end", () => {
+    const [resumed] = groupTurns(
+      [
+        { kind: "turn", event: "start", time: 1000 },
+        { kind: "user", text: "继续", time: 1000 },
+        { kind: "turn", event: "end", status: "interrupted", reason: "restart", time: 1100 },
+        { kind: "turn", event: "resume", time: 1200 }
+      ],
+      true
+    );
+    expect(resumed?.status).toBe("running");
+    expect(turnLabel(resumed!)).toContain("正在执行");
+
+    const [finished] = groupTurns(
+      [
+        { kind: "turn", event: "start", time: 1000 },
+        { kind: "user", text: "继续", time: 1000 },
+        { kind: "turn", event: "end", status: "interrupted", reason: "restart", time: 1100 },
+        { kind: "turn", event: "resume", time: 1200 },
+        { kind: "turn", event: "end", status: "done", time: 1300 }
+      ],
+      false
+    );
+    expect(finished?.status).toBe("done");
+    expect(turnLabel(finished!)).toContain("已完成");
+  });
+
+  it("reports a skipped continuation from its structured decision", () => {
+    const [turn] = groupTurns(
+      [
+        { kind: "turn", event: "start", time: 1000 },
+        { kind: "user", text: "继续", time: 1000 },
+        { kind: "turn", event: "end", status: "interrupted", reason: "restart", time: 1100 },
+        { kind: "turn", event: "abandon", reason: "limit", time: 1200 }
+      ],
+      false
+    );
+    expect(turn?.status).toBe("stopped");
+    expect(turn?.reason).toBe("limit");
+    expect(turnLabel(turn!)).toContain("未续跑");
+  });
+
+  it("treats an open new-format turn as pending until the host confirms it runs", () => {
+    const items: Item[] = [
+      { kind: "turn", event: "start", time: 1000 },
+      { kind: "user", text: "跑一下", time: 1000 },
+      { kind: "tool", phase: "call", name: "shell", arguments: { command: "sleep 99" }, time: 1100 }
+    ];
+    const [idle] = groupTurns(items, false);
+    expect(idle?.status).toBe("pending");
+    const [live] = groupTurns(items, true);
+    expect(live?.status).toBe("running");
+  });
+
   it("starts a new turn on the next user message", () => {
     const turns = groupTurns([{ kind: "user", text: "一" }, { kind: "user", text: "二" }], false);
     expect(turns).toHaveLength(2);
