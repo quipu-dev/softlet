@@ -218,6 +218,8 @@ export function App() {
   /** A newer shell is on the host; it is swapped in place, not reloaded. */
   const [pendingUpdate, setPendingUpdate] = useState<UiAssets | undefined>(undefined);
   const [autoUpdate, setAutoUpdate] = useState(readAutoUpdate);
+  /** The last automatic swap failed; the banner comes back so the reader can retry. */
+  const [autoFailed, setAutoFailed] = useState(false);
   const updatingRef = useRef(false);
   const [now, setNow] = useState(() => Date.now());
 
@@ -459,6 +461,19 @@ export function App() {
         // `known` has already moved on, which would compare a sample with itself.
         const previous = known;
         setStale((current) => staleAfter(current, health, previous));
+        // The push channel normally names a new build first; if it was missed,
+        // the revision moving here still gives an automatic update its assets.
+        if (
+          previous !== undefined &&
+          previous.revision !== undefined &&
+          health.revision !== undefined &&
+          health.revision !== previous.revision
+        ) {
+          setAutoFailed(false);
+          void getUi()
+            .then(setPendingUpdate)
+            .catch(() => undefined);
+        }
         // A sentence whose answer never came is settled here, not on a timer:
         // either the host is back, or the generation that might have written it
         // is gone and the log decides.
@@ -491,6 +506,7 @@ export function App() {
       try {
         const event = JSON.parse(message.data) as { type?: string };
         if (event.type !== "update") return;
+        setAutoFailed(false);
         void getUi()
           .then(setPendingUpdate)
           .catch(() => undefined);
@@ -516,12 +532,14 @@ export function App() {
         // The rebuild did not change the page bundle: this page is current,
         // so the stale prompt has nothing left to offer.
         setPendingUpdate(undefined);
+        setAutoFailed(false);
         setStale((current) => (current === "restart" ? current : undefined));
       }
     } catch (error) {
       // A failed in-place update keeps the page exactly as it was: the reader
       // can try again from the stale prompt instead of being reloaded into the
       // same failure.
+      setAutoFailed(true);
       console.warn("[cell] page update failed", error);
     } finally {
       updatingRef.current = false;
@@ -854,8 +872,16 @@ export function App() {
     return result;
   };
 
+  // With automatic updates on, a new build is applied in place: no banner
+  // while it waits for the stream to end or while it downloads. A new process
+  // still needs a refresh, and a failed swap falls back to the banner.
+  const autoHandles = autoUpdate && !autoFailed;
   const effectiveStale: StaleReason | undefined =
-    stale ?? (pendingUpdate === undefined ? undefined : "apply");
+    stale === "restart"
+      ? "restart"
+      : autoHandles
+        ? undefined
+        : (stale ?? (pendingUpdate === undefined ? undefined : "apply"));
   const status = hostStatus({ connected, stale: effectiveStale, now });
   const onAutoUpdate = (value: boolean): void => {
     setAutoUpdate(value);

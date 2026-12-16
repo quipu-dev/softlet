@@ -324,10 +324,12 @@
 .cell-field input:focus-visible,
 .cell-field select:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-.cell-segmented { display: flex; gap: 4px; }
+/* Options wrap to another line on a narrow screen instead of breaking a label
+   like "自动" into two characters inside a fixed-height button. */
+.cell-segmented { display: flex; flex-wrap: wrap; gap: 4px; }
 
 .cell-segmented button {
-  flex: 1;
+  flex: 1 1 auto;
   height: 30px;
   padding: 0 9px;
   border: 1px solid var(--line);
@@ -336,6 +338,7 @@
   color: var(--muted);
   font: inherit;
   font-size: 12px;
+  white-space: nowrap;
   cursor: pointer;
 }
 
