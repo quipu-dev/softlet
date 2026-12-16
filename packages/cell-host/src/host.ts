@@ -1180,6 +1180,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     try {
       deleteSession(dataDir, id);
       sessions.delete(id);
+      inboxes.delete(id);
       send(res, 200, { ok: true });
     } catch (error) {
       throw new HttpError(400, error instanceof Error ? error.message : String(error));

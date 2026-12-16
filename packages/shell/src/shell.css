@@ -492,12 +492,24 @@
     left: 12px;
     right: 12px;
     top: auto;
-    bottom: calc(12px + env(safe-area-inset-bottom));
+    /* The soft keyboard covers the bottom of the layout viewport even when the
+       panel is bottom-anchored; --cell-keyboard-inset lifts it clear. */
+    bottom: calc(12px + max(env(safe-area-inset-bottom), var(--cell-keyboard-inset, 0px)));
     width: auto;
-    height: 78dvh;
-    max-height: 78dvh;
+    height: min(
+      78dvh,
+      calc(100dvh - max(env(safe-area-inset-bottom), var(--cell-keyboard-inset, 0px)) - 24px)
+    );
+    max-height: calc(100dvh - max(env(safe-area-inset-bottom), var(--cell-keyboard-inset, 0px)) - 24px);
   }
 
+  /* iOS zooms the page when a field under 16px takes focus; keep the typing
+     surfaces at 16px so the keyboard does not also pan and crop the panel. */
+  .composer textarea,
+  .sessions-search input,
+  .session-menu-input,
+  .cell-field input,
+  .cell-field select { font-size: 16px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -505,6 +517,7 @@
   .cell-ball:hover,
   .cell-ball[data-dragging="true"] { transition: none; transform: none; }
   .cell-ball-sector { animation: none !important; }
+  .session-run-dot { animation: none; }
 }
 
 /* The host's one status line: a rebuild or a restart never reloads the page.
@@ -866,6 +879,17 @@
 .sessions button { background: transparent; color: inherit; border: 0; font: inherit; cursor: pointer; text-align: left; }
 .pick { flex: 1; min-width: 0; display: flex; flex-direction: column; padding: 6px 8px; }
 .pick strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A session with a turn in flight: a breathing lamp, matching the job rows. */
+.session-run-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: 1px;
+  animation: pulse 1.2s ease-in-out infinite;
+}
 .pick span { color: var(--muted); font-size: 12px; }
 .pick:disabled { cursor: default; opacity: 0.65; }
 .pick .session-format { color: var(--warn); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

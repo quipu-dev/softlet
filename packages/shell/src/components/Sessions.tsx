@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { SessionSummary } from "../types.js";
 import { writeClipboard } from "../clipboard.js";
 import { filterSessions, unreadableNotice } from "../sessions.js";
@@ -38,6 +38,8 @@ export function Sessions(props: {
   const menuRef = useRef<HTMLDivElement | null>(null);
   /** The bubble opens upward when the row sits too close to the bottom of the list. */
   const [flip, setFlip] = useState(false);
+  /** What the last delete attempt refused; shown until the reader acts again. */
+  const [error, setError] = useState<string | undefined>(undefined);
 
   const close = (): void => {
     setMenu(undefined);
@@ -47,8 +49,10 @@ export function Sessions(props: {
 
   const open = (next: Menu): void => {
     setCopy("idle");
-    // Measured from the resting position, so the placement effect starts clean.
-    setFlip(false);
+    setError(undefined);
+    // Switching steps inside the same row keeps the current direction as the
+    // starting guess; the layout effect corrects it for the new height.
+    setFlip((current) => (menu?.id === next.id ? current : false));
     setMenu(next);
   };
 
@@ -71,17 +75,26 @@ export function Sessions(props: {
   }, [menu]);
 
   // The list scrolls, so a bubble near the bottom would be clipped by it:
-  // measure once when it opens and flip it above the row when that fits better.
-  useEffect(() => {
+  // measure before paint (useLayoutEffect, not useEffect) and flip it above the
+  // row when that fits better. The spaces are read from the row anchor, not the
+  // bubble itself, so re-measuring after a step change sees the same geometry.
+  useLayoutEffect(() => {
     if (menu === undefined) return;
     const panel = menuRef.current;
+    const anchor = panel?.parentElement;
     const scroller = panel?.closest(".sessions-list");
-    if (panel === null || scroller === null || scroller === undefined) return;
+    if (panel === null || panel === undefined || anchor === null || anchor === undefined) return;
+    if (scroller === null || scroller === undefined) return;
     const box = scroller.getBoundingClientRect();
-    const rect = panel.getBoundingClientRect();
-    const below = box.bottom - rect.bottom;
-    const above = rect.top - box.top;
-    setFlip(rect.height > below && above > below);
+    const row = anchor.getBoundingClientRect();
+    const height = panel.getBoundingClientRect().height;
+    const gap = 6;
+    const below = box.bottom - row.bottom - gap;
+    const above = row.top - box.top - gap;
+    setFlip((current) => {
+      const next = height > below && above > below;
+      return current === next ? current : next;
+    });
   }, [menu]);
 
   const copyId = async (id: string): Promise<void> => {
@@ -126,6 +139,11 @@ export function Sessions(props: {
           {notice}
         </p>
       )}
+      {error === undefined ? null : (
+        <p className="sessions-note" role="alert">
+          {error}
+        </p>
+      )}
       {shown.length === 0 ? <p className="sessions-empty">没有匹配的会话。</p> : null}
       <ul className="sessions-list">
         {shown.map((session) => {
@@ -133,14 +151,24 @@ export function Sessions(props: {
           const readable = session.state === "ok";
           const stamp = session.updatedAt ?? session.createdAt;
           return (
-            <li key={session.id} className={session.id === props.current ? "on" : ""} data-state={session.state}>
+            <li
+              key={session.id}
+              className={session.id === props.current ? "on" : ""}
+              data-state={session.state}
+              data-running={session.running === true || undefined}
+            >
               <button
                 className="pick"
                 disabled={!readable}
                 title={readable ? undefined : "本版本不认识这个会话的格式，未打开"}
                 onClick={() => void props.onSelect(session.id)}
               >
-                <strong>{session.title ?? session.id}</strong>
+                <strong>
+                  {session.running === true ? (
+                    <span className="session-run-dot" role="img" aria-label="正在运行" title="正在运行" />
+                  ) : null}
+                  {session.title ?? session.id}
+                </strong>
                 {readable ? (
                   <span>{stamp === undefined ? "" : `最后更新 ${formatStamp(stamp)}`}</span>
                 ) : (
@@ -186,9 +214,14 @@ export function Sessions(props: {
                           <button
                             type="button"
                             className="session-menu-item danger"
+                            disabled={session.running === true}
+                            title={session.running === true ? "会话正在运行，先停止再删除" : undefined}
                             onClick={() => {
                               close();
-                              void props.onDelete(session.id);
+                              setError(undefined);
+                              void props.onDelete(session.id).catch((failure: unknown) => {
+                                setError(failure instanceof Error ? failure.message : String(failure));
+                              });
                             }}
                           >
                             删除
@@ -256,13 +289,19 @@ export function Sessions(props: {
                         <button
                           type="button"
                           className="session-menu-item danger"
-                          disabled={props.sessions.length <= 1 || session.id === props.current}
+                          disabled={
+                            props.sessions.length <= 1 ||
+                            session.id === props.current ||
+                            session.running === true
+                          }
                           title={
-                            session.id === props.current
-                              ? "不能删除当前会话"
-                              : props.sessions.length <= 1
-                                ? "最后一个会话不能删除"
-                                : undefined
+                            session.running === true
+                              ? "会话正在运行，先停止再删除"
+                              : session.id === props.current
+                                ? "不能删除当前会话"
+                                : props.sessions.length <= 1
+                                  ? "最后一个会话不能删除"
+                                  : undefined
                           }
                           onClick={() => open({ id: session.id, step: "confirm" })}
                         >

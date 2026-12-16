@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
+import type { CSSProperties } from "react";
 import { createPortal } from "react-dom";
 import type {
   Catalog,
@@ -58,19 +59,49 @@ function write(storage: Storage, key: string, value: string): void {
   }
 }
 
-function useViewport(): Viewport {
-  const [viewport, setViewport] = useState<Viewport>(() => ({
-    width: typeof window === "undefined" ? 1200 : window.innerWidth,
-    height: typeof window === "undefined" ? 800 : window.innerHeight
-  }));
+/**
+ * How much of the layout viewport the soft keyboard covers. On iOS the layout
+ * viewport does not shrink when the keyboard opens; only the visual viewport
+ * does, so the panel would stay anchored below it. Android with
+ * `interactive-widget=resizes-content` shrinks the layout viewport itself and
+ * this reads zero.
+ */
+function readViewport(): { viewport: Viewport; keyboardInset: number } {
+  const width = typeof window === "undefined" ? 1200 : window.innerWidth;
+  const height = typeof window === "undefined" ? 800 : window.innerHeight;
+  const visual = typeof window === "undefined" ? undefined : window.visualViewport;
+  const keyboardInset =
+    visual === undefined || visual === null
+      ? 0
+      : Math.max(0, Math.round(height - (visual.height + visual.offsetTop)));
+  return { viewport: { width, height }, keyboardInset };
+}
+
+function useViewport(): { viewport: Viewport; keyboardInset: number } {
+  const [state, setState] = useState(readViewport);
 
   useEffect(() => {
-    const onResize = (): void => setViewport({ width: window.innerWidth, height: window.innerHeight });
+    const onResize = (): void => {
+      const next = readViewport();
+      setState((current) =>
+        current.viewport.width === next.viewport.width &&
+        current.viewport.height === next.viewport.height &&
+        current.keyboardInset === next.keyboardInset
+          ? current
+          : next
+      );
+    };
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    window.visualViewport?.addEventListener("resize", onResize);
+    window.visualViewport?.addEventListener("scroll", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      window.visualViewport?.removeEventListener("resize", onResize);
+      window.visualViewport?.removeEventListener("scroll", onResize);
+    };
   }, []);
 
-  return viewport;
+  return state;
 }
 
 export type CellShellProps = {
@@ -135,7 +166,7 @@ export function CellShell(props: CellShellProps) {
   const [open, setOpen] = useState(readOpen);
   const [tab, setTab] = useState<ShellTab>(readTab);
   const [focusJob, setFocusJob] = useState<string | undefined>(undefined);
-  const viewport = useViewport();
+  const { viewport, keyboardInset } = useViewport();
   const dock = useDock(useCallback(() => setOpen((current) => !current), []));
 
   useEffect(() => write(sessionStorage, STORAGE.open, String(open)), [open]);
@@ -196,7 +227,10 @@ export function CellShell(props: CellShellProps) {
   // The shell renders on the very first commit, not after an effect: a hot
   // update remounts the tree, and a mount gate here would leave one painted
   // frame with no floating layer at all.
-  const panelStyle = dockStyle(dock.state, viewport);
+  const panelStyle = {
+    ...dockStyle(dock.state, viewport),
+    "--cell-keyboard-inset": `${keyboardInset}px`
+  } as CSSProperties;
   return createPortal(
     <div className="cell-layer" data-shell="cell" style={panelStyle}>
       <FloatingBall

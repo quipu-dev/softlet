@@ -196,6 +196,10 @@ export function App() {
   const historySeq = useRef(0);
   const sessionsSeq = useRef(0);
   const streamingRef = useRef(false);
+  /** The fetch stream this page is reading for the displayed session. */
+  const streamAbortRef = useRef<AbortController | null>(null);
+  /** The last `runningSessions` the host reported, to notice a turn ending. */
+  const knownRunning = useRef<Set<string> | undefined>(undefined);
   /** What the host refused because the turn was over: it becomes a turn of its own. */
   const [fallback, setFallback] = useState<
     Array<{ text: string; images?: ToolImage[]; sessionId: string }>
@@ -427,6 +431,30 @@ export function App() {
               : health.running === true
           );
         }
+        // The health poll is the cheapest running truth the list has; keep every
+        // row's lamp in step with it, and refresh the roster when a turn starts
+        // or ends so titles and times catch up too.
+        if (Array.isArray(health.runningSessions)) {
+          const runningNow = new Set(health.runningSessions);
+          setSessions((previous) => {
+            let changed = false;
+            const next = previous.map((session) => {
+              const isRunning = runningNow.has(session.id);
+              if ((session.running === true) === isRunning) return session;
+              changed = true;
+              return { ...session, running: isRunning };
+            });
+            return changed ? next : previous;
+          });
+          const before = knownRunning.current;
+          if (
+            before !== undefined &&
+            (before.size !== runningNow.size || [...runningNow].some((id) => !before.has(id)))
+          ) {
+            void refreshSessions();
+          }
+          knownRunning.current = runningNow;
+        }
         // Capture the previous sample now: React may call the updater after
         // `known` has already moved on, which would compare a sample with itself.
         const previous = known;
@@ -452,7 +480,7 @@ export function App() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [reconcile]);
+  }, [reconcile, refreshSessions]);
 
   // The push channel: the serving generation tells the page the moment a
   // newer one takes over, so no poll interval decides when an update appears.
@@ -526,17 +554,35 @@ export function App() {
     wasRunning.current = running;
   }, [running, refreshSessions, loadHistory, reconcile]);
 
-  const handle = (event: ChatEvent): void => {
+  const handle = (event: ChatEvent, sessionId: string): void => {
     if (event.type === "steer") {
       // The host only emits this when a request carries the sentence, so this
       // is the first moment it may split the process area. It never comes from
       // the stream shape of the request already in flight.
-      readSeqsRef.current.add(`${currentRef.current}:${event.seq}`);
+      readSeqsRef.current.add(`${sessionId}:${event.seq}`);
       setOutbox((previous) =>
-        previous.filter((entry) => !(entry.state === "waiting" && entry.seq === event.seq))
+        previous.filter(
+          (entry) =>
+            !(entry.state === "waiting" && entry.seq === event.seq && (entry.sessionId ?? sessionId) === sessionId)
+        )
       );
     }
     setItems((previous) => applyChatEvent(previous, event));
+  };
+
+  /**
+   * Stop reading the displayed session's stream without stopping its turn: the
+   * host keeps running, and the target session is followed by `/health` and by
+   * its history. Leaving the socket open would mix its events into whatever
+   * session is on screen next.
+   */
+  const detachStream = (): void => {
+    const controller = streamAbortRef.current;
+    if (controller === null) return;
+    streamAbortRef.current = null;
+    controller.abort();
+    streamingRef.current = false;
+    setStreaming(false);
   };
 
   const send = async (
@@ -555,19 +601,25 @@ export function App() {
       ...(images === undefined || images.length === 0 ? {} : { images }),
       time: now
     };
-    setItems((previous) => [...previous, optimisticStart, optimistic]);
     const controller = new AbortController();
+    streamAbortRef.current = controller;
+    if (currentRef.current === sessionId) {
+      setItems((previous) => [...previous, optimisticStart, optimistic]);
+    }
     let received = false;
     const onEvent = (event: ChatEvent): void => {
       received = true;
-      handle(event);
+      // The reader may switch sessions mid-turn; the old turn keeps running on
+      // the host, but its events belong to the old transcript, not this one.
+      if (currentRef.current !== sessionId) return;
+      handle(event, sessionId);
     };
     let accepted = false;
     try {
       await streamChat(text, onEvent, controller.signal, images, sessionId);
       accepted = true;
     } catch (failure) {
-      if (!controller.signal.aborted) {
+      if (!controller.signal.aborted && currentRef.current === sessionId) {
         // A turn failure is part of the transcript, not a banner above it.
         const message = failure instanceof Error ? failure.message : String(failure);
         setItems((previous) => {
@@ -578,12 +630,15 @@ export function App() {
         });
       }
     } finally {
-      streamingRef.current = false;
-      setStreaming(false);
+      if (streamAbortRef.current === controller) {
+        streamAbortRef.current = null;
+        streamingRef.current = false;
+        setStreaming(false);
+      }
       // Read the log before asking the host whether it is still running: a
       // leaving generation answers "not running" while the durable turn is
       // only interrupted and waiting for its continuation.
-      if (accepted || received) await loadHistory(sessionId);
+      if ((accepted || received) && currentRef.current === sessionId) await loadHistory(sessionId);
       await refreshSessions();
     }
     return accepted;
@@ -686,23 +741,44 @@ export function App() {
     void postJson("/api/sessions/resume", sessionId === "" ? {} : { session: sessionId }).catch(() => undefined);
   };
 
-  // The page has one visible transcript. Switching it while a stream is open
-  // would mix two sessions' events; the API supports it, the view does not yet.
+  // The page has one visible transcript. Switching detaches the old stream
+  // (the host turn keeps running); a session running elsewhere does not block
+  // creating, opening or deleting another one.
   const newSession = async (): Promise<void> => {
-    if (streaming) return;
-    const body = await postJson<{ current?: string }>("/api/sessions");
-    if (typeof body.current === "string" && body.current !== "") {
-      currentRef.current = body.current;
-      setCurrent(body.current);
-      setItems([]);
+    detachStream();
+    try {
+      const body = await postJson<{ current?: string }>("/api/sessions");
+      if (typeof body.current === "string" && body.current !== "") {
+        currentRef.current = body.current;
+        setCurrent(body.current);
+        setItems([]);
+      }
+    } catch (failure) {
+      setItems((previous) => [
+        ...previous,
+        { kind: "notice", text: `新建会话失败：${failure instanceof Error ? failure.message : String(failure)}`, time: Date.now() }
+      ]);
+      return;
     }
     await refreshSessions();
     if (currentRef.current !== "") await loadHistory(currentRef.current);
   };
 
   const selectSession = async (id: string): Promise<void> => {
-    if (streaming) return;
-    await postJson("/api/sessions/select", { id });
+    detachStream();
+    try {
+      await postJson("/api/sessions/select", { id });
+    } catch (failure) {
+      setItems((previous) => [
+        ...previous,
+        {
+          kind: "notice",
+          text: `打开会话失败：${failure instanceof Error ? failure.message : String(failure)}`,
+          time: Date.now()
+        }
+      ]);
+      return;
+    }
     currentRef.current = id;
     setCurrent(id);
     setItems([]);
@@ -711,11 +787,14 @@ export function App() {
   };
 
   const deleteSession = async (id: string): Promise<void> => {
-    if (streaming || id === currentRef.current) return;
+    if (id === currentRef.current) return;
     try {
       await postJson("/api/sessions/delete", { id });
-    } catch {
-      return;
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409) {
+        throw new Error("这个会话正在运行，先停止它再删除。");
+      }
+      throw failure;
     }
     await refreshSessions();
     if (currentRef.current !== "") await loadHistory(currentRef.current);

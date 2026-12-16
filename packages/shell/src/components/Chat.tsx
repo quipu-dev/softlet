@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Item, OutboxItem, ToolImage } from "../types.js";
 import { groupTurns } from "../transcript.js";
 import { usePersistentState } from "../hooks/usePersistentState.js";
@@ -58,6 +58,7 @@ export function Chat(props: {
   const [draft, setDraft] = usePersistentState(`cell.draft.${props.sessionId}`, "");
   const scrollKey = `cell.chat.scroll.${props.sessionId}`;
   const messages = useRef<HTMLDivElement | null>(null);
+  const input = useRef<HTMLTextAreaElement | null>(null);
   /** The reader is at the bottom, so new output may move the view. */
   const stick = useRef(true);
   const lastHeight = useRef(0);
@@ -139,6 +140,34 @@ export function Chat(props: {
     // A sentence waiting for its 202 is part of what the reader is watching: it
     // appears under the transcript, so it counts as growth like new output.
   }, [props.items, props.streaming, props.active, props.outbox]);
+
+  // The composer grows with a multi-line draft, up to a share of the screen;
+  // beyond that it scrolls inside. A reader already at the bottom stays there
+  // while the box grows, so the last line never slips under the composer.
+  useLayoutEffect(() => {
+    const element = input.current;
+    if (element === null || !props.active) return;
+    element.style.height = "auto";
+    const limit = Math.max(72, Math.min(180, Math.round(window.innerHeight * 0.28)));
+    const next = Math.min(element.scrollHeight, limit);
+    element.style.height = `${next}px`;
+    element.style.overflowY = element.scrollHeight > limit ? "auto" : "hidden";
+    const list = messages.current;
+    if (list !== null && stick.current) list.scrollTop = list.scrollHeight;
+  }, [draft, props.active, props.sessionId]);
+
+  // On a phone the keyboard shrinks the visual viewport after the panel moves;
+  // a reader who was following the bottom is put back on the last line.
+  useEffect(() => {
+    const visual = window.visualViewport;
+    if (visual === undefined || visual === null) return;
+    const onResize = (): void => {
+      const list = messages.current;
+      if (list !== null && stick.current && props.active) list.scrollTop = list.scrollHeight;
+    };
+    visual.addEventListener("resize", onResize);
+    return () => visual.removeEventListener("resize", onResize);
+  }, [props.active]);
 
   const onScroll = (): void => {
     const element = messages.current;
@@ -285,6 +314,7 @@ export function Chat(props: {
 
       <div className="composer">
         <textarea
+          ref={input}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onPaste={(event) => {
