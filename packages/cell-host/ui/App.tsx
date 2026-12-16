@@ -17,6 +17,7 @@ import {
   getJobs,
   getJobOutput,
   getJson,
+  getUi,
   postJson,
   stopJob as stopJobRequest,
   saveDefaults as saveDefaultsRequest,
@@ -32,10 +33,12 @@ import {
   type JobSummary,
   type ModelProfile,
   type SessionSummary,
-  type ToolImage
+  type ToolImage,
+  type UiAssets
 } from "./api.js";
 import { applyTheme, readTheme, saveTheme } from "./theme.js";
 import { applyChatEvent } from "./live.js";
+import { hotUpdate, recordAssets } from "./hot.js";
 
 /** The names a block replacement added or removed, when the record carries them. */
 function changeOf(value: unknown): { change?: { added: string[]; removed: string[] } } {
@@ -152,6 +155,17 @@ function isImage(value: unknown): value is ToolImage {
   return stored || legacy;
 }
 
+const AUTO_UPDATE_KEY = "cell.autoupdate";
+
+/** Off unless the reader opted in: updates otherwise wait for one click. */
+function readAutoUpdate(): boolean {
+  try {
+    return localStorage.getItem(AUTO_UPDATE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
 export function App() {
   const [config, setConfig] = useState<Config | undefined>(undefined);
   /** The document theme; the page owns it and the shell renders the control. */
@@ -190,8 +204,12 @@ export function App() {
    * close it before the host has been asked.
    */
   const [running, setRunning] = useState<boolean | undefined>(undefined);
-  /** The open page is old; the reader decides when to reload. */
+  /** The open page is old: a new process (`restart`) or a newer build (`apply`). */
   const [stale, setStale] = useState<StaleReason | undefined>(undefined);
+  /** A newer shell is on the host; it is swapped in place, not reloaded. */
+  const [pendingUpdate, setPendingUpdate] = useState<UiAssets | undefined>(undefined);
+  const [autoUpdate, setAutoUpdate] = useState(readAutoUpdate);
+  const updatingRef = useRef(false);
   const [now, setNow] = useState(() => Date.now());
 
   // The reconcilers run from callbacks that outlive a render; they read the
@@ -348,6 +366,9 @@ export function App() {
 
 
   useEffect(() => {
+    // The assets this page was served from are the baseline an update compares
+    // against; without it the page cannot tell whether a chunk really changed.
+    void getUi().then(recordAssets).catch(() => undefined);
     void (async () => {
       await refreshConfig();
       const currentId = await refreshSessions(true);
@@ -355,9 +376,9 @@ export function App() {
     })();
   }, [refreshConfig, refreshSessions, loadHistory]);
 
-  // The cell rebuilds and hot-swaps its server and page artifacts; the open
-  // page is now old. It does not reload — a turn in progress, an expanded row
-  // and the scroll position all survive — it only says it is stale.
+  // The cell rebuilds and hot-swaps its server and page artifacts. The page
+  // hears about it from `/api/events` (the health poll below is the fallback)
+  // and swaps its module graph in place; a new process still needs a refresh.
   //
   // A revision move means apply; a new `bootId` means a new process (crash or
   // external relaunch), which restarts the revision counter at zero.
@@ -410,6 +431,56 @@ export function App() {
       clearInterval(timer);
     };
   }, [reconcile]);
+
+  // The push channel: the serving generation tells the page the moment a
+  // newer one takes over, so no poll interval decides when an update appears.
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return;
+    const source = new EventSource("/api/events");
+    const onMessage = (message: MessageEvent<string>): void => {
+      try {
+        const event = JSON.parse(message.data) as { type?: string };
+        if (event.type !== "update") return;
+        void getUi()
+          .then(setPendingUpdate)
+          .catch(() => undefined);
+      } catch {
+        // an unreadable frame is not worth closing the stream for
+      }
+    };
+    source.addEventListener("message", onMessage);
+    return () => {
+      source.removeEventListener("message", onMessage);
+      source.close();
+    };
+  }, []);
+
+  const applyUpdate = useCallback(async (): Promise<void> => {
+    if (updatingRef.current) return;
+    updatingRef.current = true;
+    try {
+      // `hot` mounts the new entry chunk into this root; `reload` was started
+      // by `hotUpdate` itself when the shared vendor chunk changed.
+      const mode = await hotUpdate(getUi);
+      if (mode === "none") {
+        // The rebuild did not change the page bundle: this page is current,
+        // so the stale prompt has nothing left to offer.
+        setPendingUpdate(undefined);
+        setStale((current) => (current === "restart" ? current : undefined));
+      }
+    } catch {
+      window.location.reload();
+    } finally {
+      updatingRef.current = false;
+    }
+  }, []);
+
+  // Automatic updates wait for a safe point: while a turn streams its socket
+  // owns the transcript, so the swap happens the moment the stream ends.
+  useEffect(() => {
+    if (pendingUpdate === undefined || !autoUpdate || streaming) return;
+    void applyUpdate();
+  }, [pendingUpdate, autoUpdate, streaming, applyUpdate]);
 
   // A turn outlives the page: after a reload, follow the run until it ends.
   useEffect(() => {
@@ -679,7 +750,21 @@ export function App() {
     return result;
   };
 
-  const status = hostStatus({ connected, stale, now });
+  const effectiveStale: StaleReason | undefined =
+    stale ?? (pendingUpdate === undefined ? undefined : "apply");
+  const status = hostStatus({ connected, stale: effectiveStale, now });
+  const onAutoUpdate = (value: boolean): void => {
+    setAutoUpdate(value);
+    try {
+      localStorage.setItem(AUTO_UPDATE_KEY, value ? "1" : "0");
+    } catch {
+      // private mode: the choice holds for this page
+    }
+  };
+  const onStatusAction = (): void => {
+    if (status.action === "reload") window.location.reload();
+    else if (status.action === "update") void applyUpdate();
+  };
 
   return (
     <div className="app">
@@ -723,7 +808,9 @@ export function App() {
         }}
         status={status}
         onConfigRefresh={refreshConfig}
-        onReload={() => window.location.reload()}
+        onStatusAction={onStatusAction}
+        autoUpdate={autoUpdate}
+        onAutoUpdate={onAutoUpdate}
         onSaveModel={saveModel}
         onFollowDefault={followDefault}
         onSaveDefaults={saveDefaults}

@@ -91,7 +91,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
   `../../dist/*`，Node 因此加载产物而不是源码。两种链接都在 cell 内，复制后都能用。
 - 构建输入（源文件集合、内容/时间戳、根 tsconfig 等）变化或产物缺失即重建；构建失败时错误进入 `.softlet/run.log`，进程以非零码退出。
 - `pnpm build` 就是 `node start.js --build-only`，所以产物只有一个来源（根 `dist/`）。
-- 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物，把新产物快照到 `.softlet/generations/<n>/` 并导入新的 `host.js` 生成——路由、工具、runner、kernel、planner 与静态页面产物全部热替换，进程与端口不变，revision 加一。正在运行的回合被交接（旧生成以 `reload` 结束该步，新生成用新代码继续同一回合），会话、收件箱与后台任务存活。页面不自动刷新，只把变化记成「界面已更新」并给出刷新按钮；刷新始终是读者的显式操作。**没有文件监听**——构建失败或新生成导入失败时旧生成继续服务，错误作为工具结果回到模型上下文。启动层 `main.ts` 是唯一不可热换的部分，见 [`docs/hot-reload.md`](hot-reload.md)。
+- 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物，把新产物快照到 `.softlet/generations/<n>/` 并导入新的 `host.js` 生成——路由、工具、runner、kernel、planner 与静态页面产物全部热替换，进程与端口不变，revision 加一。正在运行的回合被交接（旧生成以 `reload` 结束该步，新生成用新代码继续同一回合），会话、收件箱与后台任务存活。页面通过 `/api/events` 得知变化：默认提示「更新」后原地换新（不整页刷新），设置页可改为自动（流式回合结束后应用）；只有新进程才提示刷新。**没有文件监听**——构建失败或新生成导入失败时旧生成继续服务，错误作为工具结果回到模型上下文。启动层 `main.ts` 是唯一不可热换的部分，见 [`docs/hot-reload.md`](hot-reload.md)。
 
 ## 提示词与上下文块
 
@@ -172,7 +172,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `DELETE /api/model`：删掉 pin，恢复跟随机器默认；
 - `PUT /api/defaults`：校验并写回 `<home>/.config/softlet/settings.json` 的 provider/model/thinkingLevel；影响所有未 pin 的 cell；
 - `PUT /api/port`：校验 1…65535 并探测占用（正在用的那个除外），原子写回 `config.json` 的 `port` 并热切换监听；越界 400，被占用 409；
-- `POST /api/apply`：重建产物并热替换正在服务的生成，返回 `{ok, revision, log, generation?, reloaded?, tools?, addedTools?, removedTools?}`；构建串行排队，运行中的回合被交接给新生成继续；页面靠 `/health.revision` 判断要不要提示刷新；
+- `POST /api/apply`：重建产物并热替换正在服务的生成，返回 `{ok, revision, log, generation?, reloaded?, tools?, addedTools?, removedTools?}`；构建串行排队，运行中的回合被交接给新生成继续；页面靠 `/api/events` 推送（`/health.revision` 兜底）判断要不要更新；
 - `POST /api/steer`：回合进行中插一句话；body `{session?, text, images?}`，返回 202 `{steered, session, turnId, seq}`。它不打断正在发出的请求、不新开回合：消息立即写进日志（`message/user` 带 `steer` 标记），并在模型下一次请求前按到达顺序送达，包在 `<softlet:interjection>` 块里。该 session 没有回合在跑时 409 `no_turn_is_running`；
 - `POST /api/stop`：停止指定（缺省当前）session 的回合；该 session 没有回合在跑时返回 409；
 - `POST /api/sessions/resume`：继续指定（缺省当前）session 被停止的回合；没有可续跑的回合、或该 session 已有回合在跑时返回 409；不同 session 可以同时续跑；

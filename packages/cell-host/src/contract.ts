@@ -64,6 +64,8 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: "POST", path: "/api/chat", request: "session?, text, images?", response: "text/event-stream of events" },
   { method: "POST", path: "/api/steer", request: "session?, text, images?", response: "steered, session, turnId, seq" },
   { method: "POST", path: "/api/stop", request: "session?", response: "ok, session, turnId" },
+  { method: "GET", path: "/api/ui", response: "revision, generation, entry?, css, vendor?" },
+  { method: "GET", path: "/api/events", response: "text/event-stream of ready, update" },
   { method: "POST", path: "/api/apply", response: "ok, revision, log, generation?, reloaded?, tools?, addedTools?, removedTools?" }
 ];
 

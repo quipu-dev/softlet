@@ -150,6 +150,33 @@ try {
   const after = await fetch(`${base}/`);
   if (after.status !== 200) throw new Error(`shell gone after apply: ${after.status}`);
 
+  // The page updates in place: `/api/ui` names the serving generation's entry
+  // chunk and stylesheet, the chunk is immutable, and `/api/events` pushes the
+  // revision move to an open page.
+  const uiAssets = (await (await fetch(`${base}/api/ui`)).json()) as {
+    revision?: number;
+    entry?: string;
+    css?: string[];
+    vendor?: string;
+  };
+  if (uiAssets.revision !== applied.revision) throw new Error("/api/ui is not on the applied revision");
+  if (typeof uiAssets.entry !== "string") throw new Error("/api/ui published no entry chunk");
+  const chunk = await fetch(`${base}${uiAssets.entry}`);
+  if (chunk.status !== 200) throw new Error(`entry chunk not served: ${chunk.status}`);
+  if (!(chunk.headers.get("cache-control") ?? "").includes("immutable")) {
+    throw new Error(`entry chunk is not immutable: ${String(chunk.headers.get("cache-control"))}`);
+  }
+  const eventsAbort = new AbortController();
+  const events = await fetch(`${base}/api/events`, { signal: eventsAbort.signal });
+  if (!(events.headers.get("content-type") ?? "").includes("text/event-stream")) {
+    throw new Error("/api/events is not an event stream");
+  }
+  const reader = events.body?.getReader();
+  const firstEvent = reader === undefined ? undefined : (await reader.read()).value;
+  eventsAbort.abort();
+  const firstFrame = firstEvent === undefined ? "" : Buffer.from(firstEvent).toString("utf8");
+  if (!firstFrame.includes('"type":"ready"')) throw new Error(`/api/events did not announce itself: ${firstFrame}`);
+
   // The profile is validated before it is written; an invalid body must not
   // touch config.json.
   const invalid = await fetch(`${base}/api/model`, {

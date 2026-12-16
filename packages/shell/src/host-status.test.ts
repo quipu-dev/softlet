@@ -10,11 +10,15 @@ describe("hostStatus", () => {
     expect(hostStatus({ connected: false, now: 0 }).text).toContain("断开");
   });
 
-  it("turns a stale page into a reload", () => {
+  it("offers an in-place update after a rebuild and a refresh after a restart", () => {
     expect(hostStatus({ connected: true, stale: "apply", now: 0 })).toMatchObject({
       phase: "stale",
-      action: "reload",
-      text: "界面已更新，刷新后生效"
+      action: "update",
+      text: "界面已更新，可以就地更新"
+    });
+    expect(hostStatus({ connected: true, stale: "restart", now: 0 })).toMatchObject({
+      phase: "stale",
+      action: "reload"
     });
     expect(hostStatus({ connected: true, stale: "restart", now: 0 }).text).toContain("服务端已重启");
   });

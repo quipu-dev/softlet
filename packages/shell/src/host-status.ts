@@ -14,8 +14,12 @@ export type HostStatus = {
   phase: HostPhase;
   /** One sentence for the panel; absent when there is nothing to say. */
   text?: string;
-  /** The one action the reader may take, when there is one. */
-  action?: "reload";
+  /**
+   * The one action the reader may take, when there is one: `update` swaps the
+   * page's modules in place; `reload` is the fallback for a new process, where
+   * the page cannot know what the old code still expects.
+   */
+  action?: "update" | "reload";
 };
 
 export type HostStatusInput = {
@@ -34,8 +38,8 @@ export function hostStatus(input: HostStatusInput): HostStatus {
   if (input.stale !== undefined) {
     return {
       phase: "stale",
-      action: "reload",
-      text: input.stale === "restart" ? "服务端已重启，这一页需要刷新" : "界面已更新，刷新后生效"
+      action: input.stale === "restart" ? "reload" : "update",
+      text: input.stale === "restart" ? "服务端已重启，这一页需要刷新" : "界面已更新，可以就地更新"
     };
   }
 

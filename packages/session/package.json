@@ -14,7 +14,7 @@
   },
   "sideEffects": false,
   "scripts": {
-    "build": "tsc -p tsconfig.build.json --outDir \"${OUT_DIR:-dist}\"",
+    "build": "tsc -p tsconfig.build.json --outDir \"${OUT_DIR:-dist}\" --incremental --tsbuildinfoFile \"${TSBUILDINFO:-dist/tsconfig.build.tsbuildinfo}\"",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "license": "Apache-2.0"

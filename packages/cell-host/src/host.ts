@@ -87,11 +87,19 @@ let localConfig: CellConfig = readConfig(localConfigPath);
 if (manifest.runtime?.port !== undefined || manifest.model !== undefined) {
   console.warn("[cell] agent.json 的 runtime.port / model 已不再读取；请迁移到 config.json");
 }
-// Artifact layout: `<cell>/dist/cell-host/shell`. A source checkout has no
-// shell until it is built; `pnpm dev:shell` serves it from Vite instead.
-const builtShell = join(CELL_ROOT, "dist", "cell-host", "shell");
-const shellRoot =
-  process.env.SOFTLET_SHELL_ROOT ?? (existsSync(builtShell) ? builtShell : join(dirname(fileURLToPath(import.meta.url)), "shell"));
+// Artifact layout: `<cell>/dist/cell-host/shell`, copied into every generation
+// snapshot at `.softlet/generations/<n>/cell-host/shell`. The shell is served
+// from the snapshot beside this module, never from the live `dist/` that a
+// concurrent build replaces: a page, its chunks and the routes that answer it
+// always come from the same generation. A source checkout has no shell until
+// it is built; `pnpm dev:shell` serves it from Vite instead.
+function pickShellRoot(): string {
+  if (process.env.SOFTLET_SHELL_ROOT !== undefined) return process.env.SOFTLET_SHELL_ROOT;
+  const beside = join(dirname(fileURLToPath(import.meta.url)), "shell");
+  if (existsSync(join(beside, "index.html"))) return beside;
+  return join(CELL_ROOT, "dist", "cell-host", "shell");
+}
+const shellRoot = pickShellRoot();
 const dataDir = process.env.SOFTLET_HOME ?? join(CELL_ROOT, manifest.data ?? "data");
 /** Pictures the model has seen live here, immutably; `data/` is the cell's memory. */
 const attachments = (shared.attachments ??= createAttachmentStore(dataDir)) as ReturnType<typeof createAttachmentStore>;
@@ -619,6 +627,11 @@ async function streamFile(
   }
 }
 
+/** Vite's content-hashed chunks live under `assets/` and never change under a name. */
+function cacheControlOf(file: string): string {
+  return file.includes(`${sep}assets${sep}`) ? "public, max-age=31536000, immutable" : "no-store";
+}
+
 async function serveFile(file: string | undefined, res: ServerResponse): Promise<void> {
   if (file === undefined) {
     send(res, 404, { error: "not_found" });
@@ -626,8 +639,73 @@ async function serveFile(file: string | undefined, res: ServerResponse): Promise
   }
   await streamFile(res, file, {
     "content-type": CONTENT_TYPES[extname(file)] ?? "application/octet-stream",
-    "cache-control": "no-store"
+    "cache-control": cacheControlOf(file)
   });
+}
+
+/**
+ * What the page needs to update itself: the entry chunk of this generation's
+ * shell, its stylesheet, and the vendor chunk both it and the current page
+ * import. A page that sees a different vendor file cannot hot-swap (two React
+ * instances) and refreshes instead.
+ */
+function uiManifest(): { entry?: string; css: string[]; vendor?: string } {
+  const path = join(shellRoot, ".vite", "manifest.json");
+  const parsed = (() => {
+    try {
+      return JSON.parse(readFileSync(path, "utf8")) as Record<string, { file?: string; imports?: string[]; css?: string[]; isEntry?: boolean }>;
+    } catch {
+      return undefined;
+    }
+  })();
+  if (parsed === undefined) return { css: [] };
+  const entry = Object.entries(parsed).find(([, value]) => value.isEntry === true)?.[1];
+  if (entry?.file === undefined) return { css: [] };
+  const firstImport = entry.imports?.[0];
+  const vendor = firstImport === undefined ? undefined : parsed[firstImport]?.file;
+  return {
+    entry: `/${entry.file}`,
+    css: (entry.css ?? []).map((file) => `/${file}`),
+    ...(vendor === undefined ? {} : { vendor: `/${vendor}` })
+  };
+}
+
+/**
+ * Server-sent updates: a page holding this stream learns that a new
+ * generation is serving without polling `/health`. The stream is served by
+ * the generation that opened it, which stays loaded after a swap, so it sees
+ * `shared.revision` move and tells its own page to update.
+ */
+function eventStream(req: IncomingMessage, res: ServerResponse): void {
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache",
+    connection: "keep-alive",
+    "x-accel-buffering": "no"
+  });
+  res.write("retry: 1500\n\n");
+  const emit = (event: Record<string, unknown>): void => {
+    if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(event)}\n\n`);
+  };
+  let seen = shared.revision;
+  let pinged = Date.now();
+  emit({ type: "ready", revision: shared.revision, bootId: boot.bootId, generation: shared.generation });
+  const timer = setInterval(() => {
+    if (shared.revision !== seen) {
+      seen = shared.revision;
+      emit({ type: "update", revision: shared.revision, bootId: boot.bootId, generation: shared.generation });
+      return;
+    }
+    if (Date.now() - pinged >= 15_000) {
+      pinged = Date.now();
+      if (!res.writableEnded && !res.destroyed) res.write(": keepalive\n\n");
+    }
+  }, 250);
+  timer.unref?.();
+  const stop = (): void => clearInterval(timer);
+  req.on("close", stop);
+  res.on("close", stop);
+  res.on("error", stop);
 }
 
 /** A thrown run still leaves a closed turn: no later boot may resume it. */
@@ -1198,6 +1276,21 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (active === undefined) throw new HttpError(409, "no_turn_is_running");
     active.controller.abort();
     send(res, 200, { ok: true, session: target.id, turnId: active.turnId });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/ui") {
+    const ui = uiManifest();
+    send(res, 200, {
+      revision: shared.revision,
+      generation: shared.generation,
+      ...ui
+    });
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/events") {
+    eventStream(req, res);
     return;
   }
 

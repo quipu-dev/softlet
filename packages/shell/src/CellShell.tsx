@@ -119,7 +119,11 @@ export type CellShellProps = {
   status: HostStatus;
   /** Re-read `/api/config` when the settings tab opens. */
   onConfigRefresh: () => Promise<void>;
-  onReload: () => void;
+  /** The one action the status bar offers: update in place, or refresh. */
+  onStatusAction: () => void;
+  /** Whether a newer shell swaps itself in without asking. */
+  autoUpdate: boolean;
+  onAutoUpdate: (value: boolean) => void;
   onSaveModel: (profile: ModelProfile) => Promise<ModelProfile>;
   onFollowDefault: () => Promise<ModelProfile>;
   onSaveDefaults: (defaults: Defaults) => Promise<void>;
@@ -212,7 +216,7 @@ export function CellShell(props: CellShellProps) {
         onTab={setTab}
         onClose={() => setOpen(false)}
         status={props.status}
-        onReload={props.onReload}
+        onStatusAction={props.onStatusAction}
         style={panelStyle}
         chat={
           <Chat
@@ -270,6 +274,8 @@ export function CellShell(props: CellShellProps) {
             onSaveDefaults={props.onSaveDefaults}
             onSavePort={props.onSavePort}
             onApply={props.onApply}
+            autoUpdate={props.autoUpdate}
+            onAutoUpdate={props.onAutoUpdate}
           />
         }
         usage={<UsageBar items={props.chat.items} contextWindow={props.config?.contextWindow} />}

@@ -18,7 +18,7 @@ export function Overlay({
   onClose,
   style,
   status,
-  onReload,
+  onStatusAction,
   chat,
   sessions,
   jobs,
@@ -32,7 +32,7 @@ export function Overlay({
   onClose: () => void;
   style: CSSProperties;
   status: HostStatus;
-  onReload: () => void;
+  onStatusAction: () => void;
   chat: ReactNode;
   sessions: ReactNode;
   jobs: ReactNode;
@@ -121,11 +121,11 @@ export function Overlay({
       {status.text === undefined ? null : (
         <div className="cell-stale" data-phase={status.phase} role="status">
           <span>{status.text}</span>
-          {status.action === "reload" ? (
-            <button type="button" className="cell-button" onClick={onReload}>
-              刷新
+          {status.action === undefined ? null : (
+            <button type="button" className="cell-button" onClick={onStatusAction}>
+              {status.action === "reload" ? "刷新" : "更新"}
             </button>
-          ) : null}
+          )}
         </div>
       )}
 

@@ -64,6 +64,17 @@ export type Health = {
   bootId?: string;
 };
 
+/** What `/api/ui` publishes so a page can update itself in place. */
+export type UiAssets = {
+  revision: number;
+  generation?: number;
+  /** Content-hashed entry chunk of the generation's shell. */
+  entry?: string;
+  css?: string[];
+  /** Shared dependency chunk; a different URL means a normal refresh is needed. */
+  vendor?: string;
+};
+
 export type ChatEvent =
   | { type: "text"; text: string }
   /** A block that changed or happened while the turn was running. */
@@ -153,6 +164,10 @@ export async function followDefault(): Promise<{ profile: ModelProfile; modelSou
 /** Write the machine default; affects cells that do not pin a profile. */
 export async function saveDefaults(defaults: Defaults): Promise<{ defaults: Defaults }> {
   return putJson<{ defaults: Defaults }>("/api/defaults", defaults);
+}
+
+export async function getUi(): Promise<UiAssets> {
+  return getJson<UiAssets>("/api/ui");
 }
 
 export async function getCatalog(): Promise<Catalog> {

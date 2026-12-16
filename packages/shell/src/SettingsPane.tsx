@@ -91,7 +91,9 @@ export function SettingsPane({
   onFollowDefault,
   onSaveDefaults,
   onSavePort,
-  onApply
+  onApply,
+  autoUpdate,
+  onAutoUpdate
 }: {
   config?: Config;
   catalog?: Catalog;
@@ -102,6 +104,9 @@ export function SettingsPane({
   onSaveDefaults: (defaults: Defaults) => Promise<void>;
   onSavePort: (port: number) => Promise<number>;
   onApply: () => Promise<{ ok: boolean; revision?: number; log?: string }>;
+  /** Whether a rebuilt page swaps itself in without waiting for a click. */
+  autoUpdate: boolean;
+  onAutoUpdate: (value: boolean) => void;
 }) {
   const [draft, setDraft] = useState<ModelProfile | undefined>(config?.profile);
   /** The reader has typed since the last commit; a config refresh must not wipe it. */
@@ -273,7 +278,9 @@ export function SettingsPane({
         note("host", { text: `重建失败，旧版本继续服务${tail}`, tone: "warn" });
       } else {
         note("host", {
-          text: `已热替换${result.revision === undefined ? "" : `（revision ${result.revision}）`}；界面更新需手动刷新`,
+          text: `已热替换${result.revision === undefined ? "" : `（revision ${result.revision}）`}；${
+            autoUpdate ? "界面即将就地更新" : "界面可就地更新，点击顶部「更新」"
+          }`,
           tone: "ok"
         });
       }
@@ -658,6 +665,31 @@ export function SettingsPane({
               浅色
             </button>
           </div>
+          <div className="cell-segmented" role="radiogroup" aria-label="界面自动更新">
+            <button
+              type="button"
+              role="radio"
+              aria-checked={autoUpdate}
+              data-active={autoUpdate}
+              onClick={() => onAutoUpdate(true)}
+            >
+              自动更新界面
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={!autoUpdate}
+              data-active={!autoUpdate}
+              onClick={() => onAutoUpdate(false)}
+            >
+              手动更新界面
+            </button>
+          </div>
+          <p className="cell-note">
+            {autoUpdate
+              ? "新构建就绪后，界面在回合结束时就地换新，不整页刷新。"
+              : "新构建就绪后，顶部提示「更新」，由你决定何时就地更新。"}
+          </p>
         </section>
 
         <section className="cell-scope">
@@ -710,7 +742,7 @@ export function SettingsPane({
             <Status notice={notices.host} />
           </div>
           <p className="cell-note">
-            重建产物并热替换正在运行的服务；后台任务与回合不中断。页面刷新仍是显式操作，完成后浮层会提示刷新。
+            重建产物并热替换正在运行的服务；后台任务与回合不中断。页面按「外观」里的更新方式就地换新，只有新进程才需要刷新。
           </p>
         </section>
       </div>

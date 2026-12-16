@@ -13,7 +13,9 @@
  * compiled code instead of the sources.
  */
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
+  appendFileSync,
   closeSync,
   cpSync,
   existsSync,
@@ -42,6 +44,8 @@ const RUN_FILE = join(SOFTLET, "run.json");
 const LOG_FILE = join(SOFTLET, "run.log");
 const STAMP_FILE = join(SOFTLET, "build.json");
 const BUILD_LOCK = join(SOFTLET, "build.lock");
+const STAGE_DIR = join(SOFTLET, "stage");
+const CACHE_DIR = join(SOFTLET, "cache");
 const INSTANCE_LOCK = join(SOFTLET, "instance.lock");
 /** One previous generation is enough to debug a crash loop. */
 const MAX_LOG_BYTES = 1024 * 1024;
@@ -186,12 +190,12 @@ linkPackages();
 rotateLog();
 // `--build-only` is how a running cell rebuilds itself, so it must not care
 // that another instance owns the port.
-if (flags.has("--build-only")) process.exit(build() ? 0 : 1);
+if (flags.has("--build-only")) process.exit((await build()) ? 0 : 1);
 
 acquireInstanceLock();
 const running = runningPid();
 if (running !== undefined) fail(`already running (pid ${running}); see ${relative(CELL, RUN_FILE)}`);
-if (needsBuild() && !build()) process.exit(1);
+if (needsBuild() && !(await build())) process.exit(1);
 
 let child;
 for (const signal of ["SIGINT", "SIGTERM"]) {
@@ -337,15 +341,56 @@ function buildInputs() {
 function readStamp() {
   try {
     const value = JSON.parse(readFileSync(STAMP_FILE, "utf8"));
-    return Array.isArray(value?.files) ? value.files : undefined;
+    if (!Array.isArray(value?.files)) return undefined;
+    return { files: value.files, ...(typeof value.uiHash === "string" ? { uiHash: value.uiHash } : {}) };
   } catch {
     return undefined;
   }
 }
 
+/**
+ * Everything the page bundle is built from.
+ *
+ * The page updates itself by importing a new entry chunk that shares one
+ * React instance through a stable vendor chunk, which only holds while the
+ * vendor's content (and thus its URL) is unchanged. A build whose UI inputs
+ * are byte-identical can therefore reuse the previous shell artifact instead
+ * of re-running Vite.
+ */
+function uiInputs() {
+  const files = [];
+  const walk = (path) => {
+    if (!existsSync(path)) return;
+    const stat = statSync(path);
+    if (stat.isDirectory()) {
+      for (const entry of readdirSync(path)) walk(join(path, entry));
+      return;
+    }
+    files.push(path);
+  };
+  for (const root of [join(sourceRoot, "cell-host", "ui"), join(sourceRoot, "shell", "src")]) walk(root);
+  for (const path of [
+    join(sourceRoot, "cell-host", "vite.config.ts"),
+    join(sourceRoot, "cell-host", "build.mjs"),
+    join(sourceRoot, "cell-host", "tsconfig.ui.json"),
+    join(sourceRoot, "shell", "package.json"),
+    join(CELL, "tsconfig.base.json")
+  ]) {
+    if (existsSync(path)) files.push(path);
+  }
+  files.sort();
+  const hash = createHash("sha256");
+  for (const file of files) {
+    hash.update(relative(CELL, file));
+    hash.update("\0");
+    hash.update(readFileSync(file));
+  }
+  return hash.digest("hex");
+}
+
 function writeStamp() {
   mkdirSync(SOFTLET, { recursive: true });
-  writeFileSync(STAMP_FILE, `${JSON.stringify({ files: buildInputs() }, null, 2)}\n`);
+  writeFileSync(STAMP_FILE, `${JSON.stringify({ files: buildInputs(), uiHash: uiInputs() }, null, 2)}\n`);
 }
 
 function needsBuild() {
@@ -362,12 +407,12 @@ function needsBuild() {
     return true;
   }
   const current = buildInputs();
-  if (recorded.length !== current.length) {
+  if (recorded.files.length !== current.length) {
     console.log("start: source file set changed; rebuilding");
     return true;
   }
   for (const [index, entry] of current.entries()) {
-    const old = recorded[index];
+    const old = recorded.files[index];
     if (old === undefined || old[0] !== entry[0] || old[1] !== entry[1] || old[2] !== entry[2]) {
       console.log("start: source or build input changed; rebuilding");
       return true;
@@ -376,65 +421,151 @@ function needsBuild() {
   return false;
 }
 
-function build() {
-  const releaseLock = acquireBuildLock();
-  try {
-    console.log(`start: rebuilding ${relative(CELL, outRoot)}/`);
-  const bin = join(CELL, "node_modules", ".bin");
-  // Build beside the artifact root and swap only when every package compiled:
-  // a failed build must leave the software serving its previous artifact.
-  const stage = join(SOFTLET, `build-${process.pid}-${Date.now().toString(36)}`);
-  rmSync(stage, { recursive: true, force: true });
-  mkdirSync(stage, { recursive: true });
-  // A build failure is the most likely reason a cell will not start; it belongs
-  // in the same log as the entry's output.
-  mkdirSync(SOFTLET, { recursive: true });
-  const log = openSync(LOG_FILE, "a");
-  // Resolve workspace packages against the staging root while building.
-  linkPackages(stage);
-
+/** Packages grouped by dependency depth; a level can build in parallel. */
+function buildLevels() {
+  const byName = new Map(packages.map((pkg) => [pkg.name, pkg]));
+  const depth = new Map();
+  const depthOf = (pkg) => {
+    if (depth.has(pkg.name)) return depth.get(pkg.name);
+    let value = 0;
+    for (const dependency of pkg.dependencies) {
+      const next = byName.get(dependency);
+      if (next !== undefined && next !== pkg) value = Math.max(value, depthOf(next) + 1);
+    }
+    depth.set(pkg.name, value);
+    return value;
+  };
+  const levels = [];
   for (const pkg of packages) {
     if (!hasBuild(pkg)) continue;
-    const stageDir = join(stage, basename(pkg.dir));
-    mkdirSync(stageDir, { recursive: true });
-    // Each package owns its build; the launcher only sets where the artifact goes.
-    const script = pkg.pkg.scripts.build;
-    try {
-      execFileSync("sh", ["-c", script], {
-        cwd: pkg.dir,
-        env: { ...process.env, OUT_DIR: stageDir, PATH: `${bin}:${process.env.PATH ?? ""}` },
-        stdio: ["inherit", log, log]
-      });
-    } catch (error) {
-      console.error(
-        `start: build failed in ${basename(pkg.dir)}: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`
+    const level = depthOf(pkg);
+    (levels[level] ??= []).push(pkg);
+  }
+  return levels.filter((level) => level !== undefined && level.length > 0);
+}
+
+function appendBuildLog(text) {
+  try {
+    mkdirSync(SOFTLET, { recursive: true });
+    appendFileSync(LOG_FILE, text);
+  } catch {
+    // logging must never fail a build
+  }
+}
+
+/** Run one package's build script, capturing its output for the log and the caller. */
+function runPackageBuild(pkg, extraEnv) {
+  return new Promise((done) => {
+    let output = "";
+    const child = spawn("sh", ["-c", pkg.pkg.scripts.build], {
+      cwd: pkg.dir,
+      env: { ...process.env, ...extraEnv },
+      stdio: ["inherit", "pipe", "pipe"]
+    });
+    child.stdout?.on("data", (chunk) => {
+      output += chunk;
+    });
+    child.stderr?.on("data", (chunk) => {
+      output += chunk;
+    });
+    child.on("error", (error) => {
+      done({ ok: false, output: `${output}${String(error)}`, firstLine: String(error) });
+    });
+    child.on("exit", (code, signal) => {
+      const ok = code === 0;
+      const firstLine =
+        (output
+          .trim()
+          .split("\n")
+          .find((line) => line.trim() !== "") ?? `exit ${String(code ?? signal)}`)
+          .trim();
+      done({ ok, output, firstLine });
+    });
+  });
+}
+
+async function build() {
+  const releaseLock = acquireBuildLock();
+  const started = Date.now();
+  try {
+    console.log(`start: rebuilding ${relative(CELL, outRoot)}/`);
+    const bin = join(CELL, "node_modules", ".bin");
+    // A fixed staging root: TypeScript's incremental cache points at these
+    // paths, and the artifact root is copied only after every package compiled
+    // so a failed build leaves the previous artifact serving.
+    const stage = STAGE_DIR;
+    mkdirSync(stage, { recursive: true });
+    mkdirSync(CACHE_DIR, { recursive: true });
+    mkdirSync(SOFTLET, { recursive: true });
+
+    const previous = readStamp();
+    const ui = uiInputs();
+    const previousShell = join(outRoot, "cell-host", "shell");
+    const reuseShell = previous?.uiHash === ui && existsSync(join(previousShell, "index.html"));
+    if (reuseShell) {
+      rmSync(join(stage, "cell-host", "shell"), { recursive: true, force: true });
+      cpSync(previousShell, join(stage, "cell-host", "shell"), { recursive: true });
+    }
+    // Resolve workspace packages against the staging root while building.
+    linkPackages(stage);
+
+    const timings = [];
+    let failure;
+    for (const level of buildLevels()) {
+      const results = await Promise.all(
+        level.map(async (pkg) => {
+          const stageDir = join(stage, basename(pkg.dir));
+          mkdirSync(stageDir, { recursive: true });
+          const startedAt = Date.now();
+          const result = await runPackageBuild(pkg, {
+            OUT_DIR: stageDir,
+            TSBUILDINFO: join(CACHE_DIR, `${basename(pkg.dir)}.tsbuildinfo`),
+            SKIP_SHELL: reuseShell ? "1" : "0",
+            PATH: `${bin}:${process.env.PATH ?? ""}`
+          });
+          return { pkg, result, ms: Date.now() - startedAt };
+        })
       );
-      closeSync(log);
+      for (const { pkg, result, ms } of results) {
+        appendBuildLog(`[build] ${basename(pkg.dir)} ${result.ok ? "ok" : "failed"} in ${ms}ms\n${result.output}\n`);
+        timings.push(`${basename(pkg.dir)} ${ms}ms`);
+        if (!result.ok) {
+          failure ??= { name: basename(pkg.dir), firstLine: result.firstLine, output: result.output };
+          continue;
+        }
+        writeArtifactManifest(pkg, join(stage, basename(pkg.dir)));
+        const shell = join(pkg.dir, "shell");
+        if (existsSync(shell)) cpSync(shell, join(stage, basename(pkg.dir), "shell"), { recursive: true });
+      }
+      if (failure !== undefined) break;
+    }
+
+    if (failure !== undefined) {
+      console.error(`start: build failed in ${failure.name}: ${failure.firstLine}`);
+      if (failure.output.trim() !== "") process.stderr.write(failure.output.endsWith("\n") ? failure.output : `${failure.output}\n`);
       rmSync(stage, { recursive: true, force: true });
+      rmSync(CACHE_DIR, { recursive: true, force: true });
       linkPackages();
       return false;
     }
-    writeArtifactManifest(pkg, stageDir);
-    const shell = join(pkg.dir, "shell");
-    if (existsSync(shell)) cpSync(shell, join(stageDir, "shell"), { recursive: true });
-  }
-  closeSync(log);
 
-  // A cell that never built has no artifact root yet; rename needs its parent.
-  mkdirSync(outRoot, { recursive: true });
-  for (const pkg of builtPackages) {
-    const outDir = outDirOf(pkg);
-    rmSync(outDir, { recursive: true, force: true });
-    renameSync(join(stage, basename(pkg.dir)), outDir);
-  }
-  // Source-only packages have no artifact; remove stale ones from old builds.
-  for (const pkg of packages) {
-    if (!hasBuild(pkg)) rmSync(outDirOf(pkg), { recursive: true, force: true });
-  }
-  rmSync(stage, { recursive: true, force: true });
-  linkPackages();
-  writeStamp();
-  return true;
+    // A cell that never built has no artifact root yet.
+    mkdirSync(outRoot, { recursive: true });
+    for (const pkg of builtPackages) {
+      const outDir = outDirOf(pkg);
+      rmSync(outDir, { recursive: true, force: true });
+      cpSync(join(stage, basename(pkg.dir)), outDir, { recursive: true });
+    }
+    // Source-only packages have no artifact; remove stale ones from old builds.
+    for (const pkg of packages) {
+      if (!hasBuild(pkg)) rmSync(outDirOf(pkg), { recursive: true, force: true });
+    }
+    linkPackages();
+    writeStamp();
+    const summary = `start: built in ${Date.now() - started}ms (${timings.join(", ")})${reuseShell ? " [shell reused]" : ""}`;
+    console.log(summary);
+    appendBuildLog(`${summary}\n`);
+    return true;
   } finally {
     releaseLock();
   }
