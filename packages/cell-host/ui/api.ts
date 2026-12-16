@@ -118,6 +118,66 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * Ceilings for the requests that hold a piece of UI state open: a turn stream
+ * keeps the clock and the composer busy, a steer keeps its outbox entry
+ * `sending`, an upload keeps the composer `attaching`, a health poll keeps the
+ * connection lamp green. A dead TCP socket never settles on its own, so
+ * without a ceiling that state stays open until the page is reloaded.
+ */
+export const STREAM_IDLE_MS = 45_000;
+export const STEER_TIMEOUT_MS = 10_000;
+export const ATTACH_TIMEOUT_MS = 30_000;
+export const HEALTH_TIMEOUT_MS = 5_000;
+
+/**
+ * One abort controller for an optional caller signal plus our own deadline or
+ * idle timer. The caller's abort is forwarded, so a deliberate stop still
+ * looks like one; ours only ends this request.
+ */
+function linkedController(signal?: AbortSignal): {
+  controller: AbortController;
+  dispose: () => void;
+} {
+  const controller = new AbortController();
+  const forward = (): void => controller.abort(signal?.reason);
+  if (signal?.aborted === true) forward();
+  else signal?.addEventListener("abort", forward, { once: true });
+  return {
+    controller,
+    dispose: () => signal?.removeEventListener("abort", forward)
+  };
+}
+
+/**
+ * Abort the controller after `ms` without a `touch()`. The stream calls
+ * `touch()` for every chunk it receives, so the ceiling measures silence, not
+ * the length of a slow answer.
+ */
+function silenceWatch(controller: AbortController, ms: number): {
+  touch: () => void;
+  stop: () => void;
+  fired: boolean;
+} {
+  const watch = {
+    fired: false,
+    touch: () => {
+      clearTimeout(timer);
+      arm();
+    },
+    stop: () => clearTimeout(timer)
+  };
+  const arm = (): void => {
+    timer = setTimeout(() => {
+      watch.fired = true;
+      controller.abort();
+    }, ms);
+  };
+  let timer: ReturnType<typeof setTimeout>;
+  arm();
+  return watch;
+}
+
 async function readJson<T>(response: Response): Promise<T> {
   const body = (await response.json().catch(() => undefined)) as (T & { error?: string }) | undefined;
   if (!response.ok) {
@@ -180,12 +240,35 @@ export async function savePort(port: number): Promise<{ port: number; actualPort
 }
 
 /** Admit one picture into the cell's store; the reply is its durable reference. */
-export async function attachImage(data: Blob, name?: string): Promise<ToolImage> {
+export async function attachImage(
+  data: Blob,
+  name?: string,
+  timeoutMs = ATTACH_TIMEOUT_MS
+): Promise<ToolImage> {
   const query = name === undefined || name === "" ? "" : `?name=${encodeURIComponent(name)}`;
-  const body = await readJson<{ image: ToolImage }>(
-    await fetch(`/api/attach${query}`, { method: "POST", body: data })
-  );
-  return body.image;
+  const { controller, dispose } = linkedController();
+  const watch = silenceWatch(controller, timeoutMs);
+  try {
+    const body = await readJson<{ image: ToolImage }>(
+      await fetch(`/api/attach${query}`, { method: "POST", body: data, signal: controller.signal })
+    );
+    return body.image;
+  } finally {
+    watch.stop();
+    dispose();
+  }
+}
+
+/** One `/health` sample; gives up instead of letting the lamp stay green on a dead socket. */
+export async function getHealth(timeoutMs = HEALTH_TIMEOUT_MS): Promise<Health> {
+  const { controller, dispose } = linkedController();
+  const watch = silenceWatch(controller, timeoutMs);
+  try {
+    return await readJson<Health>(await fetch("/health", { cache: "no-store", signal: controller.signal }));
+  } finally {
+    watch.stop();
+    dispose();
+  }
 }
 
 export async function getJobs(): Promise<JobsSnapshot> {
@@ -216,26 +299,35 @@ export async function clearJobs(): Promise<{ cleared: number }> {
 export async function steerChat(
   text: string,
   images?: ToolImage[],
-  session?: string
+  session?: string,
+  timeoutMs = STEER_TIMEOUT_MS
 ): Promise<{ turnId: string; seq: number }> {
-  const response = await fetch("/api/steer", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      text,
-      ...(session === undefined || session === "" ? {} : { session }),
-      ...(images === undefined || images.length === 0
-        ? {}
-        : { images: images.map((image) => ("id" in image ? image.id : image.path)) })
-    })
-  });
-  const body = (await response.json().catch(() => ({ error: `HTTP ${response.status}` }))) as {
-    turnId?: string;
-    seq?: number;
-    error?: string;
-  };
-  if (!response.ok) throw new ApiError(response.status, body.error ?? `HTTP ${response.status}`);
-  return { turnId: body.turnId ?? "", seq: body.seq ?? 0 };
+  const { controller, dispose } = linkedController();
+  const watch = silenceWatch(controller, timeoutMs);
+  try {
+    const response = await fetch("/api/steer", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        text,
+        ...(session === undefined || session === "" ? {} : { session }),
+        ...(images === undefined || images.length === 0
+          ? {}
+          : { images: images.map((image) => ("id" in image ? image.id : image.path)) })
+      }),
+      signal: controller.signal
+    });
+    const body = (await response.json().catch(() => ({ error: `HTTP ${response.status}` }))) as {
+      turnId?: string;
+      seq?: number;
+      error?: string;
+    };
+    if (!response.ok) throw new ApiError(response.status, body.error ?? `HTTP ${response.status}`);
+    return { turnId: body.turnId ?? "", seq: body.seq ?? 0 };
+  } finally {
+    watch.stop();
+    dispose();
+  }
 }
 
 export async function streamChat(
@@ -243,44 +335,75 @@ export async function streamChat(
   onEvent: (event: ChatEvent) => void,
   signal: AbortSignal,
   images?: ToolImage[],
-  session?: string
+  session?: string,
+  idleMs = STREAM_IDLE_MS
 ): Promise<void> {
-  const response = await fetch("/api/chat", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      text,
-      ...(session === undefined || session === "" ? {} : { session }),
-      ...(images === undefined || images.length === 0 ? {} : { images: images.map((image) => ("id" in image ? image.id : image.path)) })
-    }),
-    signal
-  });
-  if (!response.ok) {
-    const body = (await response.json().catch(() => ({ error: `HTTP ${response.status}` }))) as { error?: string };
-    throw new ApiError(response.status, body.error ?? `HTTP ${response.status}`);
-  }
-  if (response.body === null) throw new Error("no stream");
+  const { controller, dispose } = linkedController(signal);
+  const watch = silenceWatch(controller, idleMs);
+  try {
+    let response: Response;
+    try {
+      response = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          text,
+          ...(session === undefined || session === "" ? {} : { session }),
+          ...(images === undefined || images.length === 0 ? {} : { images: images.map((image) => ("id" in image ? image.id : image.path)) })
+        }),
+        signal: controller.signal
+      });
+    } catch (failure) {
+      if (watch.fired && !signal.aborted) throw new Error(`连接空闲超过 ${Math.round(idleMs / 1000)} 秒`);
+      throw failure;
+    }
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({ error: `HTTP ${response.status}` }))) as { error?: string };
+      throw new ApiError(response.status, body.error ?? `HTTP ${response.status}`);
+    }
+    if (response.body === null) throw new Error("no stream");
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    let boundary = buffer.indexOf("\n\n");
-    while (boundary >= 0) {
-      const frame = buffer.slice(0, boundary);
-      buffer = buffer.slice(boundary + 2);
-      for (const line of frame.split("\n")) {
-        if (!line.startsWith("data: ")) continue;
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      for (;;) {
+        let chunk: ReadableStreamReadResult<Uint8Array>;
         try {
-          onEvent(JSON.parse(line.slice("data: ".length)) as ChatEvent);
-        } catch {
-          // a frame we cannot read is not worth killing the turn for
+          chunk = await reader.read();
+        } catch (failure) {
+          if (watch.fired && !signal.aborted) throw new Error(`连接空闲超过 ${Math.round(idleMs / 1000)} 秒`);
+          throw failure;
+        }
+        if (chunk.done) break;
+        // Any bytes — a data frame or the host's keepalive comment — prove the
+        // socket is alive, so the ceiling measures silence, not thinking time.
+        watch.touch();
+        buffer += decoder.decode(chunk.value, { stream: true });
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary >= 0) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          for (const line of frame.split("\n")) {
+            if (!line.startsWith("data: ")) continue;
+            try {
+              onEvent(JSON.parse(line.slice("data: ".length)) as ChatEvent);
+            } catch {
+              // a frame we cannot read is not worth killing the turn for
+            }
+          }
+          boundary = buffer.indexOf("\n\n");
         }
       }
-      boundary = buffer.indexOf("\n\n");
+    } finally {
+      try {
+        await reader.cancel();
+      } catch {
+        // the stream is already gone; nothing to release
+      }
     }
+  } finally {
+    watch.stop();
+    dispose();
   }
 }

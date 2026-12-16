@@ -14,6 +14,7 @@ import {
   clearJobs as clearJobsRequest,
   followDefault as followDefaultRequest,
   getCatalog,
+  getHealth,
   getJobs,
   getJobOutput,
   getJson,
@@ -417,12 +418,7 @@ export function App() {
     let online = true;
     const tick = async (): Promise<void> => {
       try {
-        const response = await fetch("/health", { cache: "no-store" });
-        if (!response.ok) throw new Error(String(response.status));
-        const health = (await response.json()) as HealthSample & {
-          running?: boolean;
-          runningSessions?: string[];
-        };
+        const health: HealthSample & { running?: boolean; runningSessions?: string[] } = await getHealth();
         if (cancelled) return;
         setConnected(true);
         const displayed = currentRef.current;

@@ -745,6 +745,9 @@ function closeFailedTurn(file: SessionFile, message: string): void {
   );
 }
 
+/** How often the chat stream says "still here" while the model is thinking. */
+const CHAT_KEEPALIVE_MS = 15_000;
+
 async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
   refreshCredential();
   const unavailable = modelUnavailable();
@@ -794,6 +797,13 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const emit = (event: Record<string, unknown>): void => {
     if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(event)}\n\n`);
   };
+  // A dead client socket never reports itself, and the model may think for a
+  // long time before the first token: a comment frame is what lets the page's
+  // idle ceiling tell "still working" from "connection gone".
+  const keepalive = setInterval(() => {
+    if (!res.writableEnded && !res.destroyed) res.write(": keepalive\n\n");
+  }, CHAT_KEEPALIVE_MS);
+  keepalive.unref?.();
 
   try {
     await runner.run(text, {
@@ -814,6 +824,7 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
     closeFailedTurn(target, message);
     emit({ type: "error", error: message });
   } finally {
+    clearInterval(keepalive);
     const held = turns.get(target.id);
     if (held?.controller === controller) turns.delete(target.id);
     if (!res.writableEnded) res.end();
