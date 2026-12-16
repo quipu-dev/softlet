@@ -15,7 +15,7 @@
   agent.json       # 身份与启动契约（tracked）
   config.json      # 本地配置：端口与模型（gitignored）
   start.js         # 启动器：依赖 → 重建 → 执行入口
-  .softlet/        # 运行痕迹：run.json（pid/端口/状态）、run.log
+  .softlet/        # 运行痕迹：run.json（pid/端口/状态）、run.log、jobs/、generations/、stage/、cache/
   docs/            # 契约与决策记录
   tools/           # 造 cell 与验证的手势（见 package.json#scripts）
   tests/           # 跨包集成、工具与端到端测试（分层见 tests/README.md）
@@ -34,7 +34,7 @@
 | `runtime.entry` | 是 | 产物里的入口，相对 cell 根，例如 `dist/cell-host/main.js` |
 | `source` / `out` / `data` | 否 | 路径覆盖，默认 `packages` / `dist` / `data` |
 
-没有 `runtime.port`、`model`、`check`、`core.hash`、`lineage`、`manifestVersion`、`version`：端口与模型是本地配置，见下一节；`id` 是随机标识而不是来源或出生记录；形态就是源码，不再有软件版本号。
+没有 `runtime.port`、`model`、`check`、`core.hash`、`lineage`、`manifestVersion`、`version`：端口与模型是本地配置，见下一节；`id` 是随机标识而不是来源或出生记录；形态就是源码，没有软件版本号。
 
 `manifestVersion: 2`（没有 `format`）的旧清单被一次性认作当前格式 id；写方只写 `format`。`format` 与列表外的字段是破坏性变更，要铸新 id；`start.js` 与 `models.ts` 各有一个字面量，测试锁定二者一致。复制（`cell:new` / `cell:detach`）会铸新 `id` 并重写 `package.json` 的 `name` 为 `cell-<id>`。
 

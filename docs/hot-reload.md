@@ -4,8 +4,8 @@
 runner、kernel、planner 和页面产物全部换新。换代码只有 `apply`（以及把保留快照重新激活的
 `POST /api/rollback`）；没有 `restart` 工具。进程换代只有用户端点 `POST /api/restart`，
 它打断所有会话且不自动续跑（见下文「用户重启」）。
-页面刷新仍然是显式操作：`apply` 只在**产物真的变了**时让 revision 加一，浮层提示「界面已更新」，
-由读者决定何时更新。
+页面更新默认由读者触发：`apply` 只在**产物真的变了**时让 revision 加一，浮层提示「更新」，
+点一下就地换新；设置页可改为自动（等流式回合结束后应用）。只有新进程才提示整页刷新。
 
 ## 结构
 
@@ -110,8 +110,8 @@ runner、kernel、planner 和页面产物全部换新。换代码只有 `apply`�
 - **退出顺序**：置 shuttingDown（新请求 503 `restarting`）→ 关监听、中止并等待排队中的构建 →
   推 SSE `shutdown` → `prepareRestart()` → host/jobs shutdown → 以退出码 75 退出。
 - **启动器**：收到 75 时对有输入变化的构建重建，再在同端口起新进程（新 pid、新 `bootId`）；
-  10 秒内第 4 次 75 视为启动循环，以 1 退出。不恢复旧的 `resume: "force"`、`.softlet/restart`
-  意图文件或双续跑预算（见 ADR-F7QBSPRV）。
+  10 秒内第 4 次 75 视为启动循环，以 1 退出；重启不携带参数、不写意图文件、不续跑回合
+  （见 ADR-F7QBSPRV）。
 - **页面**：设置页「宿主」作用域有「重启进程」按钮（二次确认，说明写明打断所有会话、不自动续跑）
   调用它；页面靠 `/health.bootId` 变化判出 `restart`，继续提示「服务端已重启，这一页需要刷新」；
   转录里 `reason:"restart"` 的回合是「未续跑」而不是「等待续跑」。
