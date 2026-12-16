@@ -8,7 +8,7 @@
 
 ```sh
 pnpm install
-node start.js            # 重建 dist/，在 http://127.0.0.1:4319 提供服务
+node start.js            # 重建 dist/，在 config.json 的端口（首次启动绑定的临时端口）提供服务
 pnpm dev                 # 等同 node start.js
 ```
 
@@ -19,7 +19,7 @@ pnpm dev                 # 等同 node start.js
 
 - **对话**：可拖动的浮球打开对话记录。回复逐 token 流式输出；工具调用与推理是折叠卡片。点「停止」会中止当前回合；回合运行中，「插话」把一条消息送进正在运行的回合。点击浮层外部不会关闭它；`×` 才会。
 - **会话**：每个 cell 可以有多个会话，可切换、重命名和删除。会话是记忆，不是软件状态——切换不会改变源码。
-- **设置**：设置 tab 从本机模型目录选择 provider/model，并编辑 profile（思考强度、base URL、温度、最大输出 token）。字段按它们写入的文件分组：这个 cell、这个浏览器、这台主机。默认值在文件夹之外：`~/.config/softlet/models.json` + `settings.json`；`config.json` 只放完整的 pin。密钥留在文件夹之外。
+- **设置**：设置 tab 从本机模型目录选择 provider/model，并编辑 profile（思考强度、base URL、温度、最大输出 token）。字段按它们写入的文件分组：本 cell（`config.json`，含写成本机默认的 `settings.json` 一行）、这个浏览器（外观）、这个进程（宿主）。默认值在文件夹之外：`~/.config/softlet/models.json` + `settings.json`；`config.json` 只放完整的 pin。密钥留在文件夹之外。
 - **编辑**：agent 工具作用于整个 cell。写入立即生效；没有候选、没有审批、没有回滚。`apply` 重建产物，页面提示刷新——何时让变更可见由 agent 决定，而不是文件监听器。
 
 ## 能力

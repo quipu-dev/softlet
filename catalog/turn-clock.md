@@ -12,6 +12,6 @@ description: 回合运行中在过程行下方显示模型已工作时长，结�
 - 小于一分钟显示 `12s`，超过一分钟显示 `1m05s`，超过一小时显示 `1h01m05s`；整秒计数，不跳小数。
 - 过程行折叠时提示仍在；`prefers-reduced-motion` 下圆点不闪。
 
-验证：`pnpm test -- transcript`。
+验证：`pnpm test transcript`。
 
 迁移注意：提示依赖 `startedAt` 的起点与 `working` 的确认信号；只搬组件不搬这两个来源，计时会缺失或从错误时刻开始。

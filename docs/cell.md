@@ -17,7 +17,7 @@
   start.js         # 启动器：依赖 → 重建 → 执行入口
   .softlet/        # 运行痕迹：run.json（pid/端口/状态）、run.log
   docs/            # 契约与决策记录
-  tools/           # 造 cell 的手势（cell:new / cell:check / cell:detach / smoke / walkthrough）
+  tools/           # 造 cell 与验证的手势（见 package.json#scripts）
   tests/           # 跨包集成、工具与端到端测试（分层见 tests/README.md）
   .git/            # 可选；默认由 cell:new 初始化
 ```
@@ -75,7 +75,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 3. 执行 `runtime.entry`；
 4. 写运行痕迹（pid、端口、启动时间）。
 
-入口退出后启动器跟着退出；软件不再通过退出请求重启——`apply` 在同一个进程里热替换全部可变代码，详见 [`docs/hot-reload.md`](hot-reload.md)。
+入口退出后启动器跟着退出；软件不通过退出请求重启——`apply` 在同一个进程里热替换全部可变代码，详见 [`docs/hot-reload.md`](hot-reload.md)。
 
 主代与子代使用同一个启动器；启动器是纯 ESM、只用 `node:` 内置模块，小到可以由外部整个重写。
 
@@ -96,11 +96,11 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 ## 提示词与上下文块
 
 系统提示词只放**元规则**，并在会话首次运行时冻结成一条 `session/prompt` 记录：之后每轮原样重发。
-它只有两段：
+它由开头一句角色说明和两段带标签的规则组成：
 
 | 段 | 内容 |
 |---|---|
-| `<context_blocks>` | 怎么读上下文里的命名块（`<softlet:…>`）、同名块以最后一份为准、用户当前这句话高于任何块 |
+| `<context_blocks>` | 怎么读上下文里的命名块：`cell_identity` / `project_instructions` / `tool_catalog` / `update` / `event` / `interjection` 的含义，只有独占一行的开闭标签才算边界，同名块以最后一份为准，用户当前这句话高于任何块 |
 | `<rules>` | 通用工作规矩（只改要求的、源码是当前状态、改完用 apply 重建并热替换、密钥不进文件夹……） |
 
 它不提 cell 名字、根目录、工具或 `AGENTS.md`，所以同一构建的两个 cell 冻结出逐字节相同的提示词。
@@ -164,10 +164,10 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `GET /health`：还活着吗，以及 `id`（UUID v4）、名字、模型、`provider`、`baseURL`、`modelSource`（cell/machine/code）、密钥状态与变量名、`revision`、`running`（当前 session）、`runningSessions`、`turns` 与 `bootId`（每次进程启动不同，页面据此判定“换了一代”）；
 - `GET /api/contract`：这个 cell 的接口事实（`format` 契约格式 id、`cell.id`/`cell.name`、端点、事件、游标、限制、错误码）；它属于这个软件，不是平台协议；
 - `POST /api/chat` + SSE：对话；body 可带 `session`，缺省落到当前 session；同一 session 已有回合时 409 `session_busy`（这时想说话用 `/api/steer`），不同 session 可以同时运行；
-- `GET /api/history` / `/api/sessions`、`POST /api/sessions/{select,delete,rename}`：会话；history 带 `hasMore`/`nextCursor`，当前始终返回完整日志（`hasMore: false`、`nextCursor: null`），不静默截断；
+- `GET /api/history` / `/api/sessions`、`POST /api/sessions`（新建，可带 `title`）、`POST /api/sessions/{select,delete,rename}`：会话；history 带 `hasMore`/`nextCursor`，当前始终返回完整日志（`hasMore: false`、`nextCursor: null`），不静默截断；
 - `GET /api/jobs`：宿主级后台任务名册与 `foregroundSeconds`（shell 转后台的预算）；`GET /api/jobs/output?id=&offset=` 读日志尾部或指定偏移；`POST /api/jobs/stop`、`POST /api/jobs/clear` 停止与清空已结束任务；
 - `GET /api/catalog`：`models.json` 的 provider/model 目录、每个 provider 的密钥状态（不含值）与机器默认；
-- `GET /api/config`：外壳渲染设置 tab 需要的 `id`、名字、模型 profile、`modelSource`、密钥状态（`status/name/source`）、机器默认、`error`、`port`（`config.json` 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）。冻结的元规则只作为会话里的 `session/prompt` 记录存在，不再经接口回报（ADR-AR9DRZFD）；
+- `GET /api/config`：外壳渲染设置 tab 需要的 `id`、名字、模型 profile、`modelSource`、密钥状态（`status/name/source`）、机器默认、`error`、`port`（`config.json` 里 pin 的值）、`actualPort`（当前在听的端口）、`contextWindow`（声明式，未声明就不给占用率）。冻结的元规则只作为会话里的 `session/prompt` 记录存在，不经接口回报（ADR-AR9DRZFD）；
 - `PUT /api/model`：校验并写回 `config.json` 的完整 `model` pin；下一轮对话生效。设置页的「图片输入」写的是 `inputModalities`，缺省视为 `["text", "image"]`；
 - `DELETE /api/model`：删掉 pin，恢复跟随机器默认；
 - `PUT /api/defaults`：校验并写回 `<home>/.config/softlet/settings.json` 的 provider/model/thinkingLevel；影响所有未 pin 的 cell；
@@ -194,7 +194,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 「继续」，用户停掉的回合宿主不自动续跑。进程被杀或崩溃留下的未闭合回合，下次启动补一条
 `turn/interrupt` 并自动续跑；所有 open 回合都会恢复，不设全局并发上限、不排队。`apply` 热替换
 时正在运行的回合也被交接：旧生成写 `turn/end {status:"interrupted", reason:"reload"}`，新生成立刻用新代码
-继续同一回合，不占崩溃预算。崩溃的自动续跑每回合最多 2 次；`POST /api/sessions/resume` 不设上限。续跑时未写完的正文是最后一条 assistant 消息，续跑时未写完的正文是最后一条 assistant 消息，
+继续同一回合，不占崩溃预算。崩溃的自动续跑每回合最多 2 次；`POST /api/sessions/resume` 不设上限。续跑时未写完的正文是最后一条 assistant 消息，
 后面跟一条 `role: "user"` 的运行时通知，通知会说明中断原因（热替换 / 崩溃 / 用户停止 /
 达到上限）以及是续写半截还是继续回合，原 prompt 不重发。未配对的工具调用补一条「结果未知」的工具结果，恢复因此是**至多
 一次**（ADR-DNN72HSH 无事务），不承诺恰好一次。
@@ -209,10 +209,10 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 仍不进入记录流，也不是过程区的边界。成为**过程区的边界**要等一个请求真的把它带走：宿主随这次请求发
 `steer` 事件，页面按 `seq` 把气泡插到当前末尾，之后的输出开一个新块（之前的过程行留在原块里，表头
 只写「继续」，状态点、时长、步数、工具名只有第一个块有）；`history` 也把已读插话放在首次列出它的
-`turn/request` 位置。页面不再从思考、工具、上下文或正文事件的形状推断读到。没有任何请求读它
+`turn/request` 位置。页面不从思考、工具、上下文或正文事件的形状推断读到。没有任何请求读它
 （模型正在写、写完了就结束）时它不劈开，运行中留在等待态，回合结束后显示在该回合**答案之后**、
 标「插话 · 本轮未读到」（ADR-B3JT3QGH、ADR-CXHWE4YC）。409 表示回合已经结束，这句话自动改投
-`/api/chat`，成为新回合的第一句；拒绝标「未送达」，连接断标「未确认」，只有失败的那条挂「重发」，
+`/api/chat`，成为新回合的第一句；拒绝标「未送达」，连接断标「未确认」，失败或未确认的最后一条挂「重发」，
 重发前先按日志对账。
 
 **回复的渲染**：assistant 气泡按 GFM 渲染 markdown（raw HTML 保持文本，链接新开页），带完成时间
@@ -253,7 +253,8 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 
 源不是 git 仓库时退回原来的黑名单。`pnpm install`、首次构建和启动都交给使用者按顺序执行，
 缺依赖时 `node start.js` 会明确报错。完整验收用 `pnpm cell:check <dir>`。`pnpm cell:detach <dir>` 用同一个
-复制集合把 cell 搬到别处、遮住仓库路径、重建并启动，证明它脱离仓库也能活。子代与主代是同一个
+复制集合把 cell 搬到别处、遮住仓库路径、重建并启动，证明它脱离仓库也能活；它额外保留 `node_modules`
+（唯一例外），以便不重装就启动（ADR-DSX5WM23）。子代与主代是同一个
 契约下的两个 cell。
 
 写坏子代之后只有一条修复路径：外部读它的源码改好（或 `git checkout -- <file>` 回到基线），

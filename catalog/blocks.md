@@ -17,4 +17,4 @@ description: 过程块（回合 / 思考 / 工具）展开时表头吸顶，点�
 - 块在列表末尾、下方内容不足一屏时夹到最大滚动位置：此时表头会往下让一点，这是内容长度决定的上限，不是回归。
 - 可折叠的行头一律 `cursor: pointer`，收起态也是：连续点击时不靠 hover 变色才看得出可点。
 
-验证：`pnpm test -- scroll sticky`。
+验证：`pnpm test scroll sticky`。

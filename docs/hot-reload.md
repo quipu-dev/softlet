@@ -1,7 +1,7 @@
 # 热替换与热更新
 
 这个 cell 的设计目标是：模型调一次 `apply`，然后**进程不退出、端口不变**，路由、工具、
-runner、kernel、planner 和页面产物全部换新。`restart` 工具与 `POST /api/restart` 已不存在。
+runner、kernel、planner 和页面产物全部换新。只提供 `apply`：没有 `restart` 工具或 `POST /api/restart`。
 页面刷新仍然是显式操作：`apply` 只让 revision 加一，浮层提示「界面已更新」，由读者决定何时刷新。
 
 ## 结构
@@ -49,7 +49,7 @@ runner、kernel、planner 和页面产物全部换新。`restart` 工具与 `POS
 - **配置与密钥**：`PUT /api/model`、`PUT /api/defaults`、`DELETE /api/model` 在进程内重解析；每轮对话前重读密钥与 `config.json`。
   修改 `<home>/.config/softlet/*` 不需要任何操作，下一轮生效。
 - **AGENTS.md**：下一轮请求前比对摘要，追加 `project_instructions` 更新块，不重载提示词。
-- **端口**：`PUT /api/port` 先在目标端口起新监听，成功后再关闭旧监听并原子写回 `config.json`；失败保留旧监听。
+- **端口**：`PUT /api/port` 先原子写回 `config.json` 的 `port`，再在目标端口起新监听；切换成功才关闭旧监听，失败回滚配置并保留旧监听。
 - **后台任务**：热换成新生成不触碰 `JobService` 与已启动的进程组。
 - **页面产物**：`dist/cell-host/shell/` 随构建替换，`GET /` 从活 `dist/` 读取；旧页面继续可用直到读者刷新。
 
@@ -72,6 +72,6 @@ runner、kernel、planner 和页面产物全部换新。`restart` 工具与 `POS
 
 ## 验证
 
-- `pnpm test -- hot`：相关单元测试。
-- `pnpm test:e2e tests/e2e/hot-reload.e2e.ts`：真实启动层上的热换、失败回滚、回合交接与端口热切换。
+- `pnpm test packages/cell-host/src/turn.test.ts packages/cell-host/src/resume-notice.test.ts packages/cell-host/src/contract.test.ts`：续跑计数、交接通知与契约事实。
+- `pnpm test:e2e tests/e2e/hot-reload.e2e.ts tests/e2e/hot-reload-turn.e2e.ts`：真实启动层上的热换、失败回滚、回合交接与端口热切换。
 - `pnpm probe` / `pnpm probe --ui`：真实 cell 的 apply 与页面刷新提示。

@@ -1,15 +1,16 @@
 ---
-description: 按回合统计 token 与费用，浮层显示累计用量
+description: 按模型调用累计 token、缓存与上下文占用，浮层底栏显示会话用量
 ---
 
 # usage
 
 入口：`packages/shell/src/usage.ts`、`packages/shell/src/UsageBar.tsx`；桶由内核保留（ADR-JXRYZZRX）。
 
-- 每轮把 provider 返回的用量累加；页面在浮层显示本轮与累计。
-- 没有声明 `contextWindow` 时不给占用率；不按年龄裁剪历史。
-- 用量是观测，不是配额；预算与熔断属于成本边界，不是判官。
+- 每个模型调用写一条 `usage` 记录（provider 未报告时标记 `estimated`）；页面按会话把所有调用累加。
+- 浮层底栏显示最新请求的上下文占用、缓存命中率与会话总用量；明细展开分别为会话用量、未缓存输入、缓存命中读取、缓存写入、输出（含思考）、模型调用次数与估算次数。
+- 没有声明 `contextWindow` 时不给占用率，只显示最新请求的 token 数；不按年龄裁剪历史。
+- 用量是观测，不是配额，不计算费用；预算与熔断属于成本边界，不是判官。
 
-验证：`pnpm test -- usage`。
+验证：`pnpm test usage`。
 
 迁移注意：内核的 usage 桶可以原样保留；删掉 UI 不会影响对话，只影响可见性。

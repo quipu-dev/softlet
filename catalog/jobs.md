@@ -14,7 +14,7 @@ description: 宿主级后台任务：长命令不阻塞回合，可跨回合等�
 - 完整日志在 `.softlet/jobs/`；任务归宿主，跨回合存在，热替换不结束它，宿主进程退出时结束。
 - 模型要结果用 `job wait`，不要 `sleep` 轮询。
 
-验证：`pnpm test -- jobs`。
+验证：`pnpm test jobs`。
 
 迁移注意：宿主必须有任务注册表与前台转后台的预算；只搬 UI 不搬 `shell` 的转后台逻辑，任务 tab 会是空的。`label` 只活在内存名册里，不写会话记录。
 
@@ -26,4 +26,4 @@ description: 宿主级后台任务：长命令不阻塞回合，可跨回合等�
 - 不折叠（合并会让当次请求与下一回合的投影不一致，前缀缓存从合并点起失效一次）；并发上限 8 就是一次请求的事件上限。
 - 界面显示一行“后台任务已结束”。
 
-验证：`pnpm test -- jobs`、`pnpm test -- inbox`、`pnpm probe`（`job notice:` 开头的断言）。
+验证：`pnpm test jobs`、`pnpm test inbox`、`pnpm probe`（`job notice:` 开头的断言）。

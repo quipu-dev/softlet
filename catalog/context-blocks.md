@@ -23,6 +23,6 @@ description: 上下文块：会话装载身份、项目约定、工具目录，�
 - 块一发生就由 SSE 的 `context` 事件推到页面：**装载也算**（写在第一个请求之前，等回合结束才显示会让整个回合都看不见"上下文装载"那一块）。冻结的系统提示词也在这批里，且排在三个装载块**前面**（`title` 随事件带过来，历史投影里它同样在最上面）。装载行插在当前 prompt **之上**（`placeContextRow`），插话/更新按发生顺序追加；回合结束的 `loadHistory` 以日志为准。
 - 块在投影之前写入，所以装载它的那一轮就带着它；之后每一轮从日志投影，与其它消息一样。
 
-验证：`pnpm test -- blocks`、`pnpm test -- conversation`、`pnpm probe`（`blocks:` 开头的断言）。
+验证：`pnpm test blocks`、`pnpm test conversation`、`pnpm probe`（`blocks:` 开头的断言）。
 
 迁移注意：旧会话的 system 里还有旧段，块按“同名覆盖”接管；不要为此重写历史。

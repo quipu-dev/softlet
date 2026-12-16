@@ -24,6 +24,6 @@ description: 浮球用四段全弧显示工作、未读、任务与宿主状态
 
 视觉上的「闪一下蓝」是两个默认行为，跟上面的拦截无关：触摸点击的高亮（`-webkit-tap-highlight-color`，在 `.cell-layer` 上设为透明）与 tap 之后残留的 `:hover`（`.cell-ball` 的 hover 背景包在 `@media (hover: hover)` 里）。改样式时别把这两条去掉。
 
-验证：`pnpm test -- ball`；手机端按上面的触摸序列检查一次。
+验证：`pnpm test ball`；手机端按上面的触摸序列检查一次。
 
 迁移注意：外圈是 SVG 四段扇区，球心图标由 `HostStatus` 决定，上下文读数来自 `contextReadout`；只搬 CSS 不搬 `CellShell` 的状态推导，球会空着。
