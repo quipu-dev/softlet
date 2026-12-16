@@ -125,11 +125,24 @@ export async function hotUpdate(fetchAssets: () => Promise<UiAssets>): Promise<U
     return "reload";
   }
   if (mode === "none") return "none";
+  const entry = next.entry;
+  if (entry === undefined) return "none";
+  // A stylesheet-only change leaves the page code alone: swapping the links is
+  // the whole update, and an already-mounted App keeps its in-memory state.
+  const codeChanged = entry !== host.assets.entry;
   const previous = [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')];
   const prepared = await Promise.all((next.css ?? []).map((href) => prepareStyle(href)));
   try {
-    // A content hash in the chunk name makes this a new URL, hence a new module.
-    await import(/* @vite-ignore */ `${next.entry}`);
+    if (codeChanged) {
+      // A content hash in the chunk name makes this a new URL, hence a new module —
+      // except when the hash repeats (an edit reverted, a build rolled back): the
+      // browser maps ES modules by URL, so a URL this document already evaluated
+      // returns the old module without running `mountPage` again. The per-update
+      // query keeps the entry a fresh instance every time; the vendor chunk keeps
+      // its plain URL, so React stays the same instance.
+      const bust = `v=${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      await import(/* @vite-ignore */ `${entry}${entry.includes("?") ? "&" : "?"}${bust}`);
+    }
   } catch (error) {
     for (const link of prepared) link.remove();
     throw error;
