@@ -3,7 +3,8 @@ import {
   backgroundReceiptOf,
   formatElapsed,
   toolTitle,
-  turnLabelParts,
+  turnLabelEntries,
+  type TurnLabelPart,
   type ProcessRow,
   type ToolRow,
   type Turn
@@ -215,11 +216,14 @@ function ProcessBlock({
   const open = processBlockOpen(turn, choice);
   const anchor = useCollapseAnchor(open);
 
-  const labelParts = first
+  const labelParts: TurnLabelPart[] = first
     ? turn.loadOnly
-      ? ["上下文装载", `${rows.length} 块`]
-      : turnLabelParts(turn)
-    : ["继续"];
+      ? [
+          { text: "上下文装载", kind: "state" },
+          { text: `${rows.length} 块`, kind: "steps" }
+        ]
+      : turnLabelEntries(turn)
+    : [{ text: "继续", kind: "state" }];
 
   return (
     <div className="turn-process" data-open={open || undefined} data-status={turn.status}>
@@ -242,8 +246,8 @@ function ProcessBlock({
         ) : null}
         <span className="turn-label">
           {labelParts.map((part, index) => (
-            <span className="turn-label-part" key={`${part}-${index}`}>
-              {part}
+            <span className="turn-label-part" data-kind={part.kind} key={`${part.text}-${index}`}>
+              {part.text}
             </span>
           ))}
         </span>

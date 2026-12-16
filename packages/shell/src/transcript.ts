@@ -594,8 +594,14 @@ export function turnLabel(turn: Turn): string {
   return turnLabelParts(turn).join(" · ");
 }
 
+/** What a header part says and how important it is: tools shrink first. */
+export type TurnLabelPart = {
+  text: string;
+  kind: "state" | "duration" | "steps" | "tools";
+};
+
 /** The same facts as separate parts, so the view can draw the separators as layout. */
-export function turnLabelParts(turn: Turn): string[] {
+export function turnLabelEntries(turn: Turn): TurnLabelPart[] {
   const state =
     turn.status === "running"
       ? "正在执行"
@@ -612,11 +618,16 @@ export function turnLabelParts(turn: Turn): string[] {
           : turn.status === "failed"
             ? "未完成"
             : "已完成";
-  const parts = [state];
+  const parts: TurnLabelPart[] = [{ text: state, kind: "state" }];
   const duration =
     turn.startedAt === undefined || turn.endedAt === undefined ? undefined : formatDuration(Math.max(0, turn.endedAt - turn.startedAt));
-  if (duration !== undefined && turn.status !== "running") parts.push(duration);
-  if (turn.steps > 0) parts.push(`${turn.steps} 步`);
-  if (turn.tools.length > 0) parts.push(`${turn.tools.map(toolTitle).join("、")}`);
+  if (duration !== undefined && turn.status !== "running") parts.push({ text: duration, kind: "duration" });
+  if (turn.steps > 0) parts.push({ text: `${turn.steps} 步`, kind: "steps" });
+  if (turn.tools.length > 0) parts.push({ text: `${turn.tools.map(toolTitle).join("、")}`, kind: "tools" });
   return parts;
+}
+
+/** The header parts as plain strings; `turnLabelEntries` carries their weights. */
+export function turnLabelParts(turn: Turn): string[] {
+  return turnLabelEntries(turn).map((part) => part.text);
 }

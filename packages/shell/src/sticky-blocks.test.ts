@@ -44,4 +44,11 @@ describe("pinned block headers", () => {
     expect(declarations(".messages")).toContain("padding: 0 14px 14px");
     expect(declarations(".messages > :first-child")).toContain("margin-top: 14px");
   });
+
+  it("shrinks the tool list before the turn state, duration or step count", () => {
+    expect(declarations(".turn-label-part")).toContain("flex: none");
+    expect(declarations('.turn-label-part[data-kind="tools"]')).toEqual(
+      expect.arrayContaining(["flex: 0 1 auto", "min-width: 0", "overflow: hidden", "text-overflow: ellipsis"])
+    );
+  });
 });

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Item } from "./types.js";
-import { answersOfTurn, backgroundReceiptOf, formatDuration, formatElapsed, groupTurns, latestCompletedParagraphFirstLine, placeContextRow, reasoningText, rowsOfTurn, saidsOfTurn, thinkingSummary, toolSummary, turnLabel, turnLabelParts } from "./transcript.js";
+import { answersOfTurn, backgroundReceiptOf, formatDuration, formatElapsed, groupTurns, latestCompletedParagraphFirstLine, placeContextRow, reasoningText, rowsOfTurn, saidsOfTurn, thinkingSummary, toolSummary, turnLabel, turnLabelEntries, turnLabelParts } from "./transcript.js";
 
 describe("reasoning text", () => {
   it("drops the signature block the model may prefix", () => {
@@ -462,5 +462,24 @@ describe("turn label parts", () => {
     const parts = turnLabelParts(turn as never);
     expect(parts).toEqual(["已完成", "4.0s", "2 步", "读取"]);
     expect(parts.join(" | ")).not.toContain(" · ");
+  });
+
+  it("marks the tool list as the part that shrinks first", () => {
+    const turn = {
+      index: 0,
+      status: "done" as const,
+      startedAt: 0,
+      endedAt: 4_000,
+      steps: 96,
+      tools: ["shell", "edit", "write"],
+      pieces: [],
+      unread: []
+    };
+    expect(turnLabelEntries(turn as never)).toEqual([
+      { text: "已完成", kind: "state" },
+      { text: "4.0s", kind: "duration" },
+      { text: "96 步", kind: "steps" },
+      { text: "命令、编辑、写入", kind: "tools" }
+    ]);
   });
 });
