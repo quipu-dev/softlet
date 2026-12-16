@@ -112,6 +112,8 @@ export class CellRunner {
        * calling it a reader's stop.
        */
       interruptedReason?: () => "user" | "restart" | "reload";
+      /** Called once when an apply observation says the generation swapped. */
+      abortForHandoff?: () => void;
     }
   ): Promise<CellRunResult> {
     const apiKey = this.#apiKey;
@@ -400,6 +402,20 @@ export class CellRunner {
               ...(actionId === undefined ? {} : { toolCallId: actionId }),
               ...(picture === undefined ? {} : { image: picture.image, sourcePath: picture.sourcePath })
             });
+            // A successful apply swapped the generation. Record the tool
+            // message the planner would write on its next request (this step
+            // stops before that request), then abort at this exact boundary so
+            // the old runner spends no extra model call; the host continues
+            // the turn in the new generation with the tool result in history.
+            if (name === "apply" && ok && preview.includes('"reloaded":true')) {
+              const callId = providerCallId(session, name) ?? actionId;
+              session.append("message/tool", {
+                name,
+                text: preview,
+                ...(callId === undefined ? {} : { toolCallId: callId })
+              });
+              options.abortForHandoff?.();
+            }
             break;
           }
           case "token_usage": {
@@ -482,16 +498,18 @@ export class CellRunner {
     if (result.status !== "completed") {
       // Failures and aborts are visible in `.softlet/run.log`, not only in the browser.
       console.warn(`[cell] turn ${stopped ? "stopped" : "failed"}: ${error ?? result.status}`);
-      session.append("message/notice", {
-        text:
-          interrupted === "reload"
-            ? "这一轮因代码热替换结束；新代码会从断开处继续。"
-            : interrupted === "restart"
+      // A reload handoff's continuation notice is written by the next
+      // generation; writing a second one here would duplicate the same fact.
+      if (interrupted !== "reload") {
+        session.append("message/notice", {
+          text:
+            interrupted === "restart"
               ? "这一轮因重启结束；新进程会从断开处继续。"
               : stopped
-              ? `这一轮已停止：${error ?? "stopped"}`
-              : `这一轮未完成：${error ?? result.status}`
-      });
+                ? `这一轮已停止：${error ?? "stopped"}`
+                : `这一轮未完成：${error ?? result.status}`
+        });
+      }
     }
     emit({ type: "done", status: result.status, text: answer });
     // Close the turn last, after every message and notice it owns. A stopped
@@ -557,6 +575,31 @@ function imageOf(
   if (image === undefined) return undefined;
   const record = result as Record<string, unknown>;
   return { image, ...(typeof record.path === "string" ? { sourcePath: record.path } : {}) };
+}
+
+/**
+ * The provider's tool-call id for the latest assistant call with this name.
+ * The planner maps kernel action ids back to provider ids only when it next
+ * plans; on a reload handoff the persisted tool message has to pair with the
+ * assistant message that is already in the log.
+ */
+function providerCallId(session: SessionFile, name: string): string | undefined {
+  const records = session.records();
+  for (let index = records.length - 1; index >= 0; index -= 1) {
+    const record = records[index];
+    if (record === undefined) continue;
+    if (record.type === "turn/start") return undefined;
+    if (record.type !== "message/assistant") continue;
+    const toolCalls = record.data.toolCalls;
+    if (!Array.isArray(toolCalls)) continue;
+    for (let at = toolCalls.length - 1; at >= 0; at -= 1) {
+      const call = toolCalls[at];
+      if (call === null || typeof call !== "object" || Array.isArray(call)) continue;
+      const entry = call as Record<string, unknown>;
+      if (entry.name === name && typeof entry.id === "string") return entry.id;
+    }
+  }
+  return undefined;
 }
 
 function previewOf(observation: Record<string, unknown>): string {

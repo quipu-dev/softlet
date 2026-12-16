@@ -10,6 +10,7 @@
 - 开子 cell 时不要复制父代的 `config.json`，也不要给子代写 `model`；让它跟随本机默认（见 `machines/`），否则子代可能被悄悄 pin 到官方端点。
 - 子代是 peer：`cell:new` 复制出独立的一份，身份由它自己的 `agent.json` 决定，初始提交是它的基线；修复在外部改源码，或用 `git checkout -- <file>` 回到基线。
 - 能力变化与 `catalog/` 同一次提交：增加、删除或修改能力时，同时新增、删除或修改对应条目；格式见 `catalog/README.md`。
+- 改完 `packages/` 要用 `apply` 才会进入正在运行的 cell（包括让自己下一步用上新工具）；`pnpm build` / `pnpm test` / `pnpm probe` 只是离线验证，不替换活的服务。
 - 改核心会话流程（`runner.ts`、`conversation.ts`、chat 路由）前先读 ADR-X8944PNQ：顺序固定、只增不改、不重启验证（`probe` / `loop:replay` / `test:e2e` / 副 cell），改前提交并备份 `data/`。
 - 迁移能力前读 `docs/horizontal-migration.md`。
 

@@ -16,6 +16,12 @@ export type ApplyResult = {
   generation?: number;
   /** True when a new generation is now serving requests. */
   reloaded?: boolean;
+  /** The tools the new generation offers; present when reloaded. */
+  tools?: string[];
+  /** Tools the reload added to the model's request schemas. */
+  addedTools?: string[];
+  /** Tools the reload removed from the model's request schemas. */
+  removedTools?: string[];
 };
 
 export type ActiveTurn = {
@@ -49,6 +55,8 @@ export type SharedState = {
   jobSettled?: (job: unknown) => void;
   /** Continue turns an apply handed off to the generation that just took over. */
   adoptTurns?: (turns: Array<{ session: string; turnId: string }>) => Promise<void>;
+  /** Tool names declared by the generation now serving; read by apply results. */
+  toolNames?: string[];
 };
 
 export type BootApi = {

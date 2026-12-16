@@ -75,6 +75,7 @@ export async function createHost(shared: SharedState, boot: BootApi): Promise<Ho
 // The launcher exports this; `pnpm dev` runs from the cell root, which is the
 // same thing.
 const CELL_ROOT = process.env.SOFTLET_CELL_ROOT ?? process.cwd();
+shared.toolNames = [...CELL_TOOL_NAMES];
 const manifestPath = join(CELL_ROOT, "agent.json");
 let manifest: CellManifest = readManifest(manifestPath);
 /** Identity is immutable; `manifest.name` is a label. */
@@ -272,23 +273,36 @@ async function applyAndHandoff(): Promise<ApplyResult> {
   const active = [...shared.turns.entries()]
     .filter(([, turn]) => (turn.generation ?? -1) !== shared.generation)
     .map(([session, turn]) => ({ session, turnId: turn.turnId }));
-  if (active.length === 0) return result;
-  for (const ref of active) {
-    const turn = shared.turns.get(ref.session);
-    if (turn === undefined || turn.turnId !== ref.turnId) continue;
-    turn.handoff = true;
-    setTimeout(() => {
-      try {
-        turn.controller.abort();
-      } catch {
-        // already settled
-      }
-    }, 0);
+  if (active.length > 0) {
+    for (const ref of active) {
+      const turn = shared.turns.get(ref.session);
+      if (turn === undefined || turn.turnId !== ref.turnId) continue;
+      turn.handoff = true;
+      setTimeout(() => {
+        try {
+          turn.controller.abort();
+        } catch {
+          // already settled
+        }
+      }, 0);
+    }
+    void shared.adoptTurns?.(active).catch((error: unknown) => {
+      console.warn(`[cell] resume after reload failed: ${error instanceof Error ? error.message : String(error)}`);
+    });
   }
-  void shared.adoptTurns?.(active).catch((error: unknown) => {
-    console.warn(`[cell] resume after reload failed: ${error instanceof Error ? error.message : String(error)}`);
-  });
-  return result;
+  // Facts the model needs next: which tools the new request schemas carry, and
+  // what moved relative to the generation that was serving.
+  const before = new Set<string>(CELL_TOOL_NAMES);
+  const next = shared.toolNames ?? [...CELL_TOOL_NAMES];
+  const after = new Set(next);
+  const addedTools = next.filter((name) => !before.has(name));
+  const removedTools = [...before].filter((name) => !after.has(name));
+  return {
+    ...result,
+    tools: next,
+    ...(addedTools.length === 0 ? {} : { addedTools }),
+    ...(removedTools.length === 0 ? {} : { removedTools })
+  };
 }
 
 let runner = new CellRunner({
@@ -399,6 +413,7 @@ async function resumeTurn(file: SessionFile, turn: TurnState, mode: ResumeMode):
       turnId: turn.turnId,
       inbox: inboxOf(file),
       interruptedReason: () => (turns.get(file.id)?.handoff === true ? "reload" : "user"),
+      abortForHandoff: () => controller.abort(),
       resume: {
         turnId: turn.turnId,
         attempt: turn.attempts + 1,
@@ -694,7 +709,8 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
       images,
       turnId,
       inbox: inboxOf(target),
-      interruptedReason: () => (turns.get(target.id)?.handoff === true ? "reload" : "user")
+      interruptedReason: () => (turns.get(target.id)?.handoff === true ? "reload" : "user"),
+      abortForHandoff: () => controller.abort()
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

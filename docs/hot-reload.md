@@ -29,10 +29,11 @@ runner、kernel、planner 和页面产物全部换新。`restart` 工具与 `POS
    失败时删除新快照、旧生成保持不变，`/api/apply` 返回 `{ok:false, log}`。
 5. 成功则把请求处理器原子切到新生成，`shared.generation` 与 `shared.revision` 递增。
 6. 快照外的旧生成仍在内存里：调用 `apply` 的宿主在 `boot.apply()` 返回后给活动回合（按创建时的 generation 过滤，只交接旧生成的回合）
-   打上 `handoff` 标记并 `abort` 它的控制器，旧生成写 `turn/interrupt {reason:"reload"}` 与 `turn/end {status:"interrupted"}` 并退出；
+   打上 `handoff` 标记并 `abort` 它的控制器；旧生成在 `apply` 观察记录的边界上中止，写 `turn/end {status:"interrupted", reason:"reload"}` 并退出，不再多发一次模型请求；
    新生成创建时把自己的 `adoptTurns` 放到共享状态上，等旧回合从活动表移除后以 `mode:"reload"` 继续同一回合，
    后续模型请求直接带新工具和新代码。页面发起的 `POST /api/apply` 走同一个函数。
-7. `revision` 变化由 `/health` 暴露；页面只是提示「界面已更新，刷新后生效」。
+7. `revision` 变化由 `/health` 暴露；页面只是提示「界面已更新，刷新后生效」。`apply` 的结果带回新生成的 `tools` 与相对旧生成的 `addedTools` / `removedTools`，
+   让模型下一步就知道新工具已经在请求 schema 里。
 
 ## 新增一个工具
 

@@ -54,11 +54,12 @@ export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: s
     ]
   },
   apply: {
-    snippet: "重建产物并热替换正在运行的服务；返回构建日志。改完 packages/ 后调用；构建失败时旧产物继续服务。页面刷新是显式操作。",
+    snippet: "重建产物并热替换正在运行的服务（必须调用它，改动的源码才会在活的 cell 生效）；返回构建日志、新的工具清单与工具增减。改完 packages/ 后调用；构建失败时旧产物继续服务。页面刷新是显式操作。",
     guidelines: [
-      "改完一批源码再调用 apply，它会把构建错误原样返回；失败时旧产物继续服务。",
-      "apply 构建成功后立即热替换服务端（路由、工具、内核、planner 都是新代码），不需要重启；运行中的回合被交接给新代码继续，下一步即可用新工具。",
-      "新增或删除工具只需改 CELL_TOOL_NAMES/TOOL_PROMPTS 并 apply，下一次模型请求就会带上新工具目录。",
+      "改完 packages/ 后调用 apply；shell 里的 pnpm build / pnpm test / pnpm probe 只是离线验证，不会更新正在运行的服务，也不会把新工具加进你的工具清单。",
+      "新增或修改工具/路由后先 apply：当前回合被交接给新代码继续，下一步就能直接调用新工具，再去做测试验证。",
+      "apply 构建成功后立即热替换服务端（路由、工具、内核、planner 都是新代码），不需要重启；结果里的 addedTools/removedTools/tools 就是新请求里的工具事实。",
+      "apply 失败时会把构建错误原样返回，旧产物继续服务；修好再 apply。",
       "页面上的界面产物也在 apply 时更新，但页面不会自动刷新；浮层会提示刷新，由读者决定。",
       "apply 串行执行：另一个构建在进行时，它会等前一个结束。"
     ]
@@ -282,7 +283,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
 
   registry.register({
     name: "apply",
-    description: "重建产物并热替换正在运行的服务；返回构建日志。改完 packages/ 后调用；构建失败时旧产物继续服务。",
+    description: "重建产物并热替换正在运行的服务（只跑 pnpm build/test 不会更新活的服务）；返回构建日志、新的工具清单与工具增减。改完 packages/ 后调用；构建失败时旧产物继续服务。页面刷新是显式操作。",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
     sideEffectLevel: "write",
     requiredScopes: [],
