@@ -135,11 +135,8 @@ export function CellShell(props: CellShellProps) {
   const [open, setOpen] = useState(readOpen);
   const [tab, setTab] = useState<ShellTab>(readTab);
   const [focusJob, setFocusJob] = useState<string | undefined>(undefined);
-  const [mounted, setMounted] = useState(false);
   const viewport = useViewport();
   const dock = useDock(useCallback(() => setOpen((current) => !current), []));
-
-  useEffect(() => setMounted(true), []);
 
   useEffect(() => write(sessionStorage, STORAGE.open, String(open)), [open]);
   useEffect(() => write(sessionStorage, STORAGE.tab, tab), [tab]);
@@ -196,8 +193,9 @@ export function CellShell(props: CellShellProps) {
     return titles;
   }, [props.sessions.sessions]);
 
-  if (!mounted) return null;
-
+  // The shell renders on the very first commit, not after an effect: a hot
+  // update remounts the tree, and a mount gate here would leave one painted
+  // frame with no floating layer at all.
   const panelStyle = dockStyle(dock.state, viewport);
   return createPortal(
     <div className="cell-layer" style={panelStyle}>

@@ -10,10 +10,12 @@
  * re-render instead of a reload.
  *
  * What survives a swap: everything in `sessionStorage` (draft, panel, tab,
- * dock, theme) and everything the host owns (sessions, transcript, jobs,
- * config — the fresh page refetches it). What does not survive: transient
- * DOM state (scroll offset, focus) and in-memory refs — which is why a turn
- * still streaming is a safe point the page waits for instead of interrupting.
+ * dock, theme), the last rendered page data (`page-cache.ts` seeds the new
+ * App so the floating shell and transcript render on its first commit instead
+ * of an empty frame), and everything the host owns. What does not survive:
+ * transient DOM state (scroll offset, focus) and in-memory refs — which is why
+ * a turn still streaming is a safe point the page waits for instead of
+ * interrupting.
  *
  * If the vendor chunk itself changed (a dependency upgrade), the new entry
  * would bundle a second React; `updateMode` answers `reload` and the page

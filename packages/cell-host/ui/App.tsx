@@ -39,6 +39,7 @@ import {
 import { applyTheme, readTheme, saveTheme } from "./theme.js";
 import { applyChatEvent } from "./live.js";
 import { hotUpdate, recordAssets } from "./hot.js";
+import { readPageCache, writePageCache } from "./page-cache.js";
 
 /** The names a block replacement added or removed, when the record carries them. */
 function changeOf(value: unknown): { change?: { added: string[]; removed: string[] } } {
@@ -167,34 +168,37 @@ function readAutoUpdate(): boolean {
 }
 
 export function App() {
-  const [config, setConfig] = useState<Config | undefined>(undefined);
+  // An in-place update remounts App with a new component type; the data the
+  // last page rendered is seeded back so the shell never paints empty first.
+  const cached = readPageCache();
+  const [config, setConfig] = useState<Config | undefined>(cached?.config);
   /** The document theme; the page owns it and the shell renders the control. */
   const [theme, setTheme] = useState<Theme>(readTheme);
-  const [catalog, setCatalog] = useState<Catalog | undefined>(undefined);
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [current, setCurrent] = useState("");
-  const [jobs, setJobs] = useState<JobSummary[]>([]);
-  const [jobForegroundSeconds, setJobForegroundSeconds] = useState(60);
-  const [items, setItems] = useState<Item[]>([]);
+  const [catalog, setCatalog] = useState<Catalog | undefined>(cached?.catalog);
+  const [sessions, setSessions] = useState<SessionSummary[]>(cached?.sessions ?? []);
+  const [current, setCurrent] = useState(cached?.current ?? "");
+  const [jobs, setJobs] = useState<JobSummary[]>(cached?.jobs ?? []);
+  const [jobForegroundSeconds, setJobForegroundSeconds] = useState(cached?.jobForegroundSeconds ?? 60);
+  const [items, setItems] = useState<Item[]>(cached?.items ?? []);
   /**
    * Sentences typed mid-turn that the host has not confirmed yet. They are on
    * screen as ordinary user bubbles but they are not in the transcript: only a
    * 202 turns one into a row, and that row is what splits the process area.
    * History never replaces this list, so a reload cannot lose them.
    */
-  const [outbox, setOutbox] = useState<OutboxItem[]>([]);
+  const [outbox, setOutbox] = useState<OutboxItem[]>(cached?.outbox ?? []);
   const outboxRef = useRef<OutboxItem[]>([]);
   /** Session-scoped seqs the host has already announced as carried by a request. */
   const readSeqsRef = useRef<Set<string>>(new Set());
   /** The session this page displays; never the host's mutable current pointer. */
-  const currentRef = useRef("");
+  const currentRef = useRef(current);
   const historySeq = useRef(0);
   const sessionsSeq = useRef(0);
   const streamingRef = useRef(false);
   /** What the host refused because the turn was over: it becomes a turn of its own. */
   const [fallback, setFallback] = useState<
     Array<{ text: string; images?: ToolImage[]; sessionId: string }>
-  >([]);
+  >(cached?.fallback ?? []);
   const [streaming, setStreaming] = useState(false);
   const [connected, setConnected] = useState(true);
   /**
@@ -203,7 +207,7 @@ export function App() {
    * a reload the turn may well still be going, and the transcript must not
    * close it before the host has been asked.
    */
-  const [running, setRunning] = useState<boolean | undefined>(undefined);
+  const [running, setRunning] = useState<boolean | undefined>(cached?.running);
   /** The open page is old: a new process (`restart`) or a newer build (`apply`). */
   const [stale, setStale] = useState<StaleReason | undefined>(undefined);
   /** A newer shell is on the host; it is swapped in place, not reloaded. */
@@ -217,6 +221,23 @@ export function App() {
   useEffect(() => {
     outboxRef.current = outbox;
   }, [outbox]);
+
+  // Keep the carry-over in step with what is on screen, so a hot remount
+  // starts from the same data instead of an empty shell.
+  useEffect(() => {
+    writePageCache({
+      ...(config === undefined ? {} : { config }),
+      ...(catalog === undefined ? {} : { catalog }),
+      sessions,
+      current,
+      jobs,
+      jobForegroundSeconds,
+      items,
+      ...(running === undefined ? {} : { running }),
+      outbox,
+      fallback
+    });
+  }, [config, catalog, sessions, current, jobs, jobForegroundSeconds, items, running, outbox, fallback]);
 
   useLayoutEffect(() => {
     applyTheme(theme);
