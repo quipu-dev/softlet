@@ -8,6 +8,7 @@
   --accent: #6ea8fe;
   --accent-fg: #0b0c0f;
   --warn: #f0a35e;
+  --danger: #ff6b6b;
   --ok: #63c48a;
   --shadow: 0 18px 50px rgb(0 0 0 / 0.32);
   /* The floating ball is its own flat instrument: four fixed ring sectors. */
@@ -30,6 +31,7 @@
   --accent: #2563eb;
   --accent-fg: #ffffff;
   --warn: #b45309;
+  --danger: #dc2626;
   --ok: #15803d;
   --shadow: 0 18px 50px rgb(0 0 0 / 0.16);
   --ball-surface: #ffffff;

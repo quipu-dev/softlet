@@ -1,8 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { writeClipboard } from "../clipboard.js";
-
-/** How long the outcome stays beside the button before it goes back to plain. */
-const FEEDBACK_MS = 1500;
 
 const LABEL = { idle: "复制", copied: "已复制", failed: "复制失败" } as const;
 
@@ -14,20 +11,13 @@ type State = keyof typeof LABEL;
  */
 export function CopyButton({ text }: { text: string }) {
   const [state, setState] = useState<State>("idle");
-  const timer = useRef<number | undefined>(undefined);
 
-  useEffect(
-    () => () => {
-      if (timer.current !== undefined) window.clearTimeout(timer.current);
-    },
-    []
-  );
+  // A new answer makes the old outcome stale.
+  useEffect(() => setState("idle"), [text]);
 
   const copy = async (): Promise<void> => {
     const ok = await writeClipboard(text);
     setState(ok ? "copied" : "failed");
-    if (timer.current !== undefined) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setState("idle"), FEEDBACK_MS);
   };
 
   return (
@@ -38,6 +28,8 @@ export function CopyButton({ text }: { text: string }) {
       aria-label={state === "idle" ? "复制这段回复" : LABEL[state]}
       aria-live="polite"
       onClick={() => void copy()}
+      onPointerLeave={() => setState("idle")}
+      onBlur={() => setState("idle")}
     >
       {LABEL[state]}
     </button>

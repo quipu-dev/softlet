@@ -3,18 +3,28 @@ import {
   backgroundReceiptOf,
   formatElapsed,
   toolTitle,
-  turnLabel,
+  turnLabelParts,
   type ProcessRow,
   type ToolRow,
   type Turn
 } from "../transcript.js";
 import { toolViewOf, type ToolSection } from "../tool-view.js";
 import { useCollapseAnchor } from "../hooks/useCollapseAnchor.js";
+import { useStoredOpen } from "../hooks/useStoredOpen.js";
 import { CopyButton } from "./CopyButton.js";
 import { Markdown } from "./Markdown.js";
 import { Row } from "./Row.js";
 
 const GLYPH = { running: "◌", ok: "✓", failed: "✗" } as const;
+
+/** One symbol family for a turn's state too: same glyphs as its rows. */
+const TURN_GLYPH: Record<string, string> = {
+  running: GLYPH.running,
+  pending: GLYPH.running,
+  stopped: GLYPH.failed,
+  failed: GLYPH.failed,
+  done: GLYPH.ok
+};
 
 /** Running turns stay open; a completed turn folds back to its summary line. */
 /** What the turn shows, grouped for rendering: process blocks, sentences, answers. */
@@ -50,12 +60,15 @@ function groupsOf(turn: Turn): Group[] {
 
 export function TurnView({
   turn,
+  viewKey,
   working = false,
   resumable,
   onResume,
   onOpenJob
 }: {
   turn: Turn;
+  /** Stable identity of this turn's rows: session + turn index. */
+  viewKey: string;
   /** The host has confirmed this turn is still running; drives the live clock. */
   working?: boolean;
   /** The last turn was stopped and can still be continued. */
@@ -140,6 +153,7 @@ export function TurnView({
         return (
           <ProcessBlock
             key={`block-${index}`}
+            viewKey={`${viewKey}:b${index}`}
             turn={turn}
             rows={group.rows}
             first={first}
@@ -154,7 +168,7 @@ export function TurnView({
           running a later request may still take it. */}
       {turn.unread.map((said, index) => (
         <div className="msg user" key={`unread-${index}`}>
-          <div className="msg-tag">{turn.running ? "插话 · 等待模型读到" : "插话 · 本轮未读到"}</div>
+          <div className="msg-tag">{turn.running ? "插话（等待模型读到）" : "插话（本轮未读到）"}</div>
           <span>{said.text}</span>
         </div>
       ))}
@@ -183,23 +197,29 @@ export function processBlockOpen(turn: Pick<Turn, "status">, choice: boolean | u
  */
 function ProcessBlock({
   turn,
+  viewKey,
   rows,
   first,
   clock = false,
   onOpenJob
 }: {
   turn: Turn;
+  viewKey: string;
   rows: ProcessRow[];
   first: boolean;
   clock?: boolean;
   onOpenJob?: (id: string) => void;
 }) {
   /** Undefined means "follow the turn"; a click pins this block from then on. */
-  const [choice, setChoice] = useState<boolean | undefined>(undefined);
+  const [choice, setChoice] = useStoredOpen(viewKey);
   const open = processBlockOpen(turn, choice);
   const anchor = useCollapseAnchor(open);
 
-  const label = first ? (turn.loadOnly ? `上下文装载 · ${rows.length} 块` : turnLabel(turn)) : "继续";
+  const labelParts = first
+    ? turn.loadOnly
+      ? ["上下文装载", `${rows.length} 块`]
+      : turnLabelParts(turn)
+    : ["继续"];
 
   return (
     <div className="turn-process" data-open={open || undefined} data-status={turn.status}>
@@ -215,8 +235,18 @@ function ProcessBlock({
       >
         {/* A turn that only carries the loaded context has no run to report:
             no status dot, no duration, no step count. */}
-        {first && !turn.loadOnly ? <span className="turn-state" data-status={turn.status} /> : null}
-        <span className="turn-label">{label}</span>
+        {first && !turn.loadOnly ? (
+          <span className="turn-state" data-status={turn.status} aria-hidden>
+            {TURN_GLYPH[turn.status] ?? GLYPH.running}
+          </span>
+        ) : null}
+        <span className="turn-label">
+          {labelParts.map((part, index) => (
+            <span className="turn-label-part" key={`${part}-${index}`}>
+              {part}
+            </span>
+          ))}
+        </span>
         <span className="turn-chevron" data-open={open || undefined}>
           ⌄
         </span>
@@ -224,7 +254,7 @@ function ProcessBlock({
       {open && rows.length > 0 ? (
         <div className="turn-rows">
           {rows.map((row, index) => (
-            <ProcessRowView key={index} row={row} onOpenJob={onOpenJob} />
+            <ProcessRowView key={index} viewKey={`${viewKey}:r${index}`} row={row} onOpenJob={onOpenJob} />
           ))}
         </div>
       ) : null}
@@ -237,8 +267,9 @@ function ProcessBlock({
  * One context block the model read: what it is, and the exact text that was
  * sent. Always visible — it is not process chatter to fold away.
  */
-function ContextRowView({ row }: { row: Extract<ProcessRow, { kind: "context" }> }) {
-  const [open, setOpen] = useState(false);
+function ContextRowView({ row, viewKey }: { row: Extract<ProcessRow, { kind: "context" }>; viewKey: string }) {
+  const [storedOpen, setStoredOpen] = useStoredOpen(viewKey);
+  const open = storedOpen === true;
   return (
     <Row
       icon="▤"
@@ -252,7 +283,7 @@ function ContextRowView({ row }: { row: Extract<ProcessRow, { kind: "context" }>
       }
       expandable
       open={open}
-      onToggle={() => setOpen((value) => !value)}
+      onToggle={() => setStoredOpen(!open)}
     >
       <pre className="context-text">{row.text}</pre>
     </Row>
@@ -289,17 +320,26 @@ function RunningClock({ startedAt }: { startedAt?: number }) {
   );
 }
 
-function ProcessRowView({ row, onOpenJob }: { row: ProcessRow; onOpenJob?: (id: string) => void }) {
-  const [open, setOpen] = useState(false);
+function ProcessRowView({
+  row,
+  viewKey,
+  onOpenJob
+}: {
+  row: ProcessRow;
+  viewKey: string;
+  onOpenJob?: (id: string) => void;
+}) {
+  const [storedOpen, setStoredOpen] = useStoredOpen(viewKey);
+  const open = storedOpen === true;
 
   if (row.kind === "notice") return <p className="msg notice">{row.text}</p>;
 
-  if (row.kind === "context") return <ContextRowView row={row} />;
+  if (row.kind === "context") return <ContextRowView row={row} viewKey={viewKey} />;
 
 
   if (row.kind === "thinking") {
     return (
-      <Row icon="◇" tone="think" title="思考" summary={row.summary} expandable open={open} onToggle={() => setOpen((value) => !value)}>
+      <Row icon="◇" tone="think" title="思考" summary={row.summary} expandable open={open} onToggle={() => setStoredOpen(!open)}>
         <pre>{row.text}</pre>
       </Row>
     );
@@ -318,7 +358,7 @@ function ProcessRowView({ row, onOpenJob }: { row: ProcessRow; onOpenJob?: (id: 
       // A running row opens too: the point of live output is watching it.
       expandable
       open={open}
-      onToggle={() => setOpen((value) => !value)}
+      onToggle={() => setStoredOpen(!open)}
     >
       <ToolBody row={row} />
     </Row>
@@ -400,8 +440,9 @@ function ToolBody({ row }: { row: ToolRow }) {
 function SectionView({ section }: { section: ToolSection }) {
   if (section.kind === "meta") {
     return (
-      <p className="row-meta">
-        {section.label} · {section.text}
+      <p className="row-meta row-meta-fact">
+        <span className="row-meta-label">{section.label}</span>
+        <span className="row-meta-text">{section.text}</span>
       </p>
     );
   }

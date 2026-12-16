@@ -3,10 +3,12 @@ import type { SessionSummary } from "../types.js";
 import { writeClipboard } from "../clipboard.js";
 import { filterSessions, unreadableNotice } from "../sessions.js";
 
-/** How long the copy outcome stays on the item before it reads as an action again. */
-const FEEDBACK_MS = 1500;
+const COPY_LABEL = { idle: "复制会话 ID", copied: "已复制", failed: "复制失败" } as const;
 
-const COPY_LABEL = { idle: "复制 Session ID", copied: "已复制", failed: "复制失败" } as const;
+/** A short, readable stamp: the list is for choosing, not for auditing. */
+function formatStamp(ms: number): string {
+  return new Date(ms).toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+}
 
 type CopyState = keyof typeof COPY_LABEL;
 
@@ -36,7 +38,6 @@ export function Sessions(props: {
   const menuRef = useRef<HTMLDivElement | null>(null);
   /** The bubble opens upward when the row sits too close to the bottom of the list. */
   const [flip, setFlip] = useState(false);
-  const timer = useRef<number | undefined>(undefined);
 
   const close = (): void => {
     setMenu(undefined);
@@ -83,18 +84,11 @@ export function Sessions(props: {
     setFlip(rect.height > below && above > below);
   }, [menu]);
 
-  useEffect(
-    () => () => {
-      if (timer.current !== undefined) window.clearTimeout(timer.current);
-    },
-    []
-  );
-
   const copyId = async (id: string): Promise<void> => {
     const ok = await writeClipboard(id);
+    // The outcome stays until the reader does something else (another item or
+    // closing the menu), not until an invisible timer decides it is over.
     setCopy(ok ? "copied" : "failed");
-    if (timer.current !== undefined) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setCopy("idle"), FEEDBACK_MS);
   };
 
   /** A title of nothing but spaces is not a name; the id would come back as the label. */
@@ -123,7 +117,7 @@ export function Sessions(props: {
           type="search"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          placeholder="搜索标题或 session id"
+          placeholder="搜索会话标题或 ID"
           aria-label="搜索会话"
         />
       </div>
@@ -148,10 +142,7 @@ export function Sessions(props: {
               >
                 <strong>{session.title ?? session.id}</strong>
                 {readable ? (
-                  <span>
-                    {session.records ?? 0} 条记录
-                    {stamp === undefined ? "" : ` · 最后更新 ${new Date(stamp).toLocaleString()}`}
-                  </span>
+                  <span>{stamp === undefined ? "" : `最后更新 ${formatStamp(stamp)}`}</span>
                 ) : (
                   <span className="session-format">
                     {session.state === "unreadable-format" ? `格式 ${session.format ?? "未知"}` : "文件头读不了"} · 本版本读不了

@@ -551,7 +551,7 @@ try {
   const imageResult = image.events.filter((event) => event.type === "tool" && event.phase === "result").at(-1) as
     | { preview?: string; image?: { id?: string; mediaType?: string }; sourcePath?: string }
     | undefined;
-  check(imageResult?.preview?.includes("附件") === true, `image: described as ${String(imageResult?.preview)}`);
+  check(imageResult?.preview?.includes("图片") === true, `image: described as ${String(imageResult?.preview)}`);
   check(imageResult?.sourcePath === "probe-dot.png", "image: the row names the source file");
   const imageId = imageResult?.image?.id;
   check(typeof imageId === "string" && imageId.startsWith("sha256:"), "image: the result carries a content id");
@@ -903,10 +903,8 @@ try {
         await page.waitFor("document.querySelector('.cell-stale')", 40_000);
         check(true, "ui: rebuild marks the page stale");
         await page.click(".cell-stale .cell-button");
-        await page.waitFor("document.querySelector('.cell-ball')", 30_000);
-        await delay(2500);
-        const staleAfterReload = await page.evaluate<boolean>("Boolean(document.querySelector('.cell-stale'))");
-        check(!staleAfterReload, "ui: reloading clears the stale page");
+        await page.waitFor("!document.querySelector('.cell-stale')", 30_000);
+        check(true, "ui: updating clears the stale prompt");
 
         // Hot replacement: the settings button rebuilds and swaps the serving
         // generation without dropping the connection; the page never reloads

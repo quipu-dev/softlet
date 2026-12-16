@@ -16,6 +16,34 @@ type Notice = { text: string; tone: "muted" | "ok" | "warn" };
 type Scope = "cell" | "machine" | "host";
 
 /**
+ * The form's in-progress edits survive an in-place update: the shell remounts
+ * on a hot update, and a draft that disappears under the reader is lost input.
+ * sessionStorage keeps it per tab; a clean form stores nothing.
+ */
+const DRAFT_KEY = "cell.settings.draft";
+const PORT_KEY = "cell.settings.port";
+type StoredDraft = { profile?: ModelProfile; touched: boolean };
+type StoredPort = { value: string; edited: boolean };
+
+function readStored<T>(key: string, fallback: T): T {
+  try {
+    const raw = sessionStorage.getItem(key);
+    if (raw === null) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeStored(key: string, value: unknown): void {
+  try {
+    sessionStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // private mode: the draft still holds for this page
+  }
+}
+
+/**
  * One axis for thinking, in the same vocabulary `settings.json` accepts.
  *
  * Two controls (a mode and an effort, plus a "default" that meant a third
@@ -108,15 +136,22 @@ export function SettingsPane({
   autoUpdate: boolean;
   onAutoUpdate: (value: boolean) => void;
 }) {
-  const [draft, setDraft] = useState<ModelProfile | undefined>(config?.profile);
+  const [restored] = useState<StoredDraft>(() => readStored<StoredDraft>(DRAFT_KEY, { touched: false }));
+  const [draft, setDraft] = useState<ModelProfile | undefined>(
+    restored.touched ? restored.profile : config?.profile
+  );
   /** The reader has typed since the last commit; a config refresh must not wipe it. */
-  const [touched, setTouched] = useState(false);
+  const [touched, setTouched] = useState(restored.touched);
   const [saving, setSaving] = useState(false);
   const [savingPort, setSavingPort] = useState(false);
   const [applying, setApplying] = useState(false);
   const draftRef = useRef<ModelProfile | undefined>(undefined);
   draftRef.current = draft;
-  const [portDraft, setPortDraft] = useState("");
+  const [restoredPort] = useState<StoredPort>(() =>
+    readStored<StoredPort>(PORT_KEY, { value: "", edited: false })
+  );
+  const [portDraft, setPortDraft] = useState(restoredPort.value);
+  const [portEdited, setPortEdited] = useState(restoredPort.edited);
   const [notices, setNotices] = useState<Partial<Record<Scope, Notice>>>({});
   /** A destructive action asks in place, twice, instead of a native dialog. */
   const [confirming, setConfirming] = useState<"default" | "follow" | undefined>(undefined);
@@ -131,28 +166,21 @@ export function SettingsPane({
   }, [config, touched]);
 
   useEffect(() => {
-    const current = config?.port ?? config?.actualPort;
-    if (current !== undefined) setPortDraft(String(current));
-  }, [config?.port, config?.actualPort]);
+    writeStored(DRAFT_KEY, touched && draft !== undefined ? { profile: draft, touched: true } : { touched: false });
+  }, [draft, touched]);
 
-  // A finished operation is news, not a permanent label: a stale "已保存" from
-  // five minutes ago reads as if it just happened.
   useEffect(() => {
-    const live = Object.entries(notices).filter(
-      ([, notice]) => notice !== undefined && notice.tone !== "muted"
-    );
-    if (live.length === 0) return;
-    const timer = setTimeout(() => {
-      setNotices((current) => {
-        const next = { ...current };
-        for (const [scope, notice] of Object.entries(current)) {
-          if (notice !== undefined && notice.tone !== "muted") delete next[scope as Scope];
-        }
-        return next;
-      });
-    }, 4000);
-    return () => clearTimeout(timer);
-  }, [notices]);
+    const current = config?.port ?? config?.actualPort;
+    if (current === undefined || portEdited) return;
+    setPortDraft(String(current));
+  }, [config?.port, config?.actualPort, portEdited]);
+
+  useEffect(() => {
+    writeStored(PORT_KEY, { value: portDraft, edited: portEdited });
+  }, [portDraft, portEdited]);
+
+  // A notice stays until the reader's next action in that scope. A timer that
+  // erases the outcome of a click is an invisible state change, not feedback.
 
   const providers = catalog?.providers ?? [];
   const activeProvider = draft === undefined ? undefined : providers.find((entry) => entry.id === draft.provider);
@@ -278,9 +306,7 @@ export function SettingsPane({
         note("host", { text: `重建失败，旧版本继续服务${tail}`, tone: "warn" });
       } else {
         note("host", {
-          text: `已热替换${result.revision === undefined ? "" : `（revision ${result.revision}）`}；${
-            autoUpdate ? "界面即将就地更新" : "界面可就地更新，点击顶部「更新」"
-          }`,
+          text: `已热替换；${autoUpdate ? "界面即将就地更新" : "界面可就地更新，点击顶部「更新」"}`,
           tone: "ok"
         });
       }
@@ -298,6 +324,7 @@ export function SettingsPane({
     try {
       const port = await onSavePort(Number(portDraft));
       setPortDraft(String(port));
+      setPortEdited(false);
       note("host", { text: `已保存端口 ${port}，监听已切换`, tone: "ok" });
     } catch (error) {
       note("host", { text: messageOf(error), tone: "warn" });
@@ -316,7 +343,7 @@ export function SettingsPane({
   const fallback =
     defaults === undefined
       ? "官方端点"
-      : `本机默认（${defaults.provider} / ${defaults.model} · 思考 ${thinkingStopLabel(defaults.thinkingLevel)}）`;
+      : `本机默认（${defaults.provider} 的 ${defaults.model}，思考 ${thinkingStopLabel(defaults.thinkingLevel)}）`;
   /** Omitted means the runtime assumes images work; the switch shows that. */
   const acceptsImages = profile?.inputModalities?.includes("image") ?? true;
   const keyStale =
@@ -383,7 +410,7 @@ export function SettingsPane({
                 </select>
                 {providers.length === 0 ? (
                   <span className="cell-note">
-                    没有读到 models.json；可在高级参数里手填地址和密钥变量名。
+                    没有读到模型目录，可在高级参数里手填。
                   </span>
                 ) : null}
                 {catalog?.error === undefined ? null : (
@@ -463,8 +490,8 @@ export function SettingsPane({
                 </div>
                 <p className="cell-note">
                   {acceptsImages
-                    ? "图片原样发给模型。若它其实看不见图，会当成没收到。"
-                    : "图片会被替换成一句占位说明再发给模型，模型能如实回答看不到。"}
+                    ? "图片原样发给模型；它看不见图时会当成没收到。"
+                    : "图片替换成占位说明，模型能如实回答看不到。"}
                 </p>
               </div>
 
@@ -543,7 +570,7 @@ export function SettingsPane({
                     }
                   />
                 </label>
-                <p className="cell-note">服务商不报告上下文容量，填了底栏才显示占用率。</p>
+                <p className="cell-note">填了上下文窗口，底栏才显示占用率。</p>
                 {/* Two ways into one object is why the override has to be visible. */}
                 {catalogDrift.map((drift) => (
                   <p className="cell-note" key={drift.field}>
@@ -609,7 +636,7 @@ export function SettingsPane({
                     <span className="cell-note">
                       {activeProvider === undefined || activeModel === undefined
                         ? "只有 models.json 里的服务/模型能写成本机默认。"
-                        : `写 ${activeProvider.name ?? activeProvider.id} / ${profile.model} · 思考 ${thinkingStopLabel(stop)}？会影响所有没固定模型的 cell。`}
+                        : `写 ${activeProvider.name ?? activeProvider.id} 的 ${profile.model}（思考 ${thinkingStopLabel(stop)}）？会影响所有没固定模型的 cell。`}
                     </span>
                     <button
                       type="button"
@@ -686,9 +713,7 @@ export function SettingsPane({
             </button>
           </div>
           <p className="cell-note">
-            {autoUpdate
-              ? "新构建就绪后，界面在回合结束时就地换新，不整页刷新。"
-              : "新构建就绪后，顶部提示「更新」，由你决定何时就地更新。"}
+            {autoUpdate ? "新构建就绪后，界面自动就地换新。" : "新构建就绪后，顶部提示「更新」，由你点击就地更新。"}
           </p>
         </section>
 
@@ -710,6 +735,7 @@ export function SettingsPane({
               value={portDraft}
               onChange={(event) => {
                 setPortDraft(event.target.value);
+                setPortEdited(true);
                 note("host", undefined);
               }}
             />
@@ -741,9 +767,7 @@ export function SettingsPane({
             </button>
             <Status notice={notices.host} />
           </div>
-          <p className="cell-note">
-            重建产物并热替换正在运行的服务；后台任务与回合不中断。页面按「外观」里的更新方式就地换新，只有新进程才需要刷新。
-          </p>
+          <p className="cell-note">重建产物并热替换服务；不中断后台任务与会话。</p>
         </section>
       </div>
     </div>

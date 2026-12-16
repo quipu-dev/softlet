@@ -5,6 +5,22 @@ import { usePersistentState } from "../hooks/usePersistentState.js";
 import { isNearBottom, takeFollowHold } from "../scroll.js";
 import { TurnView } from "./Turn.js";
 
+function readPosition(key: string): string | undefined {
+  try {
+    return sessionStorage.getItem(key) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writePosition(key: string, value: string): void {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {
+    // private mode: the position holds for this page only
+  }
+}
+
 /** What a waiting sentence is waiting for. */
 const OUTBOX_TAG: Record<OutboxItem["state"], string> = {
   sending: "插话中",
@@ -40,13 +56,17 @@ export function Chat(props: {
   onOpenJob?: (id: string) => void;
 }) {
   const [draft, setDraft] = usePersistentState(`cell.draft.${props.sessionId}`, "");
+  const scrollKey = `cell.chat.scroll.${props.sessionId}`;
   const messages = useRef<HTMLDivElement | null>(null);
   /** The reader is at the bottom, so new output may move the view. */
   const stick = useRef(true);
   const lastHeight = useRef(0);
   const [unseen, setUnseen] = useState(false);
   /** Pictures admitted but not sent yet; they are already in the store. */
-  const [pending, setPending] = useState<ToolImage[]>([]);
+  const [pending, setPending] = usePersistentState<ToolImage[]>(`cell.pending.${props.sessionId}`, []);
+  /** Whether the saved scroll position has been applied for this mount. */
+  const restored = useRef(false);
+  const savedAt = useRef(0);
   const [attaching, setAttaching] = useState(false);
   const [attachError, setAttachError] = useState<string | undefined>(undefined);
   /**
@@ -66,7 +86,8 @@ export function Chat(props: {
     lastHeight.current = element?.scrollHeight ?? 0;
     setUnseen(false);
     if (element !== null) element.scrollTop = element.scrollHeight;
-  }, []);
+    writePosition(scrollKey, "bottom");
+  }, [scrollKey]);
 
   // A new session starts at its latest line, not wherever the old one sat.
   useLayoutEffect(() => {
@@ -76,6 +97,30 @@ export function Chat(props: {
     const element = messages.current;
     if (element !== null) element.scrollTop = element.scrollHeight;
   }, [props.sessionId]);
+
+  // An in-place update remounts this component; the reading position comes back
+  // from the last scroll instead of jumping to the bottom of a long transcript.
+  useLayoutEffect(() => {
+    const element = messages.current;
+    if (element === null || !props.active || restored.current) return;
+    const stored = readPosition(scrollKey);
+    if (stored === undefined || stored === "bottom") {
+      restored.current = true;
+      stick.current = true;
+      lastHeight.current = element.scrollHeight;
+      element.scrollTop = element.scrollHeight;
+      return;
+    }
+    // A position inside the transcript is only meaningful once the transcript
+    // is there; wait for the first non-empty render.
+    if (props.items.length === 0) return;
+    restored.current = true;
+    const top = Number(stored);
+    if (!Number.isFinite(top)) return;
+    stick.current = false;
+    element.scrollTop = top;
+    lastHeight.current = element.scrollHeight;
+  }, [props.items, props.active, props.sessionId, scrollKey]);
 
   // Scrolling follows the reader: only a reader already at the bottom is moved.
   useLayoutEffect(() => {
@@ -104,6 +149,13 @@ export function Chat(props: {
       // Back at the bottom, so following resumes; a hold from before is stale.
       takeFollowHold(element);
       setUnseen(false);
+      writePosition(scrollKey, "bottom");
+      return;
+    }
+    const now = Date.now();
+    if (now - savedAt.current > 120) {
+      savedAt.current = now;
+      writePosition(scrollKey, String(element.scrollTop));
     }
   };
 
@@ -142,10 +194,10 @@ export function Chat(props: {
     }
     const accepted = await props.onSend(text, images.length === 0 ? undefined : images);
     if (!accepted) {
-      // A refused turn never entered the log. Put the words back instead of
-      // silently losing what the reader typed.
-      setDraft((current) => (current === "" ? text : current));
-      setPending((current) => (current.length === 0 ? images : current));
+      // A refused turn never entered the log. Put the words and pictures back
+      // without clobbering anything the reader typed while waiting.
+      setDraft((current) => (current === "" ? text : `${text}\n${current}`));
+      setPending((current) => (current.length === 0 ? images : [...images, ...current]));
     }
   };
 
@@ -165,11 +217,12 @@ export function Chat(props: {
     >
       <div className="messages-wrap">
         <div className="messages" ref={messages} data-scroll onScroll={onScroll}>
-          {turns.length === 0 ? <p className="empty">还没有对话。说一句你想让这个软件变成什么样。</p> : null}
+          {turns.length === 0 ? <p className="empty">还没有对话。</p> : null}
           {turns.map((turn, index) => (
             <TurnView
               key={turn.index}
               turn={turn}
+              viewKey={`${props.sessionId}:${turn.index}`}
               working={working && index === turns.length - 1}
               resumable={!busy && index === turns.length - 1 && turn.status === "stopped"}
               onResume={props.onResume}

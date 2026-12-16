@@ -589,6 +589,11 @@ function buildTurn(draft: Draft, index: number, running: boolean): Turn {
 
 /** The collapsed header: state, duration, size of the work. */
 export function turnLabel(turn: Turn): string {
+  return turnLabelParts(turn).join(" · ");
+}
+
+/** The same facts as separate parts, so the view can draw the separators as layout. */
+export function turnLabelParts(turn: Turn): string[] {
   const state =
     turn.status === "running"
       ? "正在执行"
@@ -613,5 +618,5 @@ export function turnLabel(turn: Turn): string {
   if (duration !== undefined && turn.status !== "running") parts.push(duration);
   if (turn.steps > 0) parts.push(`${turn.steps} 步`);
   if (turn.tools.length > 0) parts.push(`${turn.tools.map(toolTitle).join("、")}`);
-  return parts.join(" · ");
+  return parts;
 }

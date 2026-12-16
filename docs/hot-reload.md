@@ -87,7 +87,9 @@ runner、kernel、planner 和页面产物全部换新。只提供 `apply` 换代
   成功后才启用新样式并移除旧样式；导入失败保留旧页面，下一次点击可重试。vendor 变化或新进程才整页刷新。
   就地更新会重挂载 `App`，但不会闪掉外壳：`CellShell` 在第一次提交就渲染浮层，新 `App` 的初始状态由
   `page-cache.ts`（`globalThis` 上的快照）从上一页带过来，配置、会话、转录、任务与待发消息首帧即有，
-  随后再由常规请求刷新。
+  随后再由常规请求刷新。进行中的输入与视图状态也跨更新保留：设置草稿与端口草稿、按会话的待发图片、
+  聊天滚动位置、过程块/行的展开选择存在 `sessionStorage`（键分别以 `cell.settings.`、`cell.pending.`、
+  `cell.chat.scroll.`、`cell.view.open` 开头），重挂载时恢复（见 ADR-W4VH1JR4）。
 
 ## 真的需要外部重新拉起进程的部分
 

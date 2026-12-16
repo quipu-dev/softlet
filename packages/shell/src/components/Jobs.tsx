@@ -1,13 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { JobOutput, JobSummary } from "../types.js";
+import type { JobOutput, JobStatus, JobSummary } from "../types.js";
 import { isJobRunning, jobCounts, jobDetail, jobLabel, jobStatusLabel, sortJobs } from "../jobs.js";
 
-/** How long an armed stop / clear waits for its confirming press. */
-const ARM_MS = 3000;
 /** How often an expanded, running job re-reads its tail. */
 const OUTPUT_POLL_MS = 900;
 
 type Output = { id: string; text: string; bytes: number; truncated: boolean };
+
+/** Same glyph family as the transcript's turn and row states. */
+const JOB_GLYPH: Record<JobStatus, string> = {
+  running: "◌",
+  stopping: "◌",
+  exited: "✓",
+  stopped: "✗",
+  failed: "✗"
+};
 
 /**
  * The background-task area: what the host is still running, with the tail of
@@ -96,18 +103,9 @@ export function Jobs(props: {
     if (element !== null && stick.current) element.scrollTop = element.scrollHeight;
   }, [output?.text]);
 
-  useEffect(() => {
-    if (stop === undefined || stop.phase === "pending") return;
-    const timer = window.setTimeout(() => setStop(undefined), ARM_MS);
-    return () => window.clearTimeout(timer);
-  }, [stop]);
-
-  useEffect(() => {
-    if (!clearArmed) return;
-    const timer = window.setTimeout(() => setClearArmed(false), ARM_MS);
-    return () => window.clearTimeout(timer);
-  }, [clearArmed]);
-
+  // A confirmation stays armed until the reader confirms, cancels by pressing
+  // the same control again, or the row stops being stoppable. Time alone never
+  // changes what a click means.
   // A row that stopped being stoppable has no armed control left to describe.
   useEffect(() => {
     if (stop === undefined) return;
@@ -162,7 +160,7 @@ export function Jobs(props: {
     const source =
       props.currentSessionId === undefined || job.sessionId === props.currentSessionId
         ? undefined
-        : props.sessionTitles?.[job.sessionId] ?? job.sessionId.slice(-6);
+        : props.sessionTitles?.[job.sessionId] ?? "其它会话";
     const stopLabel =
       stop?.id === job.id
         ? stop.phase === "armed"
@@ -182,7 +180,9 @@ export function Jobs(props: {
             onClick={() => toggle(job.id)}
           >
             <span className="job-headline">
-              <span className="job-dot" aria-hidden />
+              <span className="job-dot" aria-hidden>
+                {JOB_GLYPH[job.status] ?? "◌"}
+              </span>
               <span className="job-label" title={job.command}>
                 {label}
               </span>
@@ -244,7 +244,7 @@ export function Jobs(props: {
       <div className="jobs-head">
         <span>
           {counts.running > 0 ? `${counts.running} 个进行中` : "没有进行中的任务"}
-          {counts.settled > 0 ? ` · 已结束 ${counts.settled}` : ""}
+          {counts.settled > 0 ? `，已结束 ${counts.settled}` : ""}
         </span>
         {settled.length > 0 ? (
           <button type="button" className="jobs-clear" data-armed={clearArmed || undefined} onClick={() => void pressClear()}>

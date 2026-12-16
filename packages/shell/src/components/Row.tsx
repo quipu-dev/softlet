@@ -36,12 +36,7 @@ export function Row(props: {
           {icon}
         </span>
         <span className="row-title">{title}</span>
-        {summary === undefined || summary === "" ? null : (
-          <>
-            <span className="row-sep">·</span>
-            <span className="row-summary">{summary}</span>
-          </>
-        )}
+        {summary === undefined || summary === "" ? null : <span className="row-summary">{summary}</span>}
         {meta === undefined ? null : <span className="row-meta">{meta}</span>}
         {expandable ? (
           <span className="row-chevron" data-open={open || undefined}>

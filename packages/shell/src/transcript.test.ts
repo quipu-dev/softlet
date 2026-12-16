@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Item } from "./types.js";
-import { answersOfTurn, backgroundReceiptOf, formatDuration, formatElapsed, groupTurns, latestCompletedParagraphFirstLine, placeContextRow, reasoningText, rowsOfTurn, saidsOfTurn, thinkingSummary, toolSummary, turnLabel } from "./transcript.js";
+import { answersOfTurn, backgroundReceiptOf, formatDuration, formatElapsed, groupTurns, latestCompletedParagraphFirstLine, placeContextRow, reasoningText, rowsOfTurn, saidsOfTurn, thinkingSummary, toolSummary, turnLabel, turnLabelParts } from "./transcript.js";
 
 describe("reasoning text", () => {
   it("drops the signature block the model may prefix", () => {
@@ -443,5 +443,23 @@ describe("background receipts", () => {
     expect(backgroundReceiptOf('{"background":true}')).toBeUndefined();
     expect(backgroundReceiptOf('{"background":true,"jobId":')).toBeUndefined();
     expect(backgroundReceiptOf(undefined)).toBeUndefined();
+  });
+});
+
+describe("turn label parts", () => {
+  it("keeps each fact separate so the view draws separators as layout", () => {
+    const turn = {
+      index: 0,
+      status: "done" as const,
+      startedAt: 0,
+      endedAt: 4_000,
+      steps: 2,
+      tools: ["read"],
+      pieces: [],
+      unread: []
+    };
+    const parts = turnLabelParts(turn as never);
+    expect(parts).toEqual(["已完成", "4.0s", "2 步", "读取"]);
+    expect(parts.join(" | ")).not.toContain(" · ");
   });
 });

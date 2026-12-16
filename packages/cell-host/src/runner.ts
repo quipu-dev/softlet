@@ -622,7 +622,7 @@ function previewOf(observation: Record<string, unknown>): string {
     const { image } = picture;
     const size = `${image.width}×${image.height}`;
     const bytes = ` · ${Math.max(1, Math.round(image.bytes / 1024))} KB`;
-    return `图片 ${image.mediaType} ${size}${bytes} · 附件 ${image.id.slice(0, 15)}…`;
+    return `图片 ${size}（${bytes}）`;
   }
   if (typeof observation.error === "string" && observation.error !== "") return observation.error;
   const result = observation.result;
