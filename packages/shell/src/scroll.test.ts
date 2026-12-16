@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { followAfterScroll, toggleScrollTarget, holdFollow, isNearBottom, takeFollowHold } from "./scroll.js";
+import {
+  followAfterScroll,
+  movedUpByHand,
+  toggleScrollTarget,
+  holdFollow,
+  isNearBottom,
+  takeFollowHold
+} from "./scroll.js";
 
 describe("isNearBottom", () => {
   it("is true at the bottom and within the threshold", () => {
@@ -31,6 +38,12 @@ describe("followAfterScroll", () => {
     expect(followAfterScroll(box, 600)).toBe(false);
   });
 
+  it("stops following on a one-pixel upward step inside the threshold", () => {
+    // Touch momentum arrives in small steps; none of them may re-arm following.
+    const box = { scrollTop: 579, scrollHeight: 1000, clientHeight: 400 };
+    expect(followAfterScroll(box, 580)).toBe(false);
+  });
+
   it("stops following once the reader is above the threshold", () => {
     expect(followAfterScroll({ scrollTop: 0, scrollHeight: 1000, clientHeight: 400 }, 600)).toBe(false);
   });
@@ -39,6 +52,24 @@ describe("followAfterScroll", () => {
     // Shorter content pulls the view to the new bottom without the reader
     // touching anything: scrollTop dropped, but the view is still at the end.
     expect(followAfterScroll({ scrollTop: 400, scrollHeight: 800, clientHeight: 400 }, 600)).toBe(true);
+  });
+});
+
+describe("movedUpByHand", () => {
+  it("sees a sub-pixel or one-pixel upward scroll", () => {
+    const box = { scrollTop: 579, scrollHeight: 1000, clientHeight: 400 };
+    expect(movedUpByHand(box, 580)).toBe(true);
+  });
+
+  it("is not fooled by growth that leaves scrollTop behind", () => {
+    // New output raised the distance from the bottom far past the threshold,
+    // but the reader never touched the view: scrollTop is where we left it.
+    const box = { scrollTop: 400, scrollHeight: 1400, clientHeight: 400 };
+    expect(movedUpByHand(box, 400)).toBe(false);
+  });
+
+  it("does not count a browser clamp to the bottom", () => {
+    expect(movedUpByHand({ scrollTop: 400, scrollHeight: 800, clientHeight: 400 }, 600)).toBe(false);
   });
 });
 

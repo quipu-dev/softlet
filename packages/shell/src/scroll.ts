@@ -22,16 +22,22 @@ export function isNearBottom(box: ScrollBox, threshold = BOTTOM_THRESHOLD): bool
  * Being inside the near-bottom threshold is not enough: a reader who nudges the
  * view up by a few pixels while output streams is inside the threshold, and
  * following the stream would yank the view back to the bottom under them. Any
- * upward move by hand therefore ends following, however small it was.
+ * upward move by hand therefore ends following, however small it was — touch
+ * momentum reports it in sub-pixel or one-pixel steps, so even a minimal drop
+ * counts.
  *
  * A `scrollTop` drop that leaves the view at the bottom is not the reader — the
  * browser clamped it when the content shrank — so following stays on.
  */
+export function movedUpByHand(box: ScrollBox, previousTop: number): boolean {
+  const movedUp = box.scrollTop < previousTop;
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight <= 1;
+  return movedUp && !atBottom;
+}
+
 export function followAfterScroll(box: ScrollBox, previousTop: number): boolean {
   if (!isNearBottom(box)) return false;
-  const movedUp = box.scrollTop < previousTop - 1;
-  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight <= 1;
-  return !movedUp || atBottom;
+  return !movedUpByHand(box, previousTop);
 }
 
 /**

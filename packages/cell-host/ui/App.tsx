@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   CellShell,
   hostStatus,
@@ -189,6 +189,11 @@ export function App() {
    * History never replaces this list, so a reload cannot lose them.
    */
   const [outbox, setOutbox] = useState<OutboxItem[]>(cached?.outbox ?? []);
+  /** A stable projection: a fresh array on every tick would re-run the transcript's layout effects. */
+  const visibleOutbox = useMemo(
+    () => outbox.filter((entry) => (entry.sessionId ?? current) === current),
+    [outbox, current]
+  );
   const outboxRef = useRef<OutboxItem[]>([]);
   /** Session-scoped seqs the host has already announced as carried by a request. */
   const readSeqsRef = useRef<Set<string>>(new Set());
@@ -920,7 +925,7 @@ export function App() {
           onAttach: attachImage,
           onStop: stop,
           onResume: resume,
-          outbox: outbox.filter((entry) => (entry.sessionId ?? current) === current),
+          outbox: visibleOutbox,
           onRetry: (id: string) => void retrySteer(id)
         }}
         sessions={{

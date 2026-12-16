@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { Item, OutboxItem, ToolImage } from "../types.js";
 import { groupTurns } from "../transcript.js";
 import { usePersistentState } from "../hooks/usePersistentState.js";
-import { followAfterScroll, takeFollowHold } from "../scroll.js";
+import { followAfterScroll, movedUpByHand, takeFollowHold } from "../scroll.js";
 import { TurnView } from "./Turn.js";
 
 function readPosition(key: string): string | undefined {
@@ -140,7 +140,7 @@ export function Chat(props: {
     // The reader may have scrolled up since our last write before the scroll
     // event had its turn: the live view is already theirs, so following this
     // growth would yank it back to the bottom.
-    if (stick.current && !followAfterScroll(element, lastTop.current)) stick.current = false;
+    if (stick.current && movedUpByHand(element, lastTop.current)) stick.current = false;
     const grew = element.scrollHeight > lastHeight.current;
     lastHeight.current = element.scrollHeight;
     if (stick.current) {
