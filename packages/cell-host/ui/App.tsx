@@ -169,7 +169,8 @@ function readAutoUpdate(): boolean {
 
 export function App() {
   // An in-place update remounts App with a new component type; the data the
-  // last page rendered is seeded back so the shell never paints empty first.
+  // last page rendered is seeded back so the shell never paints empty first
+  // (see page-cache.ts).
   const cached = readPageCache();
   const [config, setConfig] = useState<Config | undefined>(cached?.config);
   /** The document theme; the page owns it and the shell renders the control. */
