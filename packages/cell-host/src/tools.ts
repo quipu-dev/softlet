@@ -62,7 +62,8 @@ export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: s
       "apply 构建成功后立即热替换服务端（路由、工具、内核、planner 都是新代码），不需要重启；结果里的 addedTools/removedTools/tools 就是新请求里的工具事实。",
       "apply 失败时会把构建错误原样返回，旧产物继续服务；修好再 apply。",
       "页面上的界面产物也在 apply 时更新，但页面不会自动刷新；浮层会提示刷新，由读者决定。",
-      "apply 串行执行：另一个构建在进行时，它会等前一个结束；POST /api/rollback 可以把保留的上一代重新激活（旧代在没有回合/请求持有时才回收，最近几代快照留作回滚）。"
+      "apply 串行执行：另一个构建在进行时，它会等前一个结束；POST /api/rollback 可以把保留的上一代重新激活（旧代在没有回合/请求持有时才回收，最近几代快照留作回滚）。",
+      "改了启动层（packages/cell-host/src/main.ts 或 start.js）时 apply 会返回 bootChanged:true：产物已构建但运行中的进程仍跑旧启动层。让进程换代用用户端点 POST /api/restart（会打断所有会话且不自动续跑，不要自行调用）；它也会回收累积的旧模块图。"
     ]
   }
 };

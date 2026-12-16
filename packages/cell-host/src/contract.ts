@@ -68,7 +68,8 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: "GET", path: "/api/events", response: "text/event-stream of ready, update, keepalive" },
   { method: "GET", path: "/api/generations", response: "current, revision, bootId, events, memory, generations" },
   { method: "POST", path: "/api/apply", response: "ok, revision, log, generation?, reloaded?, unchanged?, tools?, addedTools?, removedTools?, generations?, handoff?" },
-  { method: "POST", path: "/api/rollback", request: "generation?", response: "same as apply plus rolledBackTo?" }
+  { method: "POST", path: "/api/rollback", request: "generation?", response: "same as apply plus rolledBackTo?" },
+  { method: "POST", path: "/api/restart", response: "ok, restarting, interrupted" }
 ];
 
 const EVENTS: readonly EventDescription[] = [

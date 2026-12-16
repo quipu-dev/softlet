@@ -382,11 +382,25 @@ function interruptionReason(turn: TurnState, mode: ResumeMode): ResumeReason {
   // A manual resume after a budget stopped the automatic one is its own case:
   // the model should know it is not simply being retried again.
   if (mode === "manual" && turn.autoResumes >= MAX_AUTO_RESUME) return "limit";
+  if (turn.end?.reason === "restart") return "restart";
   if (turn.end?.reason === "crash") return "crash";
   if (turn.end?.reason === "reload") return "reload";
+  if (turn.interrupted === "restart") return "restart";
   if (turn.interrupted === "crash") return "crash";
   if (turn.interrupted === "reload") return "reload";
   return "unknown";
+}
+
+/**
+ * What the log should say when this session's active turn is aborted. A handoff
+ * continues the same turn in the next generation; a user restart closes it for
+ * good (manual continuation only); anything else is the reader stopping it.
+ */
+function abortReasonOf(sessionId: string): "reload" | "restart" | "user" {
+  const active = turns.get(sessionId);
+  if (active?.handoff === true) return "reload";
+  if (active?.restart === true) return "restart";
+  return "user";
 }
 
 /**
@@ -419,7 +433,7 @@ async function resumeTurn(file: SessionFile, turn: TurnState, mode: ResumeMode):
       signal: controller.signal,
       turnId: turn.turnId,
       inbox: inboxOf(file),
-      interruptedReason: () => (turns.get(file.id)?.handoff === true ? "reload" : "user"),
+      interruptedReason: () => abortReasonOf(file.id),
       abortForHandoff: () => controller.abort(),
       resume: {
         turnId: turn.turnId,
@@ -458,8 +472,10 @@ async function resumeTurn(file: SessionFile, turn: TurnState, mode: ResumeMode):
  * that was cut off by the host rather than stopped by the reader.
  *
  * Hot replacement never runs this: turns survive a generation swap in memory.
- * Only a first boot after a crash/restart calls it. All tasks start together —
- * no queue, no global cap.
+ * Only a first boot after a crash or a user restart calls it. A turn the user
+ * restart closed already says `reason:"restart"`, so it is left resumable by
+ * hand and never continued automatically. All tasks start together — no queue,
+ * no global cap.
  */
 async function reclaimInterruptedTurns(): Promise<void> {
   const reason = "crash" as const;
@@ -498,8 +514,9 @@ async function reclaimInterruptedTurns(): Promise<void> {
       turn = lastTurn(file.records()) ?? turn;
     }
     if (!isResumable(turn)) continue;
-    // A stop is the reader's brake: it is resumable by hand, never on boot.
-    if (turn.end?.reason === "user") continue;
+    // A stop is the reader's brake and a user restart is an explicit handover
+    // to the next process: both are resumable by hand, never on boot.
+    if (turn.end?.reason === "user" || turn.end?.reason === "restart") continue;
     const mode: ResumeMode = "auto";
     if (turn.autoResumes >= MAX_AUTO_RESUME) {
       const eventId = `${turn.turnId}:resume-limit`;
@@ -787,7 +804,7 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
       images,
       turnId,
       inbox: inboxOf(target),
-      interruptedReason: () => (turns.get(target.id)?.handoff === true ? "reload" : "user"),
+      interruptedReason: () => abortReasonOf(target.id),
       abortForHandoff: () => controller.abort()
     });
   } catch (error) {
@@ -1429,6 +1446,58 @@ async function shutdown(): Promise<void> {
   await jobs.shutdown();
 }
 
+/** How long a user restart waits for aborted turns to write their own ending. */
+const RESTART_TURN_WAIT_MS = 2500;
+
+/**
+ * The boot layer's user restart is leaving: abort every active turn with
+ * reason `restart` and let each runner write its own `turn/end`. A turn whose
+ * runner does not unwind in time is closed here so the next process does not
+ * find an open turn (which it would treat as a crash and auto-resume).
+ */
+async function prepareRestart(): Promise<number> {
+  const active = [...turns.entries()];
+  for (const [, turn] of active) {
+    turn.restart = true;
+    try {
+      turn.controller.abort();
+    } catch {
+      // already aborted
+    }
+  }
+  const deadline = Date.now() + RESTART_TURN_WAIT_MS;
+  while (turns.size > 0 && Date.now() < deadline) {
+    await new Promise((done) => setTimeout(done, 25));
+  }
+  for (const [sessionId, activeTurn] of [...turns.entries()]) {
+    try {
+      const file = sessionOf(sessionId);
+      file.refresh();
+      const turn = lastTurn(file.records());
+      if (turn !== undefined && isOpen(turn) && turn.turnId === activeTurn.turnId) {
+        for (const call of danglingCalls(file.records())) {
+          file.append("tool/result", {
+            ...(call.toolCallId === undefined ? {} : { toolCallId: call.toolCallId }),
+            name: call.name,
+            ok: false,
+            preview: INTERRUPTED_RESULT
+          });
+        }
+        file.append("turn/interrupt", { turnId: turn.turnId, reason: "restart" }, { eventId: `${turn.turnId}:interrupt` });
+        file.append(
+          "turn/end",
+          { turnId: turn.turnId, status: "interrupted", reason: "restart" },
+          { eventId: `${turn.turnId}:end` }
+        );
+      }
+    } catch (error) {
+      console.warn(`[cell] restart: could not close turn in ${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    turns.delete(sessionId);
+  }
+  return active.length;
+}
+
 // Everything shared is committed in one place at the end of construction: a
 // host that threw before this point leaves the serving generation's state
 // untouched (the boot layer stages these writes until createHost returns).
@@ -1482,5 +1551,5 @@ const modelProblem = modelUnavailable();
 if (modelProblem !== undefined) console.warn(`model: ${modelProblem}; chat is disabled`);
 else console.log(`model: ${profile.provider}/${profile.model} (${modelSource})`);
 
-return { handle, recover, shutdown, verify };
+return { handle, recover, shutdown, prepareRestart, verify };
 }

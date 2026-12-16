@@ -75,7 +75,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 3. 执行 `runtime.entry`；
 4. 写运行痕迹（pid、端口、启动时间）。
 
-入口退出后启动器跟着退出；软件不通过退出请求重启——`apply` 在同一个进程里热替换全部可变代码，详见 [`docs/hot-reload.md`](hot-reload.md)。
+入口以退出码 75 退出表示请求换代（`POST /api/restart` 走这条路）：启动器重建输入已变的产物并在同端口起新进程，10 秒内第 4 次 75 视为启动循环并退出 1；其它退出码照旧跟着退出。`apply` 在同一个进程里热替换全部可变代码，进程换代只用于启动层改动、共享状态协议、依赖升级与回收旧模块图，详见 [`docs/hot-reload.md`](hot-reload.md)。
 
 主代与子代使用同一个启动器；启动器是纯 ESM、只用 `node:` 内置模块，小到可以由外部整个重写。
 
@@ -91,7 +91,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
   `../../dist/*`，Node 因此加载产物而不是源码。两种链接都在 cell 内，复制后都能用。
 - 构建输入（源文件集合、内容/时间戳、根 tsconfig 等）变化或产物缺失即重建；`--build-only` 在输入未变时直接成功退出。构建按包输入摘要（包内文件 + 工作区依赖闭包）复用未变的包，构建失败保留 stage 与 `tsbuildinfo`，错误进入 `.softlet/run.log`，进程以非零码退出。
 - `pnpm build` 就是 `node start.js --build-only`，所以产物只有一个来源（根 `dist/`）。
-- 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物，产物与当前生成逐字节相同则返回 `unchanged` 且不换代码；有变化时把 `dist/` 硬链接成新的不可变快照 `.softlet/generations/<n>/`，在写缓冲的共享状态视图上创建新生成并自检，成功后一次性提交并交换——路由、工具、runner、kernel、planner 与静态页面产物全部热替换，进程与端口不变，revision 加一。只有调用 `apply` 的那个回合被交接（旧生成以 `reload` 结束该步，执役的新生成用新代码继续同一回合，模型上下文只多出 apply 的工具结果）；其它回合留在旧生成里跑完，旧生成在没有请求与回合持有时退役，最近 4 代保留供 `POST /api/rollback` 使用。会话、收件箱与后台任务存活。页面通过启动层的 `/api/events` 得知变化：默认提示「更新」后原地换新（不整页刷新，切换原子），设置页可改为自动（流式回合结束后应用）；只有新进程才提示刷新。**没有文件监听**——构建失败、新生成导入失败、`createHost` 中途失败或自检失败时旧生成与共享状态保持不变，错误作为工具结果回到模型上下文。启动层 `main.ts` 是唯一不可热换的部分；生成登记、回收、回滚与页面更新的细节见 [`docs/hot-reload.md`](hot-reload.md)。
+- 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物，产物与当前生成逐字节相同则返回 `unchanged` 且不换代码；有变化时把 `dist/` 硬链接成新的不可变快照 `.softlet/generations/<n>/`，在写缓冲的共享状态视图上创建新生成并自检，成功后一次性提交并交换——路由、工具、runner、kernel、planner 与静态页面产物全部热替换，进程与端口不变，revision 加一。只有调用 `apply` 的那个回合被交接（旧生成以 `reload` 结束该步，执役的新生成用新代码继续同一回合，模型上下文只多出 apply 的工具结果）；其它回合留在旧生成里跑完，旧生成在没有请求与回合持有时退役，最近 4 代保留供 `POST /api/rollback` 使用。会话、收件箱与后台任务存活。页面通过启动层的 `/api/events` 得知变化：默认提示「更新」后原地换新（不整页刷新，切换原子），设置页可改为自动（流式回合结束后应用）；只有新进程才提示刷新。**没有文件监听**——构建失败、新生成导入失败、`createHost` 中途失败或自检失败时旧生成与共享状态保持不变，错误作为工具结果回到模型上下文。启动层 `main.ts` 是唯一不可热换的部分：产物里的 `main.js` 与运行中启动层不同时 `apply` 返回 `bootChanged:true` 并写明要换进程才生效，换进程用用户端点 `POST /api/restart`（不是模型工具；打断所有会话，不自动续跑）。生成登记、回收、回滚、用户重启与页面更新的细节见 [`docs/hot-reload.md`](hot-reload.md)。
 
 ## 提示词与上下文块
 
@@ -172,7 +172,8 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `DELETE /api/model`：删掉 pin，恢复跟随机器默认；
 - `PUT /api/defaults`：校验并写回 `<home>/.config/softlet/settings.json` 的 provider/model/thinkingLevel；影响所有未 pin 的 cell；
 - `PUT /api/port`：校验 1…65535 并探测占用（正在用的那个除外），原子写回 `config.json` 的 `port` 并热切换监听；越界 400，被占用 409；
-- `POST /api/apply`：重建产物并热替换正在服务的生成，返回 `{ok, revision, log, generation?, reloaded?, tools?, addedTools?, removedTools?}`；构建串行排队，运行中的回合被交接给新生成继续；页面靠 `/api/events` 推送（`/health.revision` 兜底）判断要不要更新；
+- `POST /api/apply`：重建产物并热替换正在服务的生成，返回 `{ok, revision, log, generation?, reloaded?, tools?, addedTools?, removedTools?, bootChanged?}`；构建串行排队，运行中的回合被交接给新生成继续；页面靠 `/api/events` 推送（`/health.revision` 兜底）判断要不要更新；
+- `POST /api/restart`：用户端点，让启动器换一个新进程（退出码 75）。无参数（带 `resume`/`session`/`turnId` 等返回 400 `restart_takes_no_options`），返回 202 `{ok, restarting, interrupted}`；打断所有会话的活动回合且不自动续跑（写 `turn/end {status:"interrupted", reason:"restart"}`，可用 `/api/sessions/resume` 手动继续）；
 - `POST /api/steer`：回合进行中插一句话；body `{session?, text, images?}`，返回 202 `{steered, session, turnId, seq}`。它不打断正在发出的请求、不新开回合：消息立即写进日志（`message/user` 带 `steer` 标记），并在模型下一次请求前按到达顺序送达，包在 `<softlet:interjection>` 块里。该 session 没有回合在跑时 409 `no_turn_is_running`；
 - `POST /api/stop`：停止指定（缺省当前）session 的回合；该 session 没有回合在跑时返回 409；
 - `POST /api/sessions/resume`：继续指定（缺省当前）session 被停止的回合；没有可续跑的回合、或该 session 已有回合在跑时返回 409；不同 session 可以同时续跑；
@@ -189,9 +190,10 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 关闭；每次把收件箱交给模型请求时另写一条 `turn/request {turnId, seqs}` —— 它是"这句话到底被读到没有"
 的凭据（插话送达到被读到之间可能隔着一整段答案，见 ADR-B3JT3QGH）。每次请求都写，`seqs` 为空也写：
 这条记录存在，才说明这个会话的宿主会报告读过什么；它的**位置**还是那句话真正进入对话的地方——投影
-把被带走的插话发在这里（而不是它被写下的位置），下一轮的 prompt 因此是上一次请求的延长；崩溃恢复会补写 `turn/interrupt {reason:"crash"}`；用户停止与热替换交接写 `turn/end {status:"interrupted", reason}`；续跑写 `turn/resume`（`mode: auto | manual | reload`，以及 `reason`）。记录只增
+把被带走的插话发在这里（而不是它被写下的位置），下一轮的 prompt 因此是上一次请求的延长；崩溃恢复会补写 `turn/interrupt {reason:"crash"}`；用户停止、用户重启与热替换交接写 `turn/end {status:"interrupted", reason}`（`user` / `restart` / `reload`）；续跑写 `turn/resume`（`mode: auto | manual | reload`，以及 `reason`）。记录只增
 不改，旧代码读新日志仍能工作。`POST /api/stop` 是**暂停**：`turn/end` 记 `interrupted`，页面给
-「继续」，用户停掉的回合宿主不自动续跑。进程被杀或崩溃留下的未闭合回合，下次启动补一条
+「继续」，用户停掉的回合宿主不自动续跑。`POST /api/restart` 同理不自动续跑；它写的
+`reason:"restart"` 回合在下次启动被跳过，页面标「未续跑」，可手动继续。进程被杀或崩溃留下的未闭合回合，下次启动补一条
 `turn/interrupt` 并自动续跑；所有 open 回合都会恢复，不设全局并发上限、不排队。`apply` 热替换
 时正在运行的回合也被交接：旧生成写 `turn/end {status:"interrupted", reason:"reload"}`，新生成立刻用新代码
 继续同一回合，不占崩溃预算。崩溃的自动续跑每回合最多 2 次；`POST /api/sessions/resume` 不设上限。续跑时未写完的正文是最后一条 assistant 消息，

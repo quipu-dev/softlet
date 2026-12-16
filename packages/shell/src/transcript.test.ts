@@ -336,21 +336,22 @@ describe("turns", () => {
     expect(turnLabel(turn!)).toContain("已停止");
   });
 
-  it("keeps a restart-interrupted turn pending instead of calling it done", () => {
+  it("marks a restart-interrupted turn stopped, not pending: the next process never continues it", () => {
     const [turn] = groupTurns(
       [
         { kind: "turn", event: "start", time: 1000 },
         { kind: "user", text: "重启一下", time: 1000 },
         { kind: "thinking", text: "准备重启", time: 1100 },
-        { kind: "notice", text: "这一轮因重启结束；新进程会从断开处继续。", time: 1200 },
+        { kind: "notice", text: "这一轮因重启结束；重启后不会自动续跑，可以手动继续。", time: 1200 },
         { kind: "turn", event: "end", status: "interrupted", reason: "restart", time: 1200 }
       ],
       false
     );
-    expect(turn?.status).toBe("pending");
+    expect(turn?.status).toBe("stopped");
     expect(turn?.running).toBe(false);
     expect(turn?.reason).toBe("restart");
-    expect(turnLabel(turn!)).toContain("等待续跑");
+    expect(turnLabel(turn!)).toContain("未续跑");
+    expect(turnLabel(turn!)).not.toContain("等待续跑");
     expect(turnLabel(turn!)).not.toContain("已完成");
   });
 

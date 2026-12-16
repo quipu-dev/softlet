@@ -518,7 +518,7 @@ export class CellRunner {
         session.append("message/notice", {
           text:
             interrupted === "restart"
-              ? "这一轮因重启结束；新进程会从断开处继续。"
+              ? "这一轮因重启结束；重启后不会自动续跑，可以手动继续。"
               : stopped
                 ? `这一轮已停止：${error ?? "stopped"}`
                 : `这一轮未完成：${error ?? result.status}`

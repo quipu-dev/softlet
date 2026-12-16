@@ -8,6 +8,9 @@
  *   node start.js                 # build if stale, then run
  *   node start.js --build-only    # build, then exit (how a running cell rebuilds)
  *
+ * A child that exits 75 asks for a fresh process; the launcher rebuilds what
+ * moved and starts it on the same port (bounded against a boot loop).
+ *
  * Artifacts land in one root (`out`, default `dist/`), one directory per
  * package, and `node_modules/@softlet/*` points at them so Node resolves the
  * compiled code instead of the sources.
@@ -218,9 +221,25 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   });
 }
 
-// One process, one generation: code changes are hot-swapped inside the entry
-// (`apply`), so the launcher only starts the process and follows its exit.
-process.exit(await run(await choosePort()));
+// Code changes are hot-swapped inside the entry (`apply`). A process that
+// exits 75 asks for a fresh one (`POST /api/restart`): the launcher rebuilds
+// what moved and starts the next process on the same port. The window bound
+// keeps an immediate exit 75 (a boot loop) from running forever.
+const RESTART_EXIT = 75;
+const RESTART_WINDOW_MS = 10_000;
+const RESTART_LIMIT = 3;
+let restarts = [];
+for (;;) {
+  const code = await run(await choosePort());
+  if (code !== RESTART_EXIT) process.exit(code);
+  const now = Date.now();
+  restarts = [...restarts.filter((at) => now - at < RESTART_WINDOW_MS), now];
+  if (restarts.length > RESTART_LIMIT) {
+    fail(`restart loop: exited ${RESTART_EXIT} ${restarts.length} times within ${RESTART_WINDOW_MS / 1000} seconds`);
+  }
+  console.log("start: restart requested; starting a new process");
+  if (needsBuild() && !(await build())) process.exit(1);
+}
 
 function listPackages(root) {
   if (!existsSync(root)) fail(`source root missing: ${relative(CELL, root)}`);

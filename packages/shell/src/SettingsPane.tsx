@@ -120,6 +120,7 @@ export function SettingsPane({
   onSaveDefaults,
   onSavePort,
   onApply,
+  onRestart,
   autoUpdate,
   onAutoUpdate
 }: {
@@ -132,6 +133,8 @@ export function SettingsPane({
   onSaveDefaults: (defaults: Defaults) => Promise<void>;
   onSavePort: (port: number) => Promise<number>;
   onApply: () => Promise<{ ok: boolean; revision?: number; log?: string }>;
+  /** Ask the launcher for a new process; interrupts every session and continues none. */
+  onRestart: () => Promise<{ ok: boolean; restarting?: boolean; interrupted?: number }>;
   /** Whether a rebuilt page swaps itself in without waiting for a click. */
   autoUpdate: boolean;
   onAutoUpdate: (value: boolean) => void;
@@ -154,7 +157,8 @@ export function SettingsPane({
   const [portEdited, setPortEdited] = useState(restoredPort.edited);
   const [notices, setNotices] = useState<Partial<Record<Scope, Notice>>>({});
   /** A destructive action asks in place, twice, instead of a native dialog. */
-  const [confirming, setConfirming] = useState<"default" | "follow" | undefined>(undefined);
+  const [confirming, setConfirming] = useState<"default" | "follow" | "restart" | undefined>(undefined);
+  const [restarting, setRestarting] = useState(false);
 
   const note = (scope: Scope, notice: Notice | undefined): void => {
     setNotices((current) => ({ ...current, [scope]: notice }));
@@ -314,6 +318,24 @@ export function SettingsPane({
       note("host", { text: messageOf(error), tone: "warn" });
     } finally {
       setApplying(false);
+    }
+  };
+
+  // A new process, not a hot swap: the launcher restarts the entry (exit 75),
+  // every running turn is interrupted without automatic continuation, and the
+  // page learns about it from the boot id changing.
+  const restart = async (): Promise<void> => {
+    if (restarting) return;
+    setConfirming(undefined);
+    setRestarting(true);
+    note("host", { text: "正在重启进程…", tone: "muted" });
+    try {
+      await onRestart();
+      note("host", { text: "已请求重启；新进程回来后刷新这一页", tone: "ok" });
+    } catch (error) {
+      note("host", { text: messageOf(error), tone: "warn" });
+    } finally {
+      setRestarting(false);
     }
   };
 
@@ -768,6 +790,36 @@ export function SettingsPane({
             <Status notice={notices.host} />
           </div>
           <p className="cell-note">重建产物并热替换服务；不中断后台任务与会话。</p>
+
+          <div className="cell-scope-actions">
+            {confirming === "restart" ? (
+              <>
+                <span className="cell-note">打断所有会话且不自动续跑，换一个新进程？</span>
+                <button
+                  type="button"
+                  className="cell-button cell-button-primary"
+                  onClick={() => void restart()}
+                >
+                  确认重启
+                </button>
+                <button type="button" className="cell-button" onClick={() => setConfirming(undefined)}>
+                  取消
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="cell-button"
+                onClick={() => setConfirming("restart")}
+                disabled={applying || restarting}
+              >
+                {restarting ? "重启中…" : "重启进程"}
+              </button>
+            )}
+          </div>
+          <p className="cell-note">
+            换一个新进程：生效启动层改动、回收累积的旧模块图。打断所有会话，不自动续跑，回合可手动继续。
+          </p>
         </section>
       </div>
     </div>

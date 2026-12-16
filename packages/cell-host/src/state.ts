@@ -29,6 +29,8 @@ export type ApplyResult = {
   unchanged?: boolean;
   /** The retained generation a rollback restored, when the swap was a rollback. */
   rolledBackTo?: number;
+  /** True when the built boot layer differs from the one this process started with. */
+  bootChanged?: boolean;
   /** The tools the new generation offers; present when reloaded or unchanged. */
   tools?: string[];
   /** Tools the reload added to the model's request schemas. */
@@ -81,6 +83,8 @@ export type ActiveTurn = {
   startedAt: number;
   /** A hot replacement asked this turn to stop so the new generation continues it. */
   handoff?: boolean;
+  /** A user restart asked this turn to stop; the next process does not continue it. */
+  restart?: boolean;
   /** The generation that started this turn; used to hand off only older turns. */
   generation?: number;
 };
@@ -142,6 +146,12 @@ export type HotHost = {
   verify?: () => void | Promise<void>;
   /** First process boot only: close turns a dead process left open and resume them. */
   recover?: () => Promise<void>;
+  /**
+   * A user restart is leaving: abort every active turn and close its log as
+   * interrupted with reason `restart` (no automatic continuation). Returns how
+   * many turns were stopped.
+   */
+  prepareRestart?: () => Promise<number>;
   /** Called on process shutdown; stop jobs owned by the host. */
   shutdown?: () => Promise<void>;
 };

@@ -12,6 +12,6 @@ description: 进程不重启地热替换宿主生成：apply 后路由、工具�
 - 交接只针对调用 apply 的回合，经共享的 `pendingHandoffs` 队列由当前执役的生成恢复；15 秒不退出会写可见通知并再次 abort。`POST /api/rollback` 把保留快照重新激活为新序号生成。
 - `PUT /api/port` 先原子写回 `config.json` 再在新端口起监听（失败回滚配置、保留旧监听），成功后关闭旧监听，不需要重启。
 - 页面产物每代随快照提供：`/api/ui` 发布 entry/css/vendor；页面默认提示「更新」后原子就地换 chunk（共享 vendor React，新样式预加载并在导入成功后启用），vendor 变化或新进程才整页刷新。
-- 唯一需要重启（由外部拉起进程）的是启动层 `main.ts` 自身、`start.js` 的启动流程、共享状态协议变化；已加载的旧模块无法卸载，长期运行由外部重启回收；见 `docs/hot-reload.md`。
+- 启动层改动不会被热换：产物里 `cell-host/main.js` 与运行中的启动层不同时，apply 结果带 `bootChanged:true` 并写明要换进程才生效。用户端点 `POST /api/restart`（无参数，见 `catalog/restart.md`）让启动器以退出码 75 起新进程；共享状态协议变化、外部依赖升级也走它。已加载的旧模块无法卸载，换进程是唯一的回收方式；见 `docs/hot-reload.md`。
 
-验证：`pnpm test turn resume-notice contract conversation`；`pnpm test:e2e tests/e2e/hot-reload.e2e.ts tests/e2e/hot-reload-turn.e2e.ts`。
+验证：`pnpm test turn resume-notice contract conversation`；`pnpm test:e2e tests/e2e/hot-reload.e2e.ts tests/e2e/hot-reload-turn.e2e.ts tests/e2e/restart.e2e.ts`。

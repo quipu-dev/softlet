@@ -17,7 +17,10 @@
  * refreshes or accepts an update.
  *
  * This boot file itself is the irreducible base: changing it needs the process
- * to be started again (see docs/hot-reload.md).
+ * to be started again (see docs/hot-reload.md). `apply` reports such a change
+ * as `bootChanged`; `POST /api/restart` is the user-facing way to ask the
+ * launcher for a new process (exit 75), interrupting every active turn without
+ * continuing any of them automatically.
  */
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -62,6 +65,21 @@ const KEEP_RETIRED = 4;
 const BUILD_TIMEOUT_MS = 180_000;
 /** How long the build output kept for a result may be. */
 const BUILD_LOG_LIMIT = 8 * 1024 * 1024;
+/** Exit code that asks the launcher to rebuild what moved and start a new process. */
+const RESTART_EXIT = 75;
+/** How long a restart may wait for a build in flight or a turn to unwind. */
+const RESTART_STOP_MS = 5000;
+
+/** Digest of the boot file this process actually started from, before any build. */
+const BOOT_ENTRY = fileURLToPath(import.meta.url);
+function fileDigest(path: string): string | undefined {
+  try {
+    return createHash("sha256").update(readFileSync(path)).digest("hex");
+  } catch {
+    return undefined;
+  }
+}
+const bootDigest = fileDigest(BOOT_ENTRY);
 
 const shared: SharedState = {
   revision: 0,
@@ -529,6 +547,16 @@ function handleRequest(req: IncomingMessage, res: ServerResponse): void {
     serveEventStream(req, res);
     return;
   }
+  if (req.method === "POST" && pathname === "/api/restart") {
+    void handleRestart(req, res);
+    return;
+  }
+  if (shuttingDown) {
+    res.statusCode = 503;
+    res.setHeader("content-type", "application/json; charset=utf-8");
+    res.end(JSON.stringify({ error: "restarting" }));
+    return;
+  }
   const generation = currentGeneration;
   const host = generation?.host;
   if (generation === undefined || host === undefined) {
@@ -663,8 +691,13 @@ async function swapIn(
   const staged = stagedShared(shared);
   const loadStarted = Date.now();
   let host: HotHost;
+  // The boot layer itself is never swapped: a rebuilt main.js only runs when
+  // the launcher starts a new process. Flag the difference so `apply` does not
+  // pretend a boot-layer change is live.
+  let bootChanged = false;
   try {
     materialize(targetDir);
+    bootChanged = bootDigest !== undefined && fileDigest(join(targetDir, "cell-host", "main.js")) !== bootDigest;
     host = await loadHost(targetDir, staged.view);
   } catch (error) {
     rmSync(targetDir, { recursive: true, force: true });
@@ -676,6 +709,9 @@ async function swapIn(
       log: `${log}\n[hot-reload] ${message}`.slice(-4000)
     };
   }
+  const bootNote = bootChanged
+    ? "\n[hot-reload] boot layer changed (main.js): this generation builds with it, but the running process keeps its old boot layer until POST /api/restart starts a new one"
+    : "";
   staged.commit();
   const tools = shared.toolNames === undefined ? [] : [...shared.toolNames];
   const previous = currentGeneration;
@@ -711,10 +747,11 @@ async function swapIn(
   return {
     ok: true,
     revision: shared.revision,
-    log,
+    log: bootNote === "" ? log : `${log}${bootNote}`.slice(-4000),
     generation: sequence,
     reloaded: true,
     tools,
+    ...(bootChanged ? { bootChanged: true } : {}),
     generations: retainedCount(),
     ...extra
   };
@@ -896,6 +933,108 @@ async function main(): Promise<void> {
   });
   const name = manifestName();
   console.log(`cell ${name} on http://127.0.0.1:${actualPort}`);
+}
+
+function wait(ms: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, ms));
+}
+
+function sendJson(res: ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(body));
+}
+
+async function readSmallBody(req: IncomingMessage, limit: number): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > limit) throw new Error("body_too_large");
+    chunks.push(buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+/**
+ * The user's restart: a process-level switch, not a model tool. It takes no
+ * options — every active turn is interrupted with reason `restart` and the
+ * next process does not continue any of them automatically. The page learns
+ * about it from its `bootId` changing in `/health`.
+ */
+async function handleRestart(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  if (!localRequestAllowed(req)) {
+    sendJson(res, 403, { error: "forbidden_host" });
+    return;
+  }
+  if (shuttingDown) {
+    sendJson(res, 202, { ok: true, restarting: true, interrupted: 0 });
+    return;
+  }
+  let raw = "";
+  try {
+    raw = await readSmallBody(req, 64 * 1024);
+  } catch {
+    sendJson(res, 413, { error: "body_too_large" });
+    return;
+  }
+  if (raw.trim() !== "") {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      sendJson(res, 400, { error: "invalid_json" });
+      return;
+    }
+    const empty =
+      parsed === null ||
+      (typeof parsed === "object" && !Array.isArray(parsed) && Object.keys(parsed as object).length === 0);
+    if (!empty) {
+      sendJson(res, 400, { error: "restart_takes_no_options" });
+      return;
+    }
+  }
+  const interrupted = shared.turns.size;
+  res.once("finish", () => setImmediate(() => void restartProcess()));
+  res.once("close", () => setImmediate(() => void restartProcess()));
+  sendJson(res, 202, { ok: true, restarting: true, interrupted });
+}
+
+let restarting = false;
+async function restartProcess(): Promise<void> {
+  if (restarting) return;
+  restarting = true;
+  shuttingDown = true;
+  console.log("[cell] restart requested; interrupting turns and starting a new process");
+  try {
+    server?.close();
+    server?.closeIdleConnections();
+  } catch {
+    // already closed
+  }
+  try {
+    abortBuild?.();
+  } catch {
+    // already done
+  }
+  await Promise.race([swapQueue.catch(() => undefined), wait(RESTART_STOP_MS)]);
+  for (const send of eventClients) send({ type: "shutdown" });
+  eventClients = new Set();
+  const host = currentGeneration?.host;
+  if (typeof host?.prepareRestart === "function") {
+    try {
+      await Promise.race([host.prepareRestart(), wait(RESTART_STOP_MS)]);
+    } catch (error) {
+      console.warn(`[cell] restart: could not interrupt turns: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  const jobs = shared.jobs as { shutdown?: () => Promise<void> } | undefined;
+  const done = Promise.resolve()
+    .then(() => host?.shutdown?.())
+    .then(() => jobs?.shutdown?.())
+    .catch(() => undefined);
+  await Promise.race([done, wait(RESTART_STOP_MS)]);
+  process.exit(RESTART_EXIT);
 }
 
 let shuttingDown = false;

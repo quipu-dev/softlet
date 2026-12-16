@@ -277,6 +277,7 @@ describe("hot replacement", () => {
       { method: "POST" }
     );
     expect(applied).toMatchObject({ ok: true, revision: 1, reloaded: true });
+    expect((applied as { bootChanged?: boolean }).bootChanged).toBeUndefined();
     const second = await getJson<{ version: string; lib: string; pid: number; generation: number; revision: number }>(
       `${base}/health`
     );
@@ -351,6 +352,18 @@ describe("hot replacement", () => {
     const moved = await getJson<{ version: string; pid: number }>(`http://127.0.0.1:${nextPort}/health`);
     expect(moved.version).toBe("v3");
     expect(moved.pid).toBe(first.pid);
+
+    // A changed boot layer is built and snapshotted, but the running process
+    // keeps its old boot layer: the result says so instead of pretending.
+    const bootFile = join(cell, "packages", "cell-host", "main.mjs");
+    writeFileSync(bootFile, `${readFileSync(bootFile, "utf8")}\n// boot-layer edit\n`);
+    const booted = await getJson<{ ok: boolean; reloaded: boolean; bootChanged?: boolean; log: string }>(
+      `http://127.0.0.1:${nextPort}/api/apply`,
+      { method: "POST" }
+    );
+    expect(booted).toMatchObject({ ok: true, reloaded: true, bootChanged: true });
+    expect(booted.log).toContain("boot layer changed");
+    expect((await getJson<{ pid: number }>(`http://127.0.0.1:${nextPort}/health`)).pid).toBe(first.pid);
     expect(output).toContain("hot-reloaded generation");
   });
 

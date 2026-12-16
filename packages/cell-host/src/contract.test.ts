@@ -49,7 +49,7 @@ describe("cell contract", () => {
     expect(paths).toContain("POST /api/jobs/stop");
     expect(paths).toContain("POST /api/jobs/clear");
     expect(paths).toContain("GET /api/health");
-    expect(paths).not.toContain("POST /api/restart");
+    expect(paths).toContain("POST /api/restart");
   });
 
   it("publishes event shapes, limits and error codes as facts", () => {

@@ -47,16 +47,16 @@ describe("history grouping", () => {
     ]);
   });
 
-  it("keeps a restart-interrupted turn pending through history reload", () => {
+  it("keeps a restart-interrupted turn stopped through history reload", () => {
     const records = [
       record("turn/start", { turnId: "t1", text: "重启一下" }, 1),
       record("message/user", { text: "重启一下" }, 2),
       record("turn/user", { text: "重启一下" }, 3),
       record("turn/end", { turnId: "t1", status: "interrupted", reason: "restart" }, 4)
     ];
-    const [pending] = groupTurns(historyItems(records) as never, false);
-    expect(pending?.status).toBe("pending");
-    expect(pending?.reason).toBe("restart");
+    const [stoppedTurn] = groupTurns(historyItems(records) as never, false);
+    expect(stoppedTurn?.status).toBe("stopped");
+    expect(stoppedTurn?.reason).toBe("restart");
 
     const abandoned = [
       ...records,

@@ -872,6 +872,12 @@ export function App() {
     return result;
   };
 
+  // A user restart asks the launcher for a new process; the page hears the new
+  // boot id on a later `/health` poll and turns that into the refresh prompt.
+  const restart = async (): Promise<{ ok: boolean; restarting?: boolean; interrupted?: number }> => {
+    return postJson<{ ok: boolean; restarting?: boolean; interrupted?: number }>("/api/restart");
+  };
+
   // With automatic updates on, a new build is applied in place: no banner
   // while it waits for the stream to end or while it downloads. A new process
   // still needs a refresh, and a failed swap falls back to the banner.
@@ -946,6 +952,7 @@ export function App() {
         onSaveDefaults={saveDefaults}
         onSavePort={savePort}
         onApply={apply}
+        onRestart={restart}
       />
     </div>
   );

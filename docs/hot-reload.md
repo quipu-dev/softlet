@@ -1,8 +1,9 @@
 # 热替换与热更新
 
 这个 cell 的设计目标是：模型调一次 `apply`，然后**进程不退出、端口不变**，路由、工具、
-runner、kernel、planner 和页面产物全部换新。只提供 `apply` 换代码（以及把保留快照重新激活的
-`POST /api/rollback`）：没有 `restart` 工具或 `POST /api/restart`。
+runner、kernel、planner 和页面产物全部换新。换代码只有 `apply`（以及把保留快照重新激活的
+`POST /api/rollback`）；没有 `restart` 工具。进程换代只有用户端点 `POST /api/restart`，
+它打断所有会话且不自动续跑（见下文「用户重启」）。
 页面刷新仍然是显式操作：`apply` 只在**产物真的变了**时让 revision 加一，浮层提示「界面已更新」，
 由读者决定何时更新。
 
@@ -10,11 +11,11 @@ runner、kernel、planner 和页面产物全部换新。只提供 `apply` 换代
 
 | 层 | 文件 | 是否热换 | 持有 |
 |---|---|---|---|
-| 启动层 | `packages/cell-host/src/main.ts` | 否 | HTTP 监听、端口、共享状态、生成登记与回收、`/api/events` 推送、构建与快照 |
-| 生成 | `packages/cell-host/src/host.ts` 及其整张模块图 | 是 | 全部路由（除 `/api/events`）、工具、runner、配置逻辑 |
+| 启动层 | `packages/cell-host/src/main.ts` | 否 | HTTP 监听、端口、共享状态、生成登记与回收、`/api/events` 推送、`POST /api/restart`、构建与快照 |
+| 生成 | `packages/cell-host/src/host.ts` 及其整张模块图 | 是 | 全部路由（除 `/api/events` 与 `/api/restart`）、工具、runner、配置逻辑 |
 | 内核 / planner / session | `packages/kernel`、`packages/planner`、`packages/session` | 是 | 通过 `@softlet/*` 解析到当前生成的快照 |
 | 页面产物 | `packages/cell-host/ui`、`packages/shell` → `dist/cell-host/shell/` | 是（更新后生效） | 静态文件从本代快照读取 |
-| 启动器 | `start.js` | 否（但 `apply` 会启动新的 `node start.js --build-only` 进程，改动在下一次 apply 的构建里生效） | 依赖检查、构建、拉起入口 |
+| 启动器 | `start.js` | 否（但 `apply` 会启动新的 `node start.js --build-only` 进程，改动在下一次 apply 的构建里生效） | 依赖检查、构建、拉起入口、退出码 75 的换代循环 |
 
 共享状态（`packages/cell-host/src/state.ts`）放在一个普通对象上，由启动层创建、所有生成共用：
 `revision`、`generation`、会话注册表、当前会话指针、活动回合表、收件箱表、后台任务服务、附件存储、
@@ -41,6 +42,8 @@ runner、kernel、planner 和页面产物全部换新。只提供 `apply` 换代
    stage 与 `tsbuildinfo`。失败时把构建日志作为工具结果返回，旧生成继续服务。
 2. 启动层计算 `dist/` 的内容摘要；与当前执役生成的摘要相同就返回
    `{ok:true, unchanged:true, reloaded:false}`：不建快照、不导入、`revision` 不动、不交接回合。
+   产物里的 `cell-host/main.js` 与运行中启动层的摘要不同时，结果带 `bootChanged:true` 并写明
+   启动层改动要等 `POST /api/restart` 换进程才生效。
 3. 摘要变化时，把 `dist/` 硬链接成新的不可变快照 `.softlet/generations/<seq>/`（跨设备回退拷贝）。
 4. 启动层给 `createHost` 一个写缓冲的 `shared` 视图：构造期间的属性写先落 overlay。导入快照里的
    `cell-host/host.js`，调用 `createHost(view, boot)`，再调用可选的 `verify()`（工具提示词条目齐全、
@@ -91,13 +94,40 @@ runner、kernel、planner 和页面产物全部换新。只提供 `apply` 换代
   聊天滚动位置、过程块/行的展开选择存在 `sessionStorage`（键分别以 `cell.settings.`、`cell.pending.`、
   `cell.chat.scroll.`、`cell.view.open` 开头），重挂载时恢复（见 ADR-W4VH1JR4）。
 
+## 用户重启
+
+`POST /api/restart` 是唯一的进程换代入口，面向用户而不是模型工具（`CELL_TOOL_NAMES` 不变）。
+它是进程级动作，所以由启动层提供：
+
+- **契约**：无参数。空 body 或 `{}` 之外的一切（`resume` / `session` / `turnId` 等）返回 400
+  `restart_takes_no_options`；沿用本地请求守卫；成功返回 202 `{ok, restarting, interrupted}`。
+- **语义**：打断**所有**会话的活动回合，不自动续跑。执役生成的 `prepareRestart()` 给每个活动回合
+  打 `restart` 标记并 abort，runner 写 `turn/end {status:"interrupted", reason:"restart"}` 与
+  「这一轮因重启结束；重启后不会自动续跑，可以手动继续」的 notice；2.5 秒未退出的回合由
+  `prepareRestart()` 补写悬空调用结果、`turn/interrupt` 与 `turn/end`。下次启动的
+  `reclaimInterruptedTurns()` 跳过 `reason:"restart"`（与 `"user"` 并列），回合可用
+  `POST /api/sessions/resume` 手动继续。
+- **退出顺序**：置 shuttingDown（新请求 503 `restarting`）→ 关监听、中止并等待排队中的构建 →
+  推 SSE `shutdown` → `prepareRestart()` → host/jobs shutdown → 以退出码 75 退出。
+- **启动器**：收到 75 时对有输入变化的构建重建，再在同端口起新进程（新 pid、新 `bootId`）；
+  10 秒内第 4 次 75 视为启动循环，以 1 退出。不恢复旧的 `resume: "force"`、`.softlet/restart`
+  意图文件或双续跑预算（见 ADR-F7QBSPRV）。
+- **页面**：设置页「宿主」作用域有「重启进程」按钮（二次确认，说明写明打断所有会话、不自动续跑）
+  调用它；页面靠 `/health.bootId` 变化判出 `restart`，继续提示「服务端已重启，这一页需要刷新」；
+  转录里 `reason:"restart"` 的回合是「未续跑」而不是「等待续跑」。
+
+`apply` 不谎称启动层已生效：产物里的 `cell-host/main.js` 与运行中启动层摘要不同时，结果带
+`bootChanged:true`，日志末尾写明它要等 `POST /api/restart` 换进程才生效。
+
 ## 真的需要外部重新拉起进程的部分
 
-启动层刻意保持很小，仍有几件事无法（或不应）在进程内热换，需要外部让进程重新启动——例如崩溃后的
-自动拉起、手动终止后重启、或宿主环境本身变化。`node start.js` 每次启动都会重建并加载最新源码。
+启动层刻意保持很小，仍有几件事无法（或不应）在进程内热换，需要新的进程：软件内用
+`POST /api/restart` 让启动器代劳，进程级故障（崩溃、`kill -9`）由外部拉起。
+`node start.js` 每次启动都会重建并加载最新源码。
 
 1. **`packages/cell-host/src/main.ts`（启动层）本身**：监听 socket、共享状态、生成登记与回收、
-   更新流与快照钩子都在这里。改它要重启进程才生效；所有产品行为都不应放在这一层。
+   更新流与快照钩子都在这里。改它要换进程才生效（`apply` 会返回 `bootChanged:true`）；
+   所有产品行为都不应放在这一层。
 2. **`start.js`（启动器）**：它负责依赖检查、构建与拉起入口。`apply` 每次都启动新的
    `node start.js --build-only` 进程，所以启动器的改动会在**下一次 apply 的构建里**生效，无需为此重启服务进程；
    只有启动器自身无法再构建/拉起时才需要外部修复。
@@ -113,5 +143,6 @@ runner、kernel、planner 和页面产物全部换新。只提供 `apply` 换代
 ## 验证
 
 - `pnpm test packages/cell-host/src/turn.test.ts packages/cell-host/src/resume-notice.test.ts packages/cell-host/src/contract.test.ts packages/cell-host/src/conversation.test.ts`：续跑计数、交接通知、静默 notice 与契约事实。
-- `pnpm test:e2e tests/e2e/hot-reload.e2e.ts tests/e2e/hot-reload-turn.e2e.ts`：真实启动层上的热换、无变化短路、失败回滚（含 `createHost` 中途失败不污染共享状态）、生成登记/回收、启动层 SSE 推送、回滚、交接与端口热切换。
+- `pnpm test:e2e tests/e2e/hot-reload.e2e.ts tests/e2e/hot-reload-turn.e2e.ts`：真实启动层上的热换、无变化短路、失败回滚（含 `createHost` 中途失败不污染共享状态）、生成登记/回收、启动层 SSE 推送、回滚、交接、端口热切换与 `bootChanged`。
+- `pnpm test:e2e tests/e2e/restart.e2e.ts`：`POST /api/restart` 无参数、`prepareRestart()` 收尾、退出 75 后启动器同端口起新进程与启动循环上限。
 - `pnpm probe` / `pnpm probe --ui`：真实 cell 的 apply 与页面刷新提示。
