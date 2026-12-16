@@ -32,7 +32,10 @@
   .cell-ball:hover { background: var(--ball-surface-hover); }
 }
 .cell-ball:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
-.cell-ball[data-open="true"] { display: none; }
+/* 桌面端面板贴在球旁，球留在原位可再次点击收起；只有移动端底部浮卡会盖住球。 */
+@media (max-width: 720px) {
+  .cell-ball[data-open="true"] { display: none; }
+}
 .cell-ball[data-dragging="true"] {
   cursor: grabbing;
   transform: scale(1.04);
