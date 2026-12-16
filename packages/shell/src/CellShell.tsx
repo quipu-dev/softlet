@@ -198,7 +198,7 @@ export function CellShell(props: CellShellProps) {
   // frame with no floating layer at all.
   const panelStyle = dockStyle(dock.state, viewport);
   return createPortal(
-    <div className="cell-layer" style={panelStyle}>
+    <div className="cell-layer" data-shell="cell" style={panelStyle}>
       <FloatingBall
         open={open}
         dock={dock}
