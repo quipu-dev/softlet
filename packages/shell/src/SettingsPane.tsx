@@ -358,6 +358,15 @@ export function SettingsPane({
   const portNumber = Number(portDraft);
   const portValid = Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535;
   const portChanged = portValid && portNumber !== config?.port;
+  const hostHint: Notice =
+    confirming === "restart"
+      ? { text: "确认重启？所有会话会被打断，不会自动续跑，回合可手动继续。", tone: "warn" }
+      : (notices.host ??
+        (!portValid
+          ? { text: "端口要是 1…65535 的整数。", tone: "warn" }
+          : portChanged
+            ? { text: "保存后立即切换监听端口。", tone: "muted" }
+            : { text: "热替换只换代码，不打断会话；重启换新进程，打断所有会话且不自动续跑。", tone: "muted" }));
 
   const profile = draft;
   const defaults = config?.defaults;
@@ -745,39 +754,33 @@ export function SettingsPane({
             <span className="cell-scope-file">这个进程</span>
           </h2>
 
-          <label className="cell-field">
-            <span>启动端口</span>
-            <input
-              aria-label="启动端口"
-              type="number"
-              min={1}
-              max={65535}
-              step={1}
-              placeholder="自动"
-              value={portDraft}
-              onChange={(event) => {
-                setPortDraft(event.target.value);
-                setPortEdited(true);
-                note("host", undefined);
-              }}
-            />
-          </label>
-          <p className="cell-note">
-            {config?.actualPort === undefined ? "" : `当前运行在 ${config.actualPort}。`}
-            {portValid ? "保存后立即切换到新端口。" : "端口要是 1…65535 的整数。"}
-          </p>
-
-          <div className="cell-scope-actions">
+          <div className="cell-port-row">
+            <label className="cell-field">
+              <span>端口</span>
+              <input
+                aria-label="启动端口"
+                type="number"
+                min={1}
+                max={65535}
+                step={1}
+                placeholder="自动"
+                value={portDraft}
+                onChange={(event) => {
+                  setPortDraft(event.target.value);
+                  setPortEdited(true);
+                  note("host", undefined);
+                }}
+              />
+            </label>
             <button
               type="button"
               className="cell-button"
               onClick={() => void savePort()}
               disabled={savingPort || !portChanged}
             >
-              保存端口
+              保存
             </button>
           </div>
-
           <div className="cell-scope-actions">
             <button
               type="button"
@@ -787,14 +790,8 @@ export function SettingsPane({
             >
               {applying ? "热替换中…" : "重建并热替换"}
             </button>
-            <Status notice={notices.host} />
-          </div>
-          <p className="cell-note">重建产物并热替换服务；不中断后台任务与会话。</p>
-
-          <div className="cell-scope-actions">
             {confirming === "restart" ? (
               <>
-                <span className="cell-note">打断所有会话且不自动续跑，换一个新进程？</span>
                 <button
                   type="button"
                   className="cell-button cell-button-primary"
@@ -817,8 +814,15 @@ export function SettingsPane({
               </button>
             )}
           </div>
-          <p className="cell-note">
-            换一个新进程：生效启动层改动、回收累积的旧模块图。打断所有会话，不自动续跑，回合可手动继续。
+          {/* One fixed line at the bottom of the scope: the hint explains what
+              the buttons do, and a run's notice replaces it without the
+              section growing, shrinking or moving. */}
+          <p
+            className="cell-host-hint"
+            data-tone={hostHint.tone}
+            title={hostHint.text}
+          >
+            {hostHint.text}
           </p>
         </section>
       </div>

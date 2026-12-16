@@ -294,6 +294,16 @@
   text-decoration: underline;
 }
 
+/* The port field and its save button are one row: the button is the field's
+   commit, not a separate action. */
+.cell-port-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cell-port-row .cell-field { flex: 1; min-width: 0; }
+.cell-port-row .cell-button { flex: none; height: 32px; }
+
 .cell-field {
   display: grid;
   grid-template-columns: 64px minmax(0, 1fr);
@@ -401,6 +411,21 @@
   font-size: 12px;
   text-align: right;
 }
+
+/* The host scope's one hint/notice line: fixed height, never wraps, sits at
+   the bottom of the section so a message replaces the hint in place. */
+.cell-host-hint {
+  margin: 0;
+  height: 18px;
+  line-height: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cell-host-hint[data-tone="ok"] { color: var(--ok); }
+.cell-host-hint[data-tone="warn"] { color: var(--warn); }
 
 .cell-status:empty { min-height: 0; }
 
