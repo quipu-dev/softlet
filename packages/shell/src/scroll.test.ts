@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { toggleScrollTarget, holdFollow, isNearBottom, takeFollowHold } from "./scroll.js";
+import { followAfterScroll, toggleScrollTarget, holdFollow, isNearBottom, takeFollowHold } from "./scroll.js";
 
 describe("isNearBottom", () => {
   it("is true at the bottom and within the threshold", () => {
@@ -14,6 +14,31 @@ describe("isNearBottom", () => {
 
   it("treats content shorter than the viewport as pinned", () => {
     expect(isNearBottom({ scrollTop: 0, scrollHeight: 200, clientHeight: 400 })).toBe(true);
+  });
+});
+
+describe("followAfterScroll", () => {
+  it("keeps following while the reader is at the bottom or moves down to it", () => {
+    expect(followAfterScroll({ scrollTop: 600, scrollHeight: 1000, clientHeight: 400 }, 600)).toBe(true);
+    expect(followAfterScroll({ scrollTop: 600, scrollHeight: 1000, clientHeight: 400 }, 520)).toBe(true);
+  });
+
+  it("stops following on a small upward scroll that stays inside the threshold", () => {
+    // The reader nudged the view up 10px while output streams: close enough to
+    // the bottom to pass isNearBottom, but the view is theirs now.
+    const box = { scrollTop: 590, scrollHeight: 1000, clientHeight: 400 };
+    expect(isNearBottom(box)).toBe(true);
+    expect(followAfterScroll(box, 600)).toBe(false);
+  });
+
+  it("stops following once the reader is above the threshold", () => {
+    expect(followAfterScroll({ scrollTop: 0, scrollHeight: 1000, clientHeight: 400 }, 600)).toBe(false);
+  });
+
+  it("keeps following when the browser clamps scrollTop as content shrinks", () => {
+    // Shorter content pulls the view to the new bottom without the reader
+    // touching anything: scrollTop dropped, but the view is still at the end.
+    expect(followAfterScroll({ scrollTop: 400, scrollHeight: 800, clientHeight: 400 }, 600)).toBe(true);
   });
 });
 

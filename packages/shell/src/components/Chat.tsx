@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import type { Item, OutboxItem, ToolImage } from "../types.js";
 import { groupTurns } from "../transcript.js";
 import { usePersistentState } from "../hooks/usePersistentState.js";
-import { isNearBottom, takeFollowHold } from "../scroll.js";
+import { followAfterScroll, takeFollowHold } from "../scroll.js";
 import { TurnView } from "./Turn.js";
 
 function readPosition(key: string): string | undefined {
@@ -62,6 +62,13 @@ export function Chat(props: {
   /** The reader is at the bottom, so new output may move the view. */
   const stick = useRef(true);
   const lastHeight = useRef(0);
+  /** The scrollTop the last scroll event or our own scroll left behind, to tell which way the reader moved. */
+  const lastTop = useRef(0);
+  /** Move the transcript ourselves; the direction tracker must not mistake it for the reader. */
+  const scrollTo = useCallback((element: HTMLDivElement, top: number): void => {
+    element.scrollTop = top;
+    lastTop.current = element.scrollTop;
+  }, []);
   const [unseen, setUnseen] = useState(false);
   /** Pictures admitted but not sent yet; they are already in the store. */
   const [pending, setPending] = usePersistentState<ToolImage[]>(`cell.pending.${props.sessionId}`, []);
@@ -86,9 +93,9 @@ export function Chat(props: {
     stick.current = true;
     lastHeight.current = element?.scrollHeight ?? 0;
     setUnseen(false);
-    if (element !== null) element.scrollTop = element.scrollHeight;
+    if (element !== null) scrollTo(element, element.scrollHeight);
     writePosition(scrollKey, "bottom");
-  }, [scrollKey]);
+  }, [scrollKey, scrollTo]);
 
   // A new session starts at its latest line, not wherever the old one sat.
   useLayoutEffect(() => {
@@ -96,8 +103,8 @@ export function Chat(props: {
     lastHeight.current = 0;
     setUnseen(false);
     const element = messages.current;
-    if (element !== null) element.scrollTop = element.scrollHeight;
-  }, [props.sessionId]);
+    if (element !== null) scrollTo(element, element.scrollHeight);
+  }, [props.sessionId, scrollTo]);
 
   // An in-place update remounts this component; the reading position comes back
   // from the last scroll instead of jumping to the bottom of a long transcript.
@@ -109,7 +116,7 @@ export function Chat(props: {
       restored.current = true;
       stick.current = true;
       lastHeight.current = element.scrollHeight;
-      element.scrollTop = element.scrollHeight;
+      scrollTo(element, element.scrollHeight);
       return;
     }
     // A position inside the transcript is only meaningful once the transcript
@@ -119,9 +126,9 @@ export function Chat(props: {
     const top = Number(stored);
     if (!Number.isFinite(top)) return;
     stick.current = false;
-    element.scrollTop = top;
+    scrollTo(element, top);
     lastHeight.current = element.scrollHeight;
-  }, [props.items, props.active, props.sessionId, scrollKey]);
+  }, [props.items, props.active, props.sessionId, scrollKey, scrollTo]);
 
   // Scrolling follows the reader: only a reader already at the bottom is moved.
   useLayoutEffect(() => {
@@ -133,13 +140,13 @@ export function Chat(props: {
     const grew = element.scrollHeight > lastHeight.current;
     lastHeight.current = element.scrollHeight;
     if (stick.current) {
-      element.scrollTop = element.scrollHeight;
+      scrollTo(element, element.scrollHeight);
       return;
     }
     if (grew) setUnseen(true);
     // A sentence waiting for its 202 is part of what the reader is watching: it
     // appears under the transcript, so it counts as growth like new output.
-  }, [props.items, props.streaming, props.active, props.outbox]);
+  }, [props.items, props.streaming, props.active, props.outbox, scrollTo]);
 
   // The composer grows with a multi-line draft, up to a share of the screen;
   // beyond that it scrolls inside. A reader already at the bottom stays there
@@ -153,8 +160,8 @@ export function Chat(props: {
     element.style.height = `${next}px`;
     element.style.overflowY = element.scrollHeight > limit ? "auto" : "hidden";
     const list = messages.current;
-    if (list !== null && stick.current) list.scrollTop = list.scrollHeight;
-  }, [draft, props.active, props.sessionId]);
+    if (list !== null && stick.current) scrollTo(list, list.scrollHeight);
+  }, [draft, props.active, props.sessionId, scrollTo]);
 
   // On a phone the keyboard shrinks the visual viewport after the panel moves;
   // a reader who was following the bottom is put back on the last line.
@@ -163,16 +170,17 @@ export function Chat(props: {
     if (visual === undefined || visual === null) return;
     const onResize = (): void => {
       const list = messages.current;
-      if (list !== null && stick.current && props.active) list.scrollTop = list.scrollHeight;
+      if (list !== null && stick.current && props.active) scrollTo(list, list.scrollHeight);
     };
     visual.addEventListener("resize", onResize);
     return () => visual.removeEventListener("resize", onResize);
-  }, [props.active]);
+  }, [props.active, scrollTo]);
 
   const onScroll = (): void => {
     const element = messages.current;
     if (element === null) return;
-    const near = isNearBottom(element);
+    const near = followAfterScroll(element, lastTop.current);
+    lastTop.current = element.scrollTop;
     stick.current = near;
     if (near) {
       // Back at the bottom, so following resumes; a hold from before is stale.
