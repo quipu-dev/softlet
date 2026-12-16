@@ -137,6 +137,10 @@ export function Chat(props: {
     // A block the reader just toggled holds the view: the growth it caused must
     // not pull the transcript back to the bottom underneath the pointer.
     if (takeFollowHold(element)) stick.current = false;
+    // The reader may have scrolled up since our last write before the scroll
+    // event had its turn: the live view is already theirs, so following this
+    // growth would yank it back to the bottom.
+    if (stick.current && !followAfterScroll(element, lastTop.current)) stick.current = false;
     const grew = element.scrollHeight > lastHeight.current;
     lastHeight.current = element.scrollHeight;
     if (stick.current) {
@@ -253,7 +257,18 @@ export function Chat(props: {
       }}
     >
       <div className="messages-wrap">
-        <div className="messages" ref={messages} data-scroll onScroll={onScroll}>
+        <div
+          className="messages"
+          ref={messages}
+          data-scroll
+          onScroll={onScroll}
+          onWheel={(event) => {
+            // An upward wheel turn is the reader taking the view, even before
+            // the browser has moved (and reported) the scroll offset.
+            const element = messages.current;
+            if (event.deltaY < 0 && element !== null && element.scrollTop > 0) stick.current = false;
+          }}
+        >
           {turns.length === 0 ? <p className="empty">还没有对话。</p> : null}
           {turns.map((turn, index) => (
             <TurnView
