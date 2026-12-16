@@ -9,7 +9,6 @@
 ```sh
 pnpm install
 node start.js            # 重建 dist/，在 config.json 的端口（首次启动绑定的临时端口）提供服务
-pnpm dev                 # 等同 node start.js
 ```
 
 目录布局、清单、构建与运行契约：[docs/cell.md](docs/cell.md)。
@@ -42,18 +41,15 @@ pnpm cell:detach <dir>                    # 复制到别处、遮住本仓库、
 测试分层与命令分工见 [`tests/README.md`](tests/README.md)。
 
 ```sh
-pnpm check        # 类型检查 + 源码类型检查 + ADR 检查
 pnpm test         # 源码级测试；不依赖构建
 pnpm test <path>  # 只跑匹配的测试文件或目录
-pnpm test:e2e     # 复制 → 干净构建 → 启动（需要可用的工具链）
-pnpm probe        # 临时实例 + 假模型，验证对话与计量
-pnpm smoke        # HTTP 冒烟
-pnpm walkthrough  # CDP 浏览器走查（需要运行中的 cell 和无头 Chrome）
-pnpm verify       # 构建 + check + test + e2e + smoke + probe
+pnpm verify       # 合并前的完整验证
 ```
+
+其余脚本及组合见 `package.json#scripts`；运行时检查（`probe`、`smoke`、`walkthrough`）按改动面运行。
 
 ## 仓库规则
 
-- `packages/kernel` 是 `@agentic-kernel/core` 0.9.0 的 fork；上游是来源，不是被跟踪的基线。见 `packages/kernel/PROVENANCE.md` 和 ADR-JJKD3XG0。
+- `packages/kernel` 是 `@agentic-kernel/core` 的 fork（上游版本与导入基线见 `packages/kernel/PROVENANCE.md` 与 `packages/kernel/package.json`）；上游是来源，不是被跟踪的基线。见 ADR-JJKD3XG0。
 - `dist/`、`data/`、`.softlet/` 和 `node_modules/` 被忽略；任何凭据都不进入 git。
 - 决策记录在 `docs/adr/`。

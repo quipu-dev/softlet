@@ -4,10 +4,10 @@ description: 图片附件内容寻址存储，规范化后进入上下文
 
 # attachments
 
-入口：`packages/cell-host/src/attachments.ts`；字节在 `data/attachments/v1/<sha256>`。
+入口：`packages/cell-host/src/attachments.ts`（存储路径、尺寸/体积阈值与编码都在这个文件里）。
 
-- 准入时规范化：EXIF 旋转、长边 ≤2048、剥元数据、编码为无损 WebP（超预算退有损）。
-- 源文件 ≤50 MiB、≤6400 万像素；内容寻址、只写一次、永不改写。
+- 准入时规范化：EXIF 旋转、按长边缩放、剥元数据、编码为 WebP（无损优先，超预算退有损）。
+- 内容寻址、只写一次、永不改写。
 - 工具结果只带引用；页面用 `/api/attachment/<id>` 画；模型请求装配时拿同一串字节。
 - 纯文本路由收到稳定占位文本；历史仍保留引用。
 
