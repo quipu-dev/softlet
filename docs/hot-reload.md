@@ -1,39 +1,63 @@
 # 热替换与热更新
 
 这个 cell 的设计目标是：模型调一次 `apply`，然后**进程不退出、端口不变**，路由、工具、
-runner、kernel、planner 和页面产物全部换新。只提供 `apply`：没有 `restart` 工具或 `POST /api/restart`。
-页面刷新仍然是显式操作：`apply` 只让 revision 加一，浮层提示「界面已更新」，由读者决定何时刷新。
+runner、kernel、planner 和页面产物全部换新。只提供 `apply` 换代码（以及把保留快照重新激活的
+`POST /api/rollback`）：没有 `restart` 工具或 `POST /api/restart`。
+页面刷新仍然是显式操作：`apply` 只在**产物真的变了**时让 revision 加一，浮层提示「界面已更新」，
+由读者决定何时更新。
 
 ## 结构
 
 | 层 | 文件 | 是否热换 | 持有 |
 |---|---|---|---|
-| 启动层 | `packages/cell-host/src/main.ts` | 否 | HTTP 监听、端口、共享状态、构建与快照加载 |
-| 生成 | `packages/cell-host/src/host.ts` 及其整张模块图 | 是 | 全部路由、工具、runner、配置逻辑 |
+| 启动层 | `packages/cell-host/src/main.ts` | 否 | HTTP 监听、端口、共享状态、生成登记与回收、`/api/events` 推送、构建与快照 |
+| 生成 | `packages/cell-host/src/host.ts` 及其整张模块图 | 是 | 全部路由（除 `/api/events`）、工具、runner、配置逻辑 |
 | 内核 / planner / session | `packages/kernel`、`packages/planner`、`packages/session` | 是 | 通过 `@softlet/*` 解析到当前生成的快照 |
-| 页面产物 | `packages/cell-host/ui`、`packages/shell` → `dist/cell-host/shell/` | 是（刷新后生效） | 静态文件从活 `dist/` 读取 |
+| 页面产物 | `packages/cell-host/ui`、`packages/shell` → `dist/cell-host/shell/` | 是（更新后生效） | 静态文件从本代快照读取 |
 | 启动器 | `start.js` | 否（但 `apply` 会启动新的 `node start.js --build-only` 进程，改动在下一次 apply 的构建里生效） | 依赖检查、构建、拉起入口 |
 
 共享状态（`packages/cell-host/src/state.ts`）放在一个普通对象上，由启动层创建、所有生成共用：
-`revision`、`generation`、会话注册表、当前会话指针、活动回合表、收件箱表、后台任务服务和附件存储。
+`revision`、`generation`、会话注册表、当前会话指针、活动回合表、收件箱表、后台任务服务、附件存储、
+待交接回合队列。`shared.protocol` 声明这份共享对象的形状版本（`GENERATION_PROTOCOL`）；带着不同
+版本协议的新生成会被拒绝加载，旧生成继续服务，直到进程用两边都新的代码重启。
 因此热换不会丢会话、不会杀后台任务，也不会打断页面正在轮询的 `/health`。
+
+## 生成的生命周期
+
+- **登记**：启动层为每次成功加载的生成记录序号、快照目录、产物摘要、工具表、创建时间、加载耗时、
+  构建耗时与请求计数。`/api/generations` 返回全部记录（含已退役的保留代）、当前执役序号、`bootId`、
+  `revision`、更新流归属（`boot`）、进程内存读数，以及保留旧代过多时的 `restartSuggested` 提示
+  （已加载的旧模块图无法卸载，重启进程是唯一回收方式）。
+- **交接**：新生成接管时，旧生成进入 `retiring`；只有当前没有在处理的请求、也没有属于它的活动回合
+  （`turn.generation === 序号`）时才变为 `retired`，并释放对 host 的引用。
+- **回收**：只有 `retired` 的快照才会被清理；最近 4 代保留下来供 `POST /api/rollback` 使用。
+  被取代的代仍留在 Node 的 ESM 模块表里（内存随 apply 次数增长，`/api/generations` 可观察），
+  长期运行的进程由外部重新拉起以回收。
 
 ## 一次 apply 发生什么
 
-1. 启动层串行执行 `node start.js --build-only`；失败直接把构建日志作为工具结果返回，旧生成继续服务。
-2. 成功后把整个 `dist/` 复制到 `.softlet/generations/<seq>/`——一个不可变的产物快照。
-3. 启动层用 Node 的 `module.registerHooks` 解析 `@softlet/*`：父模块位于某个快照里时，把它们指向**同一快照**下的包入口。
-   相对导入天然落在快照内；外部依赖沿目录向上解析到 cell 的 `node_modules`。因此新一代的整张模块图都是新地址，
-   不会命中 Node 的 ESM 缓存。
-4. 导入快照里的 `cell-host/host.js` 并调用 `createHost(shared, boot)`。构建错误、语法错误、模块初始化异常都在这里被捕获，
-   失败时删除新快照、旧生成保持不变，`/api/apply` 返回 `{ok:false, log}`。
-5. 成功则把请求处理器原子切到新生成，`shared.generation` 与 `shared.revision` 递增。
-6. 快照外的旧生成仍在内存里：调用 `apply` 的宿主在 `boot.apply()` 返回后给活动回合（按创建时的 generation 过滤，只交接旧生成的回合）
-   打上 `handoff` 标记并 `abort` 它的控制器；旧生成在 `apply` 观察记录的边界上中止，写 `turn/end {status:"interrupted", reason:"reload"}` 并退出，不再多发一次模型请求；
-   新生成创建时把自己的 `adoptTurns` 放到共享状态上，等旧回合从活动表移除后以 `mode:"reload"` 继续同一回合，
-   后续模型请求直接带新工具和新代码。页面发起的 `POST /api/apply` 走同一个函数。
-7. `revision` 变化由 `/health` 暴露；页面只是提示「界面已更新，刷新后生效」。`apply` 的结果带回新生成的 `tools` 与相对旧生成的 `addedTools` / `removedTools`，
-   让模型下一步就知道新工具已经在请求 schema 里。
+1. 启动层串行执行 `node start.js --build-only`（独立进程组，超时或关停整组终止）。
+   启动器先比对构建戳，输入未变时直接成功退出；构建本身按包输入摘要复用未变的包，失败保留
+   stage 与 `tsbuildinfo`。失败时把构建日志作为工具结果返回，旧生成继续服务。
+2. 启动层计算 `dist/` 的内容摘要；与当前执役生成的摘要相同就返回
+   `{ok:true, unchanged:true, reloaded:false}`：不建快照、不导入、`revision` 不动、不交接回合。
+3. 摘要变化时，把 `dist/` 硬链接成新的不可变快照 `.softlet/generations/<seq>/`（跨设备回退拷贝）。
+4. 启动层给 `createHost` 一个写缓冲的 `shared` 视图：构造期间的属性写先落 overlay。导入快照里的
+   `cell-host/host.js`，调用 `createHost(view, boot)`，再调用可选的 `verify()`（工具提示词条目齐全、
+   契约可构建、shell manifest 有入口 chunk）。任何一步抛错：删掉新快照、丢弃 overlay，旧生成与共享
+   状态保持原样，返回 `{ok:false, log}`。
+5. 成功则一次性提交 overlay，把请求处理器原子切到新生成，`shared.generation` 与 `shared.revision`
+   递增，启动层向所有 `/api/events` 连接**立即推送** `update`。
+6. **只有调用 apply 的那个回合被交接。** 工具 `apply` 把 `{session, turnId}` 交给宿主；产物变化且换代码
+   成功时，宿主给这一轮打 `handoff` 标记并放进共享的 `pendingHandoffs` 队列，旧 runner 在观测记录边界上
+   中止（不再多发一次模型请求），写 `turn/end {status:"interrupted", reason:"reload"}` 并退出。
+   执役生成（`shared.adoptTurns` 指向的那一代）的观察器看到旧回合离开活动表后，以 `mode:"reload"`
+   继续同一回合；处理前校验自己仍是当前代，所以连续两次 apply 时由最终执役的那一代恢复。
+   其它会话的回合、以及页面发起的 `POST /api/apply` 都不被打断：它们留在旧生成里跑完，旧生成被引用到那时。
+   旧回合 15 秒不退出时，观察器写一条读者可见的通知、再次 abort、从队列移除并记日志。
+7. 交接续跑写 `turn/resume` 与一条带 `silent:true` 的 `message/notice`：读者在转录里看得到，
+   模型上下文里没有——日志已经结束在 apply 的工具结果上。`apply` 的结果带回新生成的 `tools`
+   与相对旧生成的 `addedTools` / `removedTools`，让模型下一步就知道新工具已经在请求 schema 里。
 
 ## 新增一个工具
 
@@ -44,22 +68,31 @@ runner、kernel、planner 和页面产物全部换新。只提供 `apply`：没�
   会话里工具目录块的摘要因此与请求里的 schema 一致。
 - 旧生成里尚未结束的步骤仍用旧快照，这是有意为之：一次模型请求的工具集合在一个 step 内不漂移。
 
+## 回滚
+
+`POST /api/rollback {generation?}`：默认把最新的非执役保留代、或指定的保留代，重新硬链接成一个**新序号**
+的快照目录再加载（新 URL 绕过 ESM 缓存，模块实例是新的）。与 `apply` 共用串行队列，`revision` 加一并推送
+`update`，不打断任何活动回合。旧启动层没有这个能力时返回 501。
+
 ## 其他热更新
 
 - **配置与密钥**：`PUT /api/model`、`PUT /api/defaults`、`DELETE /api/model` 在进程内重解析；每轮对话前重读密钥与 `config.json`。
   修改 `<home>/.config/softlet/*` 不需要任何操作，下一轮生效。
 - **AGENTS.md**：下一轮请求前比对摘要，追加 `project_instructions` 更新块，不重载提示词。
 - **端口**：`PUT /api/port` 先原子写回 `config.json` 的 `port`，再在目标端口起新监听；切换成功才关闭旧监听，失败回滚配置并保留旧监听。
-- **后台任务**：热换成新生成不触碰 `JobService` 与已启动的进程组。
-- **页面产物**：`dist/cell-host/shell/` 随构建替换，`GET /` 从活 `dist/` 读取；旧页面继续可用直到读者刷新。
+- **后台任务**：热换成新生成不触碰 `JobService` 与已经启动的进程组。
+- **页面产物**：每代快照带着自己的 `cell-host/shell/`，`GET /api/ui` 发布本代 entry/css/vendor。
+  `/api/events` 由启动层提供（连接不再钉住任何一代，revision 变化即时推送）。
+  就地更新是原子的：新样式以 `media="not all"` 预加载，新 entry chunk（内容哈希 URL，不附加查询串）导入
+  成功后才启用新样式并移除旧样式；导入失败保留旧页面，下一次点击可重试。vendor 变化或新进程才整页刷新。
 
 ## 真的需要外部重新拉起进程的部分
 
 启动层刻意保持很小，仍有几件事无法（或不应）在进程内热换，需要外部让进程重新启动——例如崩溃后的
 自动拉起、手动终止后重启、或宿主环境本身变化。`node start.js` 每次启动都会重建并加载最新源码。
 
-1. **`packages/cell-host/src/main.ts`（启动层）本身**：监听 socket、共享状态、快照与钩子都在这里。
-   改它要重启进程才生效；所有产品行为都不应放在这一层。
+1. **`packages/cell-host/src/main.ts`（启动层）本身**：监听 socket、共享状态、生成登记与回收、
+   更新流与快照钩子都在这里。改它要重启进程才生效；所有产品行为都不应放在这一层。
 2. **`start.js`（启动器）**：它负责依赖检查、构建与拉起入口。`apply` 每次都启动新的
    `node start.js --build-only` 进程，所以启动器的改动会在**下一次 apply 的构建里**生效，无需为此重启服务进程；
    只有启动器自身无法再构建/拉起时才需要外部修复。
@@ -69,9 +102,11 @@ runner、kernel、planner 和页面产物全部换新。只提供 `apply`：没�
 5. **`agent.json` 的 `runtime.entry`**：指向启动层文件，改入口路径本身就是换启动方式，需要新进程。
 6. **已创建的长生命周期对象实例**：跨代共享的 `SessionFile`、`JobService`、附件存储保持创建它们那一代的类实现
    （为了不丢写者唯一性、进程句柄与内容缓存）；新生成对新对象、新请求和后续调用使用新代码。
+7. **共享状态协议变化**：`GENERATION_PROTOCOL` 变化时新生成拒绝加载，需要进程重启让两侧一起更新。
+8. **已加载的代无法卸载**：被回收的是快照、登记与宿主引用，旧模块代码仍在 Node 模块表里直到进程退出。
 
 ## 验证
 
-- `pnpm test packages/cell-host/src/turn.test.ts packages/cell-host/src/resume-notice.test.ts packages/cell-host/src/contract.test.ts`：续跑计数、交接通知与契约事实。
-- `pnpm test:e2e tests/e2e/hot-reload.e2e.ts tests/e2e/hot-reload-turn.e2e.ts`：真实启动层上的热换、失败回滚、回合交接与端口热切换。
+- `pnpm test packages/cell-host/src/turn.test.ts packages/cell-host/src/resume-notice.test.ts packages/cell-host/src/contract.test.ts packages/cell-host/src/conversation.test.ts`：续跑计数、交接通知、静默 notice 与契约事实。
+- `pnpm test:e2e tests/e2e/hot-reload.e2e.ts tests/e2e/hot-reload-turn.e2e.ts`：真实启动层上的热换、无变化短路、失败回滚（含 `createHost` 中途失败不污染共享状态）、生成登记/回收、启动层 SSE 推送、回滚、交接与端口热切换。
 - `pnpm probe` / `pnpm probe --ui`：真实 cell 的 apply 与页面刷新提示。

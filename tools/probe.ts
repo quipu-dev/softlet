@@ -896,7 +896,9 @@ try {
         await page.waitFor("document.querySelector('.row-image').naturalWidth > 0");
         check(true, "ui: the image row loaded through /api/attachment");
 
-        // Apply: the page says it is stale and waits for the reader.
+        // Apply: the page says it is stale and waits for the reader. A no-op
+        // build swaps nothing, so the copy gets one real source change first.
+        appendFileSync(join(cell, "packages", "cell-host", "src", "title.ts"), "\n// probe change 1\n");
         check((await post(port, "/api/apply")) === 200, "apply: rebuilt");
         await page.waitFor("document.querySelector('.cell-stale')", 40_000);
         check(true, "ui: rebuild marks the page stale");
@@ -910,6 +912,7 @@ try {
         // generation without dropping the connection; the page never reloads
         // itself, it only asks the reader to refresh once the revision moves.
         const errorsBeforeApply = page.errors.length;
+        appendFileSync(join(cell, "packages", "cell-host", "src", "title.ts"), "\n// probe change 2\n");
         await page.click("#cell-tab-settings");
         await page.waitFor("document.querySelector('.cell-settings')");
         await page.evaluate(

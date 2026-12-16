@@ -89,9 +89,9 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
   Vite 与 TypeScript 各自通过 alias / `paths` 指向 `packages/shell/src`。
 - `node_modules/@softlet/*` 在 `pnpm install` 后指向 `packages/*`；`start.js` 启动时把它们重指到
   `../../dist/*`，Node 因此加载产物而不是源码。两种链接都在 cell 内，复制后都能用。
-- 构建输入（源文件集合、内容/时间戳、根 tsconfig 等）变化或产物缺失即重建；构建失败时错误进入 `.softlet/run.log`，进程以非零码退出。
+- 构建输入（源文件集合、内容/时间戳、根 tsconfig 等）变化或产物缺失即重建；`--build-only` 在输入未变时直接成功退出。构建按包输入摘要（包内文件 + 工作区依赖闭包）复用未变的包，构建失败保留 stage 与 `tsbuildinfo`，错误进入 `.softlet/run.log`，进程以非零码退出。
 - `pnpm build` 就是 `node start.js --build-only`，所以产物只有一个来源（根 `dist/`）。
-- 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物，把新产物快照到 `.softlet/generations/<n>/` 并导入新的 `host.js` 生成——路由、工具、runner、kernel、planner 与静态页面产物全部热替换，进程与端口不变，revision 加一。正在运行的回合被交接（旧生成以 `reload` 结束该步，新生成用新代码继续同一回合），会话、收件箱与后台任务存活。页面通过 `/api/events` 得知变化：默认提示「更新」后原地换新（不整页刷新），设置页可改为自动（流式回合结束后应用）；只有新进程才提示刷新。**没有文件监听**——构建失败或新生成导入失败时旧生成继续服务，错误作为工具结果回到模型上下文。启动层 `main.ts` 是唯一不可热换的部分，见 [`docs/hot-reload.md`](hot-reload.md)。
+- 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物，产物与当前生成逐字节相同则返回 `unchanged` 且不换代码；有变化时把 `dist/` 硬链接成新的不可变快照 `.softlet/generations/<n>/`，在写缓冲的共享状态视图上创建新生成并自检，成功后一次性提交并交换——路由、工具、runner、kernel、planner 与静态页面产物全部热替换，进程与端口不变，revision 加一。只有调用 `apply` 的那个回合被交接（旧生成以 `reload` 结束该步，执役的新生成用新代码继续同一回合，模型上下文只多出 apply 的工具结果）；其它回合留在旧生成里跑完，旧生成在没有请求与回合持有时退役，最近 4 代保留供 `POST /api/rollback` 使用。会话、收件箱与后台任务存活。页面通过启动层的 `/api/events` 得知变化：默认提示「更新」后原地换新（不整页刷新，切换原子），设置页可改为自动（流式回合结束后应用）；只有新进程才提示刷新。**没有文件监听**——构建失败、新生成导入失败、`createHost` 中途失败或自检失败时旧生成与共享状态保持不变，错误作为工具结果回到模型上下文。启动层 `main.ts` 是唯一不可热换的部分；生成登记、回收、回滚与页面更新的细节见 [`docs/hot-reload.md`](hot-reload.md)。
 
 ## 提示词与上下文块
 

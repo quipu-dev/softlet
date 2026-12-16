@@ -66,16 +66,18 @@ import {
 import { trailingDraft } from "./conversation.js";
 import { SessionInbox } from "./inbox.js";
 import { buildContract } from "./contract.js";
-import { CELL_TOOL_NAMES, SHELL_FOREGROUND_SECONDS } from "./tools.js";
+import { CELL_TOOL_NAMES, SHELL_FOREGROUND_SECONDS, TOOL_PROMPTS } from "./tools.js";
 import { createAttachmentStore } from "./attachments.js";
 import { checkRequest } from "./request-guard.js";
-import type { ActiveTurn, ApplyResult, BootApi, HotHost, SharedState } from "./state.js";
+import { GENERATION_PROTOCOL, type ActiveTurn, type ApplyResult, type BootApi, type HotHost, type SharedState } from "./state.js";
 
 export async function createHost(shared: SharedState, boot: BootApi): Promise<HotHost> {
 // The launcher exports this; `pnpm dev` runs from the cell root, which is the
 // same thing.
 const CELL_ROOT = process.env.SOFTLET_CELL_ROOT ?? process.cwd();
-shared.toolNames = [...CELL_TOOL_NAMES];
+if (shared.protocol !== undefined && shared.protocol !== GENERATION_PROTOCOL) {
+  throw new Error(`generation protocol ${String(shared.protocol)} is not ${GENERATION_PROTOCOL}; restart the process`);
+}
 const manifestPath = join(CELL_ROOT, "agent.json");
 let manifest: CellManifest = readManifest(manifestPath);
 /** Identity is immutable; `manifest.name` is a label. */
@@ -102,9 +104,9 @@ function pickShellRoot(): string {
 const shellRoot = pickShellRoot();
 const dataDir = process.env.SOFTLET_HOME ?? join(CELL_ROOT, manifest.data ?? "data");
 /** Pictures the model has seen live here, immutably; `data/` is the cell's memory. */
-const attachments = (shared.attachments ??= createAttachmentStore(dataDir)) as ReturnType<typeof createAttachmentStore>;
+const attachments = (shared.attachments ?? createAttachmentStore(dataDir)) as ReturnType<typeof createAttachmentStore>;
 /** Processes outlive turns and belong to the host, not to one run. */
-const jobs = (shared.jobs ??= new JobService({
+const jobs = (shared.jobs ?? new JobService({
   root: CELL_ROOT,
   onSettled: (job) => shared.jobSettled?.(job)
 })) as JobService;
@@ -269,47 +271,44 @@ const MIME: Record<string, string> = {
 };
 
 /**
- * Rebuild, hot-swap, then hand every active turn to the new generation.
+ * Rebuild and hot-swap, then record which turn (if any) asked for the handoff.
  *
- * The turn the model is in right now calls this; it must finish recording the
- * apply tool's result before its controller aborts, so the abort is deferred a
- * macrotask and the new generation's adoption runs in the background.
+ * Only the turn that called the tool is handed over: it stops at the tool
+ * boundary and whichever generation is serving resumes it. Other sessions'
+ * turns, and turns running while a page applies, keep running in their old
+ * generation, which stays alive until they finish. A build whose artifacts did
+ * not change swaps nothing and interrupts nothing.
+ *
+ * The pending ref is read by the serving generation's handoff watcher, so it
+ * is adopted by whatever generation is current once the old turn has left —
+ * even if another apply happens first.
  */
-async function applyAndHandoff(): Promise<ApplyResult> {
+async function applyAndHandoff(handoffTurn?: { session: string; turnId: string }): Promise<ApplyResult> {
+  const from = shared.generation;
+  const before = new Set<string>(CELL_TOOL_NAMES);
   const result = await boot.apply();
   if (!result.ok) return result;
-  const active = [...shared.turns.entries()]
-    .filter(([, turn]) => (turn.generation ?? -1) !== shared.generation)
-    .map(([session, turn]) => ({ session, turnId: turn.turnId }));
-  if (active.length > 0) {
-    for (const ref of active) {
-      const turn = shared.turns.get(ref.session);
-      if (turn === undefined || turn.turnId !== ref.turnId) continue;
-      turn.handoff = true;
-      setTimeout(() => {
-        try {
-          turn.controller.abort();
-        } catch {
-          // already settled
-        }
-      }, 0);
-    }
-    void shared.adoptTurns?.(active).catch((error: unknown) => {
-      console.warn(`[cell] resume after reload failed: ${error instanceof Error ? error.message : String(error)}`);
-    });
-  }
-  // Facts the model needs next: which tools the new request schemas carry, and
-  // what moved relative to the generation that was serving.
-  const before = new Set<string>(CELL_TOOL_NAMES);
   const next = shared.toolNames ?? [...CELL_TOOL_NAMES];
   const after = new Set(next);
   const addedTools = next.filter((name) => !before.has(name));
   const removedTools = [...before].filter((name) => !after.has(name));
+  const handed =
+    result.reloaded === true && handoffTurn !== undefined && handoffTurn.turnId !== "" ? handoffTurn : undefined;
+  if (handed !== undefined) {
+    // Tell the old runner why its abort happens: the turn is being handed
+    // over, not stopped by the reader, so it closes as `interrupted/reload`.
+    const active = turns.get(handed.session);
+    if (active !== undefined && active.turnId === handed.turnId) active.handoff = true;
+    const pending = (shared.pendingHandoffs ??= []);
+    pending.push({ session: handed.session, turnId: handed.turnId, from, at: Date.now() });
+    shared.wakeHandoffs?.();
+  }
   return {
     ...result,
     tools: next,
     ...(addedTools.length === 0 ? {} : { addedTools }),
-    ...(removedTools.length === 0 ? {} : { removedTools })
+    ...(removedTools.length === 0 ? {} : { removedTools }),
+    ...(handed === undefined ? {} : { handoff: handed })
   };
 }
 
@@ -449,6 +448,7 @@ async function resumeTurn(file: SessionFile, turn: TurnState, mode: ResumeMode):
     }
   } finally {
     turns.delete(file.id);
+    boot.markIdle?.();
   }
 }
 
@@ -800,6 +800,7 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const held = turns.get(target.id);
     if (held?.controller === controller) turns.delete(target.id);
     if (!res.writableEnded) res.end();
+    boot.markIdle?.();
   }
 }
 
@@ -862,7 +863,9 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       ...(profileError === undefined ? {} : { error: profileError }),
       tools: [...CELL_TOOL_NAMES],
       revision: shared.revision,
+      generation: shared.generation,
       bootId: boot.bootId,
+      ...(boot.generations === undefined ? {} : { generations: boot.generations().length }),
       // The current session's truth, for the single-transcript page; the full
       // set is a fact too, so a multi-session client does not have to guess.
       running: turns.has(session.id),
@@ -1294,9 +1297,44 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     return;
   }
 
+  if (req.method === "GET" && url.pathname === "/api/generations") {
+    // The boot layer's generation registry: what exists, who still holds it.
+    // A generation under an older boot layer reports only itself.
+    const list = boot.generations?.();
+    const memory = process.memoryUsage();
+    const old = (list ?? []).filter((generation) => generation.status !== "serving").length;
+    send(res, 200, {
+      current: shared.generation,
+      revision: shared.revision,
+      bootId: boot.bootId,
+      events: boot.events === true ? "boot" : "generation",
+      memory: { rss: memory.rss, heapUsed: memory.heapUsed },
+      // Loaded module graphs cannot be unloaded; when enough old generations
+      // are retained, a process restart is the only way to reclaim them.
+      restartSuggested: old >= 8,
+      generations: list ?? []
+    });
+    return;
+  }
+
+  if (req.method === "POST" && url.pathname === "/api/rollback") {
+    // Re-activate a retained generation's snapshot as a fresh generation. No
+    // turn is interrupted: running turns finish in the generation they run in.
+    if (boot.rollback === undefined) throw new HttpError(501, "rollback_unavailable");
+    const body = await readJson(req);
+    const raw = body?.generation;
+    if (raw !== undefined && (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1)) {
+      throw new HttpError(400, "invalid_generation");
+    }
+    const result = await boot.rollback(raw as number | undefined);
+    send(res, result.ok ? 200 : 409, result);
+    return;
+  }
+
   if (req.method === "POST" && url.pathname === "/api/apply") {
     // Build, snapshot and swap the serving generation. The boot layer
-    // serializes builds; a turn already running finishes on its old snapshot.
+    // serializes builds; turns already running keep finishing in their own
+    // generation, which stays alive until they do.
     const result = await applyAndHandoff();
     send(res, result.ok ? 200 : 500, result);
     return;
@@ -1325,15 +1363,50 @@ async function recover(): Promise<void> {
 }
 
 /**
- * Continue turns a hot replacement interrupted. The old generation still has
- * to finish writing `turn/end` and clear the active map; once it has, the new
- * generation resumes the same turn with the new runner and tools.
+ * How long a handed-off turn may hold its old generation before the handoff is
+ * declared stuck. The old runner aborts at the tool boundary, so this only
+ * trips when a step is wedged; saying so beats a silent dead turn.
  */
-async function resumeAfterReload(refs: Array<{ session: string; turnId: string }>): Promise<void> {
-  for (const ref of refs) {
-    const deadline = Date.now() + 15_000;
-    while (shared.turns.has(ref.session) && Date.now() < deadline) {
-      await new Promise((done) => setTimeout(done, 25));
+const HANDOFF_WAIT_MS = 15_000;
+
+/**
+ * Pending handoffs are shared state, not a closure: whichever generation is
+ * serving drains them once the old turn has left the active map. That makes
+ * adoption survive a second apply that lands before the first handoff
+ * finishes, and a retired generation can never resume a turn on its own.
+ *
+ * The old turn finishes its `turn/end {reason:"reload"}` and clears the map;
+ * this generation then continues the same turn (mode `reload`) with the new
+ * runner and tools. A wedged old turn gets a visible notice and is aborted
+ * again instead of disappearing.
+ */
+function pendingHandoffDrain(adopt: (refs: Array<{ session: string; turnId: string }>) => void): void {
+  if (shared.adoptTurns !== adopt) return;
+  const pending = shared.pendingHandoffs;
+  if (pending === undefined || pending.length === 0) return;
+  const remaining: typeof pending = [];
+  for (const ref of pending) {
+    const active = turns.get(ref.session);
+    if (active !== undefined && active.turnId === ref.turnId) {
+      if (Date.now() - ref.at > HANDOFF_WAIT_MS) {
+        console.warn(`[cell] handoff ${ref.turnId} in ${ref.session}: the old turn did not leave in time`);
+        try {
+          const file = sessionOf(ref.session);
+          file.append(
+            "message/notice",
+            {
+              text: `热替换交接超时：旧回合 ${ref.turnId} 没有在 ${Math.round(HANDOFF_WAIT_MS / 1000)} 秒内退出，它仍在旧代码里；它结束后可以手动继续。`
+            },
+            { eventId: `${ref.turnId}:handoff-timeout` }
+          );
+          active.controller.abort();
+        } catch (error) {
+          console.warn(`[cell] could not record handoff timeout: ${error instanceof Error ? error.message : String(error)}`);
+        }
+        continue;
+      }
+      remaining.push(ref);
+      continue;
     }
     let file: SessionFile;
     try {
@@ -1348,20 +1421,65 @@ async function resumeAfterReload(refs: Array<{ session: string; turnId: string }
     if (turn.end.reason !== "reload") continue;
     void resumeTurn(file, turn, "reload");
   }
+  shared.pendingHandoffs = remaining;
 }
 
 async function shutdown(): Promise<void> {
   await jobs.shutdown();
 }
 
+// Everything shared is committed in one place at the end of construction: a
+// host that threw before this point leaves the serving generation's state
+// untouched (the boot layer stages these writes until createHost returns).
+const adoptHandoffs = async (refs: Array<{ session: string; turnId: string }>): Promise<void> => {
+  if (refs.length === 0) return;
+  const pending = (shared.pendingHandoffs ??= []);
+  for (const ref of refs) pending.push({ session: ref.session, turnId: ref.turnId, from: shared.generation, at: Date.now() });
+  pendingHandoffDrain(adoptHandoffs);
+};
+shared.protocol = GENERATION_PROTOCOL;
+shared.adoptTurns = adoptHandoffs;
+shared.pendingHandoffs ??= [];
+shared.wakeHandoffs = () => pendingHandoffDrain(adoptHandoffs);
+shared.toolNames = [...CELL_TOOL_NAMES];
 // Route job settlement to this generation's notifier; the next generation
 // replaces the callback when it takes over.
 shared.jobSettled = (job) => notifyJob(job as JobSummary);
-shared.adoptTurns = resumeAfterReload;
+shared.attachments ??= attachments;
+shared.jobs ??= jobs;
+
+// A single lightweight watcher drains pending handoffs. It stops itself the
+// moment this generation stops being the serving one, so superseded
+// generations hold no live timers.
+const handoffTimer = setInterval(() => {
+  if (shared.adoptTurns !== adoptHandoffs) {
+    clearInterval(handoffTimer);
+    return;
+  }
+  pendingHandoffDrain(adoptHandoffs);
+}, 50);
+handoffTimer.unref?.();
+setTimeout(() => pendingHandoffDrain(adoptHandoffs), 0).unref?.();
+
+/**
+ * Pre-flight self-check the boot layer runs before this generation may serve:
+ * a tool without a prompt entry, an unbuildable contract or a shell manifest
+ * with no entry chunk rejects the swap while the previous generation keeps
+ * serving.
+ */
+function verify(): void {
+  for (const name of CELL_TOOL_NAMES) {
+    if (TOOL_PROMPTS[name] === undefined) throw new Error(`tool ${name} has no prompt entry`);
+  }
+  buildContract({ id: cellId, name: manifest.name, tools: [...CELL_TOOL_NAMES] });
+  if (existsSync(join(shellRoot, ".vite", "manifest.json")) && uiManifest().entry === undefined) {
+    throw new Error("shell manifest has no entry chunk");
+  }
+}
 
 const modelProblem = modelUnavailable();
 if (modelProblem !== undefined) console.warn(`model: ${modelProblem}; chat is disabled`);
 else console.log(`model: ${profile.provider}/${profile.model} (${modelSource})`);
 
-return { handle, recover, shutdown };
+return { handle, recover, shutdown, verify };
 }

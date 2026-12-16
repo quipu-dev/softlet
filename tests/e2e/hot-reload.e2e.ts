@@ -24,7 +24,7 @@ const BOOT = join(ROOT, "dist", "cell-host", "main.js");
 const scratch: string[] = [];
 const children: ChildProcess[] = [];
 
-afterEach(() => {
+afterEach(async () => {
   for (const child of children.splice(0)) {
     try {
       child.kill("SIGTERM");
@@ -32,7 +32,10 @@ afterEach(() => {
       // already gone
     }
   }
-  for (const directory of scratch.splice(0)) rmSync(directory, { recursive: true, force: true });
+  await delay(150);
+  for (const directory of scratch.splice(0)) {
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 });
 
 const delay = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
@@ -76,6 +79,7 @@ const VERSION = ${JSON.stringify(version)};
 
 export function createHost(shared, boot) {
   shared._log ??= [];
+  shared.toolNames = ["apply"];
   const send = (res, status, body) => {
     res.writeHead(status, { "content-type": "application/json" });
     res.end(JSON.stringify(body));
@@ -104,13 +108,22 @@ export function createHost(shared, boot) {
           count: shared.count ?? 0,
           aborted: shared.aborted ?? 0,
           log: shared._log,
+          tools: shared.toolNames,
           generation: shared.generation,
           revision: shared.revision
         });
       }
+      if (url.pathname === "/generations") {
+        return send(res, 200, { generations: boot.generations?.() ?? [] });
+      }
+      if (url.pathname === "/rollback") {
+        const raw = url.searchParams.get("generation");
+        const result = await boot.rollback?.(raw === null ? undefined : Number(raw));
+        return send(res, result?.ok === true ? 200 : 409, result ?? { ok: false });
+      }
       if (url.pathname === "/start-turn") {
         const controller = new AbortController();
-        shared.turns.set("s1", { controller, turnId: "t1", startedAt: Date.now() });
+        shared.turns.set("s1", { controller, turnId: "t1", startedAt: Date.now(), generation: shared.generation });
         controller.signal.addEventListener("abort", () => {
           shared.aborted = (shared.aborted ?? 0) + 1;
           shared.turns.delete("s1");
@@ -119,7 +132,7 @@ export function createHost(shared, boot) {
       }
       if (url.pathname === "/api/apply") {
         const result = await boot.apply();
-        if (result.ok) {
+        if (result.ok && result.reloaded === true) {
           const active = [...shared.turns.entries()].map(([session, turn]) => ({
             session,
             turnId: turn.turnId
@@ -207,7 +220,7 @@ function makeCell(port: number): string {
         main: "./main.js",
         exports: { ".": { import: "./main.js" } },
         dependencies: { "@softlet/lib": "workspace:*" },
-        scripts: { build: 'cp host.mjs "$OUT_DIR/host.js" && cp main.mjs "$OUT_DIR/main.js"' }
+        scripts: { build: "node build.mjs" }
       },
       null,
       2
@@ -215,6 +228,19 @@ function makeCell(port: number): string {
   );
   writeFileSync(join(host, "host.mjs"), hostSource("v1"));
   cpSync(BOOT, join(host, "main.mjs"));
+  writeFileSync(
+    join(host, "build.mjs"),
+    `import { copyFileSync, readFileSync, writeFileSync } from "node:fs";
+const source = readFileSync("host.mjs", "utf8");
+if (source.includes("BUILD_FAIL")) {
+  console.error("forced build failure");
+  process.exit(1);
+}
+copyFileSync("host.mjs", \`\${process.env.OUT_DIR}/host.js\`);
+copyFileSync("main.mjs", \`\${process.env.OUT_DIR}/main.js\`);
+writeFileSync(process.env.TSBUILDINFO, "cached");
+`
+  );
   return cell;
 }
 
@@ -280,6 +306,22 @@ describe("hot replacement", () => {
     expect(failedImport.status).toBe(500);
     expect((await getJson<{ version: string }>(`${base}/health`)).version).toBe("v2");
 
+    // A createHost that throws after writing shared state leaves the serving
+    // generation's state untouched: the staged writes are never committed.
+    writeFileSync(
+      join(cell, "packages", "cell-host", "host.mjs"),
+      `export function createHost(shared) {
+  shared.toolNames = ["polluted"];
+  shared.adoptTurns = async () => {};
+  throw new Error("mid-init");
+}
+`
+    );
+    const midInit = await fetch(`${base}/api/apply`, { method: "POST" });
+    expect(midInit.status).toBe(500);
+    expect((await getJson<{ version: string }>(`${base}/health`)).version).toBe("v2");
+    expect((await getJson<{ tools: string[] }>(`${base}/state`)).tools).toEqual(["apply"]);
+
     // An active turn is handed off: its controller aborts and the new
     // generation gets resumeAfterReload with the same session/turn.
     await getJson(`${base}/start-turn`);
@@ -310,5 +352,124 @@ describe("hot replacement", () => {
     expect(moved.version).toBe("v3");
     expect(moved.pid).toBe(first.pid);
     expect(output).toContain("hot-reloaded generation");
+  });
+
+  it("keeps an unchanged build, pushes updates from the boot layer, retires and rolls back", async () => {
+    const port = await freePort();
+    const cell = makeCell(port);
+    const child = spawn(process.execPath, ["start.js"], {
+      cwd: cell,
+      env: { ...process.env, SOFTLET_LAUNCHER: "1" },
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    children.push(child);
+    const base = `http://127.0.0.1:${port}`;
+    await waitFor(async () => await getJson<{ version: string }>(`${base}/health`));
+
+    type Generations = {
+      generations: Array<{ sequence: number; status: string; requests: number; turns: number }>;
+    };
+    type ApplyBody = {
+      ok: boolean;
+      revision: number;
+      generation?: number;
+      reloaded?: boolean;
+      unchanged?: boolean;
+      rolledBackTo?: number;
+    };
+
+    // An apply whose artifacts did not change swaps nothing.
+    const noop = await getJson<ApplyBody>(`${base}/api/apply`, { method: "POST" });
+    expect(noop).toMatchObject({ ok: true, unchanged: true, reloaded: false, revision: 0 });
+    expect((await getJson<Generations>(`${base}/generations`)).generations).toHaveLength(1);
+
+    // The update stream is owned by the boot layer and pushes the moment the
+    // revision moves.
+    const streamAbort = new AbortController();
+    const events = await fetch(`${base}/api/events`, { signal: streamAbort.signal });
+    expect(events.status).toBe(200);
+    const reader = events.body?.getReader();
+    if (reader === undefined) throw new Error("no event stream body");
+    const decoder = new TextDecoder();
+    let streamText = "";
+    const pump = (async () => {
+      try {
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          streamText += decoder.decode(value, { stream: true });
+        }
+      } catch {
+        // aborted at the end of the test
+      }
+    })();
+    await waitFor(async () => (streamText.includes('"type":"ready"') ? true : undefined));
+
+    // A turn holds its generation alive: the replaced one stays retiring until
+    // the handoff removes the turn, then it is released.
+    await getJson(`${base}/start-turn`);
+    writeFileSync(join(cell, "packages", "lib", "lib.mjs"), libSource("lib-v2"));
+    writeFileSync(join(cell, "packages", "cell-host", "host.mjs"), hostSource("v2"));
+    const second = await getJson<ApplyBody>(`${base}/api/apply`, { method: "POST" });
+    expect(second).toMatchObject({ ok: true, reloaded: true, revision: 1 });
+    await waitFor(async () => (streamText.includes('"type":"update"') ? true : undefined));
+    const retired = await waitFor(async () => {
+      const body = await getJson<Generations>(`${base}/generations`);
+      const old = body.generations.find((generation) => generation.sequence === 1);
+      return old?.status === "retired" ? body : undefined;
+    });
+    expect(retired.generations.filter((generation) => generation.status === "serving")).toHaveLength(1);
+
+    // Another build replaces the serving generation; rollback restores the
+    // retained one through a fresh snapshot (its module URLs are new).
+    writeFileSync(join(cell, "packages", "cell-host", "host.mjs"), hostSource("v3"));
+    const third = await getJson<ApplyBody>(`${base}/api/apply`, { method: "POST" });
+    expect(third).toMatchObject({ ok: true, reloaded: true, revision: 2 });
+    expect((await getJson<{ version: string }>(`${base}/health`)).version).toBe("v3");
+    const back = await getJson<ApplyBody>(`${base}/rollback`);
+    expect(back).toMatchObject({ ok: true, reloaded: true, revision: 3, rolledBackTo: second.generation });
+    expect((await getJson<{ version: string }>(`${base}/health`)).version).toBe("v2");
+    const oldest = await getJson<ApplyBody>(`${base}/rollback?generation=1`);
+    expect(oldest).toMatchObject({ ok: true, reloaded: true, revision: 4, rolledBackTo: 1 });
+    expect((await getJson<{ version: string }>(`${base}/health`)).version).toBe("v1");
+
+    streamAbort.abort();
+    await pump;
+  });
+
+  it("keeps the staging tree and the incremental cache across a failed build", async () => {
+    const port = await freePort();
+    const cell = makeCell(port);
+    const child = spawn(process.execPath, ["start.js"], {
+      cwd: cell,
+      env: { ...process.env, SOFTLET_LAUNCHER: "1" },
+      stdio: ["ignore", "pipe", "pipe"]
+    });
+    children.push(child);
+    const base = `http://127.0.0.1:${port}`;
+    await waitFor(async () => await getJson<{ version: string }>(`${base}/health`));
+    const cacheFile = join(cell, ".softlet", "cache", "cell-host.tsbuildinfo");
+    expect(readFileSync(cacheFile, "utf8")).toBe("cached");
+    const stageFile = join(cell, ".softlet", "stage", "cell-host", "host.js");
+    expect(existsSync(stageFile)).toBe(true);
+
+    // A failing build returns its log and keeps both the staging tree and the
+    // incremental cache, so the next apply is still an incremental one.
+    writeFileSync(join(cell, "packages", "cell-host", "host.mjs"), "// BUILD_FAIL\nexport {};\n");
+    const failed = await fetch(`${base}/api/apply`, { method: "POST" });
+    expect(failed.status).toBe(500);
+    const failedBody = (await failed.json()) as { ok: boolean; log: string };
+    expect(failedBody.ok).toBe(false);
+    expect(failedBody.log).toContain("forced build failure");
+    expect(readFileSync(cacheFile, "utf8")).toBe("cached");
+    expect(existsSync(stageFile)).toBe(true);
+    expect((await getJson<{ version: string; revision: number }>(`${base}/health`)).version).toBe("v1");
+
+    writeFileSync(join(cell, "packages", "cell-host", "host.mjs"), hostSource("v2"));
+    const applied = await getJson<{ ok: boolean; reloaded: boolean; revision: number }>(`${base}/api/apply`, {
+      method: "POST"
+    });
+    expect(applied).toMatchObject({ ok: true, reloaded: true, revision: 1 });
+    expect((await getJson<{ version: string }>(`${base}/health`)).version).toBe("v2");
   });
 });

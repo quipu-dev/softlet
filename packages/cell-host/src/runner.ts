@@ -51,7 +51,7 @@ export class CellRunner {
   readonly #apiKey?: string;
   readonly #name: string;
   readonly #profile: CellProfile;
-  readonly #onApply?: () => Promise<ApplyResult>;
+  readonly #onApply?: (handoff?: { session: string; turnId: string }) => Promise<ApplyResult>;
   readonly #attachments?: AttachmentStore;
   readonly #jobs: JobService;
 
@@ -60,7 +60,7 @@ export class CellRunner {
     apiKey?: string;
     profile: CellProfile;
     jobs: JobService;
-    onApply?: () => Promise<ApplyResult>;
+    onApply?: (handoff?: { session: string; turnId: string }) => Promise<ApplyResult>;
     attachments?: AttachmentStore;
   }) {
     this.#name = options.name;
@@ -178,11 +178,18 @@ export class CellRunner {
         mode: options.resume.mode,
         reason: options.resume.reason
       });
-      session.append("message/notice", { text: notice });
-      // The projection above ran before these records were written, so the
-      // notice is not in it. Put it on the history as the last user turn: the
-      // model continues the draft instead of restarting from the prompt.
-      history.push({ role: "user", text: `（运行时通知）${notice}` });
+      // A reload handoff continues at a tool boundary: the log already ends on
+      // the apply tool result, so the model needs no user-visible interruption
+      // notice and no extra context. The notice stays in the record for the
+      // reader (silent notices are skipped by the model projection).
+      const silent = options.resume.mode === "reload";
+      session.append("message/notice", { text: notice, ...(silent ? { silent: true } : {}) });
+      if (!silent) {
+        // The projection above ran before these records were written, so the
+        // notice is not in it. Put it on the history as the last user turn: the
+        // model continues the draft instead of restarting from the prompt.
+        history.push({ role: "user", text: `（运行时通知）${notice}` });
+      }
     }
 
     const persist = (record: ConversationRecord): void => {
@@ -309,7 +316,12 @@ export class CellRunner {
       jobs: this.#jobs,
       sessionId: options.session.id,
       ...(options.turnId === undefined ? {} : { turnId: options.turnId }),
-      ...(this.#onApply === undefined ? {} : { onApply: this.#onApply }),
+      ...(this.#onApply === undefined
+        ? {}
+        : {
+            onApply: (handoff?: { session: string; turnId: string }) =>
+              this.#onApply?.(handoff ?? { session: options.session.id, turnId }) as Promise<ApplyResult>
+          }),
       ...(this.#attachments === undefined ? {} : { attachments: this.#attachments })
     });
     const engine = createAgentEngine({
@@ -405,9 +417,11 @@ export class CellRunner {
             // A successful apply swapped the generation. Record the tool
             // message the planner would write on its next request (this step
             // stops before that request), then abort at this exact boundary so
-            // the old runner spends no extra model call; the host continues
-            // the turn in the new generation with the tool result in history.
-            if (name === "apply" && ok && preview.includes('"reloaded":true')) {
+            // the old runner spends no extra model call; the new generation
+            // continues the turn with the tool result in history. The verdict
+            // is the structured result, never a substring of its rendering.
+            const outcome = asRecord(observation.result);
+            if (name === "apply" && ok && outcome.reloaded === true) {
               const callId = providerCallId(session, name) ?? actionId;
               session.append("message/tool", {
                 name,

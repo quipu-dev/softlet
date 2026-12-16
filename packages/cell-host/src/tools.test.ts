@@ -55,6 +55,24 @@ describe("cell tools", () => {
     expect(tools.describe().map((tool) => tool.name)).toEqual([...CELL_TOOL_NAMES]);
   });
 
+  it("ask apply to hand off the current session and turn", async () => {
+    setup();
+    const seen: Array<{ session: string; turnId: string } | undefined> = [];
+    const registry = createCellTools({
+      cellRoot: root,
+      jobs,
+      sessionId: "sess-1",
+      turnId: "turn-1",
+      onApply: async (handoff) => {
+        seen.push(handoff);
+        return { ok: true, revision: 1, log: "", generation: 2, reloaded: true, unchanged: false };
+      }
+    });
+    const result = (await run(registry, "apply", {})) as { reloaded?: boolean; handoff?: unknown };
+    expect(seen).toEqual([{ session: "sess-1", turnId: "turn-1" }]);
+    expect(result.reloaded).toBe(true);
+  });
+
   it("does not point the model at the removed app root", () => {
     const tools = setup();
     for (const tool of tools.describe()) expect(tool.description).not.toContain("app/");

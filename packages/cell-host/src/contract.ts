@@ -38,7 +38,7 @@ export type EventDescription = {
 };
 
 const ENDPOINTS: readonly Endpoint[] = [
-  { method: "GET", path: "/health", response: "ok, id, cell, planner, model, provider, baseURL, modelSource, key, keyName, error?, tools, revision, bootId, running, runningSessions, turns" },
+  { method: "GET", path: "/health", response: "ok, id, cell, planner, model, provider, baseURL, modelSource, key, keyName, error?, tools, revision, generation, bootId, generations?, running, runningSessions, turns" },
   { method: "GET", path: "/api/health", response: "same as /health" },
   { method: "GET", path: "/api/contract", response: "format, cell, tools, concurrency, endpoints, events, history, limits, errors" },
   { method: "GET", path: "/api/catalog", response: "providers, default?, error?" },
@@ -65,8 +65,10 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: "POST", path: "/api/steer", request: "session?, text, images?", response: "steered, session, turnId, seq" },
   { method: "POST", path: "/api/stop", request: "session?", response: "ok, session, turnId" },
   { method: "GET", path: "/api/ui", response: "revision, generation, entry?, css, vendor?" },
-  { method: "GET", path: "/api/events", response: "text/event-stream of ready, update" },
-  { method: "POST", path: "/api/apply", response: "ok, revision, log, generation?, reloaded?, tools?, addedTools?, removedTools?" }
+  { method: "GET", path: "/api/events", response: "text/event-stream of ready, update, keepalive" },
+  { method: "GET", path: "/api/generations", response: "current, revision, bootId, events, memory, generations" },
+  { method: "POST", path: "/api/apply", response: "ok, revision, log, generation?, reloaded?, unchanged?, tools?, addedTools?, removedTools?, generations?, handoff?" },
+  { method: "POST", path: "/api/rollback", request: "generation?", response: "same as apply plus rolledBackTo?" }
 ];
 
 const EVENTS: readonly EventDescription[] = [

@@ -33,7 +33,10 @@ afterEach(async () => {
     }
   }
   for (const server of servers.splice(0)) server.close();
-  for (const directory of scratch.splice(0)) rmSync(directory, { recursive: true, force: true });
+  await delay(150);
+  for (const directory of scratch.splice(0)) {
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 });
 
 const delay = (ms: number): Promise<void> => new Promise((done) => setTimeout(done, ms));
@@ -197,11 +200,16 @@ describe("hot replacement turn handoff", () => {
     );
     writeFileSync(
       join(cell, "start.js"),
-      `import { cpSync, rmSync } from "node:fs";
+      `import { cpSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 const cell = process.cwd();
 rmSync(join(cell, "dist"), { recursive: true, force: true });
 cpSync(process.env.RELOAD_SOURCE, join(cell, "dist"), { recursive: true });
+// Each build produces a distinct artifact tree, so apply sees a change.
+const counter = join(cell, ".build-count");
+const next = (existsSync(counter) ? Number(readFileSync(counter, "utf8")) : 0) + 1;
+writeFileSync(counter, String(next));
+writeFileSync(join(cell, "dist", "cell-host", "build-marker.txt"), String(next));
 `
     );
 
@@ -268,7 +276,10 @@ cpSync(process.env.RELOAD_SOURCE, join(cell, "dist"), { recursive: true });
 
     expect(finalHistory.messages?.some((message) => message.text === "handoff ok")).toBe(true);
     expect(requests.length).toBe(2);
-    expect(requests[1]?.body).toContain("代码热替换");
+    // The reload handoff continues at the tool boundary: the model reads the
+    // apply result and nothing else — no interruption notice, no second prompt.
+    expect(requests[1]?.body).not.toContain("代码热替换");
+    expect(requests[1]?.body).toContain('"reloaded\\":true');
     expect(requests[1]?.tools).toContain("apply");
 
     const after = (await (await fetch(`${base}/health`)).json()) as {
@@ -293,6 +304,8 @@ cpSync(process.env.RELOAD_SOURCE, join(cell, "dist"), { recursive: true });
       )
     ).toBe(true);
     expect(records.some((record) => record.type === "turn/resume" && record.data.mode === "reload")).toBe(true);
+    // The reader still sees one notice row; it is marked silent so it never
+    // enters the model's context.
     const reloadNotices = records.filter(
       (record) =>
         record.type === "message/notice" &&
@@ -300,6 +313,7 @@ cpSync(process.env.RELOAD_SOURCE, join(cell, "dist"), { recursive: true });
         record.data.text.includes("代码热替换")
     );
     expect(reloadNotices.length).toBe(1);
+    expect(reloadNotices[0]?.data.silent).toBe(true);
     const applyResult = records.find(
       (record) =>
         record.type === "message/tool" &&
@@ -310,5 +324,45 @@ cpSync(process.env.RELOAD_SOURCE, join(cell, "dist"), { recursive: true });
     expect(applyResult?.data.text).toContain("apply");
     expect(records.some((record) => record.type === "turn/end" && record.data.status === "done")).toBe(true);
     expect(output).toContain("hot-reloaded generation");
+
+    // The replaced generation is retired once nothing holds it, and a
+    // retained snapshot can be restored as a fresh generation.
+    type GenerationsBody = {
+      current: number;
+      revision: number;
+      events: string;
+      memory: { rss: number; heapUsed: number };
+      generations: Array<{ sequence: number; status: string; digest: string; tools: string[]; requests: number; turns: number }>;
+    };
+    const generations = await (async () => {
+      const deadline = Date.now() + 10_000;
+      for (;;) {
+        const body = (await (await fetch(`${base}/api/generations`)).json()) as GenerationsBody;
+        const first = body.generations.find((generation) => generation.sequence === 1);
+        if (first?.status === "retired") return body;
+        if (Date.now() > deadline) throw new Error(`generation 1 never retired: ${JSON.stringify(body)}`);
+        await delay(100);
+      }
+    })();
+    expect(generations.events).toBe("boot");
+    expect(generations.current).toBe(2);
+    expect(generations.generations.map((generation) => [generation.sequence, generation.status])).toEqual([
+      [1, "retired"],
+      [2, "serving"]
+    ]);
+    expect(generations.memory.rss).toBeGreaterThan(0);
+
+    const rolled = await fetch(`${base}/api/rollback`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ generation: 1 })
+    });
+    expect(rolled.status).toBe(200);
+    const rolledBody = (await rolled.json()) as { ok: boolean; reloaded: boolean; generation: number; rolledBackTo: number; revision: number };
+    expect(rolledBody).toMatchObject({ ok: true, reloaded: true, generation: 3, rolledBackTo: 1, revision: 2 });
+    const afterRollback = (await (await fetch(`${base}/health`)).json()) as { pid: number; revision: number; generation: number };
+    expect(afterRollback.pid).toBe(health.pid);
+    expect(afterRollback.revision).toBe(2);
+    expect(afterRollback.generation).toBe(3);
   });
 });

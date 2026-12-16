@@ -203,6 +203,9 @@ function fromMessages(records: readonly SessionRecord[], model: string | undefin
         break;
       }
       case "message/notice": {
+        // A silent notice is for the reader only: a reload handoff continues
+        // at a tool boundary and needs no extra user turn in the model context.
+        if (record.data.silent === true) break;
         const text = string(record.data.text);
         if (text !== "") messages.push({ role: "user", text: `（运行时通知）${text}` });
         break;

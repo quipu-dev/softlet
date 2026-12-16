@@ -141,11 +141,35 @@ try {
   if (stop.status !== 409) throw new Error(`stop while idle should be 409, got ${stop.status}`);
 
   // The agent decides when a rebuild becomes visible; the page watches this.
-  const before = (await (await fetch(`${base}/health`)).json()) as { revision?: number };
-  const applied = (await post(`${base}/api/apply`, {})) as { ok?: boolean; revision?: number; log?: string };
+  const before = (await (await fetch(`${base}/health`)).json()) as { revision?: number; generation?: number };
+  const applied = (await post(`${base}/api/apply`, {})) as {
+    ok?: boolean;
+    revision?: number;
+    log?: string;
+    reloaded?: boolean;
+    unchanged?: boolean;
+  };
   if (applied.ok !== true) throw new Error(`apply failed: ${String(applied.log).slice(-300)}`);
-  if (typeof before.revision !== "number" || applied.revision !== before.revision + 1) {
-    throw new Error(`revision did not advance: ${String(before.revision)} -> ${String(applied.revision)}`);
+  // An unchanged artifact tree swaps nothing: the revision stays put and the
+  // result says so instead of pretending a new generation took over.
+  const expectedRevision = applied.unchanged === true ? before.revision : (before.revision ?? 0) + 1;
+  if (applied.unchanged !== true && applied.reloaded !== true) {
+    throw new Error(`apply did not report a swap: ${JSON.stringify(applied)}`);
+  }
+  if (typeof before.revision !== "number" || applied.revision !== expectedRevision) {
+    throw new Error(`revision mismatch: ${String(before.revision)} -> ${String(applied.revision)} (${JSON.stringify(applied)})`);
+  }
+  const generations = (await (await fetch(`${base}/api/generations`)).json()) as {
+    current?: number;
+    events?: string;
+    generations?: Array<{ sequence?: number; status?: string }>;
+  };
+  if (!Array.isArray(generations.generations) || generations.generations.length === 0) {
+    throw new Error("generations registry is empty");
+  }
+  if (generations.events !== "boot") throw new Error(`events are not served by the boot layer: ${String(generations.events)}`);
+  if (!generations.generations.some((generation) => generation.sequence === generations.current && generation.status === "serving")) {
+    throw new Error("no generation is serving");
   }
   const after = await fetch(`${base}/`);
   if (after.status !== 200) throw new Error(`shell gone after apply: ${after.status}`);

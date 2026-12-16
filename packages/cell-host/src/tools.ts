@@ -54,14 +54,15 @@ export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: s
     ]
   },
   apply: {
-    snippet: "重建产物并热替换正在运行的服务（必须调用它，改动的源码才会在活的 cell 生效）；返回构建日志、新的工具清单与工具增减。改完 packages/ 后调用；构建失败时旧产物继续服务。页面刷新是显式操作。",
+    snippet: "重建产物并热替换正在运行的服务（必须调用它，改动的源码才会在活的 cell 生效）；返回构建日志、新的工具清单与工具增减；产物没变时返回 unchanged 且不换代码。改完 packages/ 后调用；构建失败时旧产物继续服务。页面刷新是显式操作。",
     guidelines: [
       "改完 packages/ 后调用 apply；shell 里的 pnpm build / pnpm test / pnpm probe 只是离线验证，不会更新正在运行的服务，也不会把新工具加进你的工具清单。",
-      "新增或修改工具/路由后先 apply：当前回合被交接给新代码继续，下一步就能直接调用新工具，再去做测试验证。",
+      "新增或修改工具/路由后先 apply：只有调用它的这个回合会在工具边界交给新代码继续，下一步就能直接调用新工具，再去做测试验证；其它正在运行的回合留在旧生成里跑完，不会被中断。",
+      "apply 的产物与当前生成逐字节相同时（unchanged:true、reloaded:false）不换代码也不打断回合，可以直接继续；它仍然会跑一次增量构建/输入摘要检查。",
       "apply 构建成功后立即热替换服务端（路由、工具、内核、planner 都是新代码），不需要重启；结果里的 addedTools/removedTools/tools 就是新请求里的工具事实。",
       "apply 失败时会把构建错误原样返回，旧产物继续服务；修好再 apply。",
       "页面上的界面产物也在 apply 时更新，但页面不会自动刷新；浮层会提示刷新，由读者决定。",
-      "apply 串行执行：另一个构建在进行时，它会等前一个结束。"
+      "apply 串行执行：另一个构建在进行时，它会等前一个结束；POST /api/rollback 可以把保留的上一代重新激活（旧代在没有回合/请求持有时才回收，最近几代快照留作回滚）。"
     ]
   }
 };
@@ -103,7 +104,7 @@ export type CellToolsOptions = {
   /** Test seam: shorten the foreground budget. */
   shellForegroundMs?: number;
   /** Rebuild the artifacts and bump the revision the page watches. */
-  onApply?: () => Promise<ApplyResult>;
+  onApply?: (handoff?: { session: string; turnId: string }) => Promise<ApplyResult>;
   /** Durable image storage; read admits pictures here before they reach history. */
   attachments?: AttachmentStore;
 };
@@ -289,7 +290,8 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     requiredScopes: [],
     execute: async () => {
       if (options.onApply === undefined) throw new Error("apply_unavailable");
-      return (await options.onApply()) as unknown as JsonObject;
+      const handoff = turnId === undefined ? undefined : { session: sessionId, turnId };
+      return (await options.onApply(handoff)) as unknown as JsonObject;
     }
   });
 

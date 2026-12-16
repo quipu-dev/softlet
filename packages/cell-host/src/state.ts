@@ -8,20 +8,71 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+/**
+ * Version of the shared-state shape a generation expects to find. A host that
+ * sees a different value refuses to load, so an incompatible change to the
+ * objects that outlive a generation fails at the swap instead of at the first
+ * request — and the serving generation keeps serving until the process is
+ * restarted with new code on both sides.
+ */
+export const GENERATION_PROTOCOL = 1;
+
 export type ApplyResult = {
   ok: boolean;
   revision: number;
   log: string;
-  /** The generation that took over, when the reload succeeded. */
+  /** The generation that took over (or the one still serving when nothing changed). */
   generation?: number;
   /** True when a new generation is now serving requests. */
   reloaded?: boolean;
-  /** The tools the new generation offers; present when reloaded. */
+  /** True when the build produced no artifact change; nothing was swapped. */
+  unchanged?: boolean;
+  /** The retained generation a rollback restored, when the swap was a rollback. */
+  rolledBackTo?: number;
+  /** The tools the new generation offers; present when reloaded or unchanged. */
   tools?: string[];
   /** Tools the reload added to the model's request schemas. */
   addedTools?: string[];
   /** Tools the reload removed from the model's request schemas. */
   removedTools?: string[];
+  /** How many generation records the boot layer still holds (including retired ones kept for rollback). */
+  generations?: number;
+  /** The turn this apply handed to the new generation; its old runner stops at the step boundary. */
+  handoff?: { session: string; turnId: string };
+};
+
+/** A turn one generation asked the next one to continue after an apply. */
+export type PendingHandoff = {
+  session: string;
+  turnId: string;
+  /** The generation that was serving when the handoff was requested. */
+  from: number;
+  /** When it was requested; the wait for the old turn to leave is bounded. */
+  at: number;
+};
+
+export type GenerationStatus = "serving" | "retiring" | "retired";
+
+/** One generation as the boot layer reports it: code identity plus what still holds it. */
+export type GenerationInfo = {
+  sequence: number;
+  status: GenerationStatus;
+  /** Snapshot directory, relative to the cell root. */
+  snapshot: string;
+  /** Content digest of the artifacts this generation runs; equal digests mean the same build. */
+  digest: string;
+  /** Tool names the generation declared when it was created. */
+  tools: string[];
+  createdAt: string;
+  retiredAt?: string;
+  /** How long loading this generation (stage + import + createHost + verify) took, when measured. */
+  loadMs?: number;
+  /** How long the build that produced this generation took, when it came from an apply. */
+  buildMs?: number;
+  /** HTTP requests currently being handled by this generation. */
+  requests: number;
+  /** Turns that started in this generation and have not finished. */
+  turns: number;
 };
 
 export type ActiveTurn = {
@@ -35,6 +86,8 @@ export type ActiveTurn = {
 };
 
 export type SharedState = {
+  /** The protocol this shared state speaks; see {@link GENERATION_PROTOCOL}. */
+  protocol?: number;
   /** Bumped after a build hot-swaps the serving generation; the page watches it. */
   revision: number;
   /** Sequence number of the generation now serving. */
@@ -57,6 +110,10 @@ export type SharedState = {
   adoptTurns?: (turns: Array<{ session: string; turnId: string }>) => Promise<void>;
   /** Tool names declared by the generation now serving; read by apply results. */
   toolNames?: string[];
+  /** Turns an apply handed to a newer generation that have not been adopted yet. */
+  pendingHandoffs?: PendingHandoff[];
+  /** Wakes the serving generation's handoff watcher, when it registered one. */
+  wakeHandoffs?: () => void;
 };
 
 export type BootApi = {
@@ -68,11 +125,21 @@ export type BootApi = {
   actualPort: () => number;
   /** Identifies this process; pages compare it across polls. */
   readonly bootId: string;
+  /** Every generation this process knows, serving or not. Older boot layers lack it. */
+  generations?: () => GenerationInfo[];
+  /** Re-activate a retained generation's snapshot as a fresh generation. Serialized with apply. */
+  rollback?: (sequence?: number) => Promise<ApplyResult>;
+  /** Tell the boot layer a turn may have finished, so retiring generations can be released. */
+  markIdle?: () => void;
+  /** True when the boot layer itself serves `/api/events` (so generations do not hold streams). */
+  readonly events?: boolean;
 };
 
 export type HotHost = {
   /** Handle one HTTP request. Must never reject: errors become responses. */
   handle: (req: IncomingMessage, res: ServerResponse) => Promise<void>;
+  /** Pre-flight self-check run before the generation is swapped in; a throw rejects it. */
+  verify?: () => void | Promise<void>;
   /** First process boot only: close turns a dead process left open and resume them. */
   recover?: () => Promise<void>;
   /** Called on process shutdown; stop jobs owned by the host. */

@@ -66,19 +66,18 @@ export function recordAssets(assets: UiAssets): void {
   if (host !== undefined && host.assets === undefined) host.assets = assets;
 }
 
-function loadStyle(href: string): Promise<HTMLLinkElement> {
-  const current = [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')].find((link) => {
-    try {
-      return new URL(link.href).pathname === href;
-    } catch {
-      return false;
-    }
-  });
-  if (current !== undefined) return Promise.resolve(current);
+/**
+ * A stylesheet for the next generation, loaded but not yet applied: `media`
+ * stays `not all` until the new entry chunk has mounted, so a failed import
+ * leaves the page on its old styles and its old code instead of a mix.
+ */
+function prepareStyle(href: string): Promise<HTMLLinkElement> {
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = href;
+  link.media = "not all";
+  document.head.appendChild(link);
   return new Promise((done) => {
-    const link = document.createElement("link");
-    link.rel = "stylesheet";
-    link.href = href;
     let settled = false;
     const finish = (): void => {
       if (settled) return;
@@ -87,22 +86,8 @@ function loadStyle(href: string): Promise<HTMLLinkElement> {
     };
     link.addEventListener("load", finish, { once: true });
     link.addEventListener("error", finish, { once: true });
-    document.head.appendChild(link);
     setTimeout(finish, 2000);
   });
-}
-
-/** Replace the page's stylesheets with the new generation's, keeping the DOM stable. */
-async function swapStyles(files: string[]): Promise<void> {
-  if (files.length === 0) return;
-  const previous = [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')];
-  const next = await Promise.all(files.map((href) => loadStyle(href)));
-  for (const link of previous) {
-    if (!next.includes(link)) link.remove();
-  }
-  for (const link of next) {
-    if (!link.isConnected) document.head.appendChild(link);
-  }
 }
 
 /**
@@ -110,7 +95,10 @@ async function swapStyles(files: string[]): Promise<void> {
  *
  * Returns how it went: `hot` means the new entry chunk mounted itself here,
  * `reload` means a normal refresh was needed (and was started), `none` means
- * the page is already current.
+ * the page is already current. An in-place update is atomic: the new
+ * stylesheets are loaded but inert, the new chunk is imported (content-hashed
+ * URLs make it a fresh module graph), and only then are the styles swapped. A
+ * failed import leaves the current page untouched for the next attempt.
  */
 export async function hotUpdate(fetchAssets: () => Promise<UiAssets>): Promise<UpdateMode> {
   const host = pageHost();
@@ -135,9 +123,21 @@ export async function hotUpdate(fetchAssets: () => Promise<UiAssets>): Promise<U
     return "reload";
   }
   if (mode === "none") return "none";
-  await swapStyles(next.css ?? []);
-  // A content hash in the chunk name makes this a new URL, hence a new module.
-  await import(/* @vite-ignore */ `${next.entry}?r=${next.revision}`);
+  const previous = [...document.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]')];
+  const prepared = await Promise.all((next.css ?? []).map((href) => prepareStyle(href)));
+  try {
+    // A content hash in the chunk name makes this a new URL, hence a new module.
+    await import(/* @vite-ignore */ `${next.entry}`);
+  } catch (error) {
+    for (const link of prepared) link.remove();
+    throw error;
+  }
+  for (const link of prepared) link.media = "all";
+  if (prepared.length > 0) {
+    for (const link of previous) {
+      if (!prepared.includes(link)) link.remove();
+    }
+  }
   host.assets = next;
   return "hot";
 }

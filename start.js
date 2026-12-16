@@ -17,8 +17,10 @@ import { createHash } from "node:crypto";
 import {
   appendFileSync,
   closeSync,
+  copyFileSync,
   cpSync,
   existsSync,
+  linkSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -189,8 +191,16 @@ checkDependencies();
 linkPackages();
 rotateLog();
 // `--build-only` is how a running cell rebuilds itself, so it must not care
-// that another instance owns the port.
-if (flags.has("--build-only")) process.exit((await build()) ? 0 : 1);
+// that another instance owns the port. When no build input moved, it exits
+// without taking the build lock or starting a compiler: `apply` uses that as
+// its cheap no-op path.
+if (flags.has("--build-only")) {
+  if (!needsBuild()) {
+    console.log("start: up to date; nothing to rebuild");
+    process.exit(0);
+  }
+  process.exit((await build()) ? 0 : 1);
+}
 
 acquireInstanceLock();
 const running = runningPid();
@@ -342,7 +352,15 @@ function readStamp() {
   try {
     const value = JSON.parse(readFileSync(STAMP_FILE, "utf8"));
     if (!Array.isArray(value?.files)) return undefined;
-    return { files: value.files, ...(typeof value.uiHash === "string" ? { uiHash: value.uiHash } : {}) };
+    const packages =
+      value.packages !== null && typeof value.packages === "object" && !Array.isArray(value.packages)
+        ? Object.fromEntries(Object.entries(value.packages).filter((entry) => typeof entry[1] === "string"))
+        : undefined;
+    return {
+      files: value.files,
+      ...(typeof value.uiHash === "string" ? { uiHash: value.uiHash } : {}),
+      ...(packages === undefined ? {} : { packages })
+    };
   } catch {
     return undefined;
   }
@@ -388,9 +406,108 @@ function uiInputs() {
   return hash.digest("hex");
 }
 
-function writeStamp() {
+function writeStamp(packages) {
   mkdirSync(SOFTLET, { recursive: true });
-  writeFileSync(STAMP_FILE, `${JSON.stringify({ files: buildInputs(), uiHash: uiInputs() }, null, 2)}\n`);
+  writeFileSync(
+    STAMP_FILE,
+    `${JSON.stringify(
+      { files: buildInputs(), uiHash: uiInputs(), ...(packages === undefined ? {} : { packages: Object.fromEntries(packages) }) },
+      null,
+      2
+    )}\n`
+  );
+}
+
+/**
+ * The files one package's build reads, hashed by content. Test files are
+ * included on purpose: a hash that is too wide only costs a needless rebuild,
+ * while a hash that is too narrow ships stale code.
+ */
+function ownDigest(pkg) {
+  const hash = createHash("sha256");
+  for (const name of ["agent.json", "tsconfig.base.json"]) {
+    const path = join(CELL, name);
+    if (!existsSync(path)) continue;
+    hash.update(relative(CELL, path));
+    hash.update("\0");
+    hash.update(readFileSync(path));
+    hash.update("\0");
+  }
+  const files = [];
+  const walk = (path) => {
+    if (existsSync(path)) {
+      const stat = statSync(path);
+      if (stat.isDirectory()) {
+        const name = basename(path);
+        if (name === "node_modules" || name === "dist") return;
+        for (const entry of readdirSync(path).sort()) walk(join(path, entry));
+        return;
+      }
+      files.push(path);
+    }
+  };
+  walk(pkg.dir);
+  for (const file of files) {
+    hash.update(relative(CELL, file));
+    hash.update("\0");
+    hash.update(readFileSync(file));
+    hash.update("\0");
+  }
+  return hash.digest("hex");
+}
+
+/**
+ * One digest per package, over its own files plus every workspace dependency's
+ * digest. A package whose digest still matches the last successful build can
+ * reuse its artifact untouched — no compiler process, no copy.
+ */
+function packageDigests() {
+  const digests = new Map();
+  for (const pkg of packages) {
+    const hash = createHash("sha256");
+    hash.update(ownDigest(pkg));
+    for (const dependency of pkg.dependencies) {
+      const value = digests.get(dependency);
+      if (value === undefined) continue;
+      hash.update("\0");
+      hash.update(dependency);
+      hash.update(value);
+    }
+    digests.set(pkg.name, hash.digest("hex"));
+  }
+  return digests;
+}
+
+/** Copy a tree with hard links, falling back to a byte copy. Used only for immutable artifacts. */
+function linkTree(from, to) {
+  rmSync(to, { recursive: true, force: true });
+  const walk = (src, dest) => {
+    mkdirSync(dest, { recursive: true });
+    for (const entry of readdirSync(src, { withFileTypes: true })) {
+      const source = join(src, entry.name);
+      const target = join(dest, entry.name);
+      if (entry.isDirectory()) {
+        walk(source, target);
+      } else if (entry.isSymbolicLink()) {
+        try {
+          symlinkSync(readlinkSync(source), target);
+        } catch {
+          try {
+            copyFileSync(source, target);
+          } catch {
+            // a dangling link is not part of an artifact
+          }
+        }
+      } else {
+        try {
+          linkSync(source, target);
+        } catch {
+          copyFileSync(source, target);
+        }
+      }
+    }
+  };
+  walk(from, to);
 }
 
 function needsBuild() {
@@ -502,18 +619,34 @@ async function build() {
     const ui = uiInputs();
     const previousShell = join(outRoot, "cell-host", "shell");
     const reuseShell = previous?.uiHash === ui && existsSync(join(previousShell, "index.html"));
-    if (reuseShell) {
-      rmSync(join(stage, "cell-host", "shell"), { recursive: true, force: true });
-      cpSync(previousShell, join(stage, "cell-host", "shell"), { recursive: true });
+    const digests = packageDigests();
+    // A package whose inputs (and dependencies' inputs) did not move keeps its
+    // artifact from the last successful build: its directory stays in `dist/`
+    // untouched and is hard-linked into the stage so dependents compile
+    // against it.
+    const reusable = new Set();
+    for (const pkg of builtPackages) {
+      const recorded = previous?.packages?.[pkg.name];
+      const artifact = outDirOf(pkg);
+      if (recorded !== undefined && recorded === digests.get(pkg.name) && existsSync(join(artifact, "package.json"))) {
+        reusable.add(pkg.name);
+        linkTree(artifact, join(stage, basename(pkg.dir)));
+      }
+    }
+    if (reuseShell && !reusable.has("@softlet/cell-host")) {
+      linkTree(previousShell, join(stage, "cell-host", "shell"));
     }
     // Resolve workspace packages against the staging root while building.
     linkPackages(stage);
 
     const timings = [];
+    const reused = [...reusable].map((name) => basename(name));
     let failure;
     for (const level of buildLevels()) {
+      const pending = level.filter((pkg) => !reusable.has(pkg.name));
+      if (pending.length === 0) continue;
       const results = await Promise.all(
-        level.map(async (pkg) => {
+        pending.map(async (pkg) => {
           const stageDir = join(stage, basename(pkg.dir));
           mkdirSync(stageDir, { recursive: true });
           const startedAt = Date.now();
@@ -543,8 +676,8 @@ async function build() {
     if (failure !== undefined) {
       console.error(`start: build failed in ${failure.name}: ${failure.firstLine}`);
       if (failure.output.trim() !== "") process.stderr.write(failure.output.endsWith("\n") ? failure.output : `${failure.output}\n`);
-      rmSync(stage, { recursive: true, force: true });
-      rmSync(CACHE_DIR, { recursive: true, force: true });
+      // Keep the staging tree and the incremental cache: a syntax error is a
+      // reason to stop, not a reason to pay a cold build on the next apply.
       linkPackages();
       return false;
     }
@@ -552,6 +685,7 @@ async function build() {
     // A cell that never built has no artifact root yet.
     mkdirSync(outRoot, { recursive: true });
     for (const pkg of builtPackages) {
+      if (reusable.has(pkg.name)) continue;
       const outDir = outDirOf(pkg);
       rmSync(outDir, { recursive: true, force: true });
       cpSync(join(stage, basename(pkg.dir)), outDir, { recursive: true });
@@ -561,8 +695,8 @@ async function build() {
       if (!hasBuild(pkg)) rmSync(outDirOf(pkg), { recursive: true, force: true });
     }
     linkPackages();
-    writeStamp();
-    const summary = `start: built in ${Date.now() - started}ms (${timings.join(", ")})${reuseShell ? " [shell reused]" : ""}`;
+    writeStamp(digests);
+    const summary = `start: built in ${Date.now() - started}ms (${timings.join(", ")})${reused.length === 0 ? "" : ` [reused: ${reused.join(", ")}]`}${reuseShell ? " [shell reused]" : ""}`;
     console.log(summary);
     appendBuildLog(`${summary}\n`);
     return true;
@@ -604,15 +738,21 @@ function linkPackages(root = outRoot) {
     mkdirSync(scope, { recursive: true });
     for (const pkg of packages) {
       const link = join(scope, basename(pkg.dir));
+      // Source-only packages (the shell) never had an artifact; keep them on source.
+      const target = hasBuild(pkg) ? join(root, basename(pkg.dir)) : pkg.dir;
+      const relativeTarget = relative(dirname(link), target);
+      try {
+        if (readlinkSync(link) === relativeTarget) continue;
+      } catch {
+        // missing or not a link: create it below
+      }
       // unlink, not rm: a link whose artifact was deleted is dangling.
       try {
         unlinkSync(link);
       } catch {
         // nothing to replace
       }
-      // Source-only packages (the shell) never had an artifact; keep them on source.
-      const target = hasBuild(pkg) ? join(root, basename(pkg.dir)) : pkg.dir;
-      symlinkSync(relative(dirname(link), target), link, "dir");
+      symlinkSync(relativeTarget, link, "dir");
     }
   }
 }

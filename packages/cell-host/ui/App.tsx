@@ -468,8 +468,11 @@ export function App() {
         setPendingUpdate(undefined);
         setStale((current) => (current === "restart" ? current : undefined));
       }
-    } catch {
-      window.location.reload();
+    } catch (error) {
+      // A failed in-place update keeps the page exactly as it was: the reader
+      // can try again from the stale prompt instead of being reloaded into the
+      // same failure.
+      console.warn("[cell] page update failed", error);
     } finally {
       updatingRef.current = false;
     }

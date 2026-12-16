@@ -213,6 +213,23 @@ describe("projectConversation", () => {
     ).toBe("");
   });
 
+  it("keeps a silent notice out of the model context", () => {
+    // A reload handoff writes a notice for the reader; the model continues at
+    // the tool boundary with no extra user turn.
+    const messages = projectConversation([
+      record("message/user", { text: "改标题" }),
+      record("message/assistant", {
+        text: "",
+        toolCalls: [{ id: "call_apply", name: "apply", arguments: {} }]
+      }),
+      record("message/tool", { toolCallId: "call_apply", name: "apply", text: '{"reloaded":true}' }),
+      record("message/notice", { text: "上一轮因代码热替换而中断", silent: true }),
+      record("message/assistant", { text: "改好了" })
+    ]);
+    expect(messages.map((message) => message.role)).toEqual(["user", "assistant", "tool", "assistant"]);
+    expect(JSON.stringify(messages)).not.toContain("代码热替换");
+  });
+
   it("falls back to turn records for old sessions", () => {
     const messages = projectConversation([
       record("turn/user", { text: "第一轮" }),

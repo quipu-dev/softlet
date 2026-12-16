@@ -1,16 +1,17 @@
 ---
-description: 进程不重启地热替换宿主生成：apply 后路由、工具、内核与页面产物换新，页面按读者选择就地更新，启动层是唯一不可热换的部分
+description: 进程不重启地热替换宿主生成：apply 后路由、工具、内核与页面产物换新，生成有登记/回收/回滚，启动层是唯一不可热换的部分
 ---
 
 # hot-reload
 
-入口：`packages/cell-host/src/main.ts`（稳定启动层）与 `packages/cell-host/src/host.ts`（可替换生成）；`PUT /api/port` 热切换监听端口。
+入口：`packages/cell-host/src/main.ts`（稳定启动层与生成登记）；`packages/cell-host/src/host.ts`（可替换生成）；`PUT /api/port` 热切换监听端口。
 
-- 启动层持有 HTTP 监听、端口、共享热状态（会话、回合、收件箱、任务、附件）。
-- 每次 apply 把新产物复制到独立快照目录 `.softlet/generations/<n>/`，用模块解析钩子把 `@softlet/*` 指向该快照，整个模块图都是新的，不从 ESM 缓存里复用旧模块。
-- 旧快照保留最近几代，供仍在运行的旧回合继续使用；新请求立即落到新生成。
+- 启动层持有 HTTP 监听、端口、共享热状态（会话、回合、收件箱、任务、附件）、生成登记（序号/快照/摘要/工具/请求计数/状态）、更新流 `/api/events`（revision 变化即时推送）与构建/快照循环。
+- 共享状态切换是事务性的：`createHost` 收到写缓冲视图，返回且 `verify()` 通过才提交；`SharedState.protocol` 不匹配的新生成被拒绝加载。生成失败/导入失败/自检失败都不改旧生成与共享状态。
+- 每次有变化的 apply 把 `dist/` 硬链接成独立快照 `.softlet/generations/<n>/`，用模块解析钩子把 `@softlet/*` 指向该快照，整个模块图都是新的。旧生成进入 retiring，没有请求与属于它的回合后 retired，只清理超出保留窗口（4 代）的 retired 快照。
+- 交接只针对调用 apply 的回合，经共享的 `pendingHandoffs` 队列由当前执役的生成恢复；15 秒不退出会写可见通知并再次 abort。`POST /api/rollback` 把保留快照重新激活为新序号生成。
 - `PUT /api/port` 先原子写回 `config.json` 再在新端口起监听（失败回滚配置、保留旧监听），成功后关闭旧监听，不需要重启。
-- 页面产物每代随快照提供：`/api/ui` 发布 entry/css/vendor，`/api/events`（SSE）推送 revision 变化；页面默认提示「更新」后原地换 chunk（共享 vendor React），设置页可开启自动更新；vendor 变化或新进程才整页刷新。
-- 唯一需要重启（由外部拉起进程）的是启动层 `main.ts` 自身或 `start.js` 的启动流程；见 `docs/hot-reload.md`。
+- 页面产物每代随快照提供：`/api/ui` 发布 entry/css/vendor；页面默认提示「更新」后原子就地换 chunk（共享 vendor React，新样式预加载并在导入成功后启用），vendor 变化或新进程才整页刷新。
+- 唯一需要重启（由外部拉起进程）的是启动层 `main.ts` 自身、`start.js` 的启动流程、共享状态协议变化；已加载的旧模块无法卸载，长期运行由外部重启回收；见 `docs/hot-reload.md`。
 
-验证：`pnpm test turn resume-notice contract`；`pnpm test:e2e tests/e2e/hot-reload.e2e.ts tests/e2e/hot-reload-turn.e2e.ts`。
+验证：`pnpm test turn resume-notice contract conversation`；`pnpm test:e2e tests/e2e/hot-reload.e2e.ts tests/e2e/hot-reload-turn.e2e.ts`。
