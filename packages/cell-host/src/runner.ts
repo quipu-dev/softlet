@@ -22,7 +22,8 @@ import type { SessionFile } from "@softlet/session";
 import { buildSystemPrompt } from "./prompt.js";
 import { ensureBlocks, pendingBlockUpdates } from "./blocks.js";
 import { blockLabel } from "./history.js";
-import { CELL_TOOL_NAMES, createCellTools, type ApplyResult } from "./tools.js";
+import { CELL_TOOL_NAMES, createCellTools } from "./tools.js";
+import type { ApplyResult } from "./state.js";
 import { projectConversation } from "./conversation.js";
 import type { InboxMessage, SessionInbox } from "./inbox.js";
 import { ensureSessionTitle } from "./title.js";
@@ -51,7 +52,6 @@ export class CellRunner {
   readonly #name: string;
   readonly #profile: CellProfile;
   readonly #onApply?: () => Promise<ApplyResult>;
-  readonly #onRestart?: (input: { resume: boolean; sessionId: string; turnId?: string }) => Promise<JsonObject>;
   readonly #attachments?: AttachmentStore;
   readonly #jobs: JobService;
 
@@ -61,7 +61,6 @@ export class CellRunner {
     profile: CellProfile;
     jobs: JobService;
     onApply?: () => Promise<ApplyResult>;
-    onRestart?: (input: { resume: boolean; sessionId: string; turnId?: string }) => Promise<JsonObject>;
     attachments?: AttachmentStore;
   }) {
     this.#name = options.name;
@@ -69,7 +68,6 @@ export class CellRunner {
     this.#profile = options.profile;
     this.#jobs = options.jobs;
     this.#onApply = options.onApply;
-    this.#onRestart = options.onRestart;
     this.#attachments = options.attachments;
   }
 
@@ -110,10 +108,10 @@ export class CellRunner {
        */
       inbox?: SessionInbox;
       /**
-       * Why an abort happened. The restart tool stops the run on purpose, and
-       * the log must not call that a reader's stop.
+       * Why an abort happened: a hot replacement hands the turn over instead of
+       * calling it a reader's stop.
        */
-      interruptedReason?: () => "user" | "restart";
+      interruptedReason?: () => "user" | "restart" | "reload";
     }
   ): Promise<CellRunResult> {
     const apiKey = this.#apiKey;
@@ -310,7 +308,6 @@ export class CellRunner {
       sessionId: options.session.id,
       ...(options.turnId === undefined ? {} : { turnId: options.turnId }),
       ...(this.#onApply === undefined ? {} : { onApply: this.#onApply }),
-      ...(this.#onRestart === undefined ? {} : { onRestart: this.#onRestart }),
       ...(this.#attachments === undefined ? {} : { attachments: this.#attachments })
     });
     const engine = createAgentEngine({
@@ -333,7 +330,7 @@ export class CellRunner {
       name: this.#name,
       role: "builder",
       goal: "把用户想要的功能写进这个 cell 的源码",
-      instructions: "整个文件夹都是可改源码；改完 packages/ 后用 apply 让改动生效。",
+      instructions: "整个文件夹都是可改源码；改完 packages/ 后用 apply 让改动热替换生效。",
       tools: [...CELL_TOOL_NAMES],
       maxSteps: 10_000
     };
@@ -487,9 +484,11 @@ export class CellRunner {
       console.warn(`[cell] turn ${stopped ? "stopped" : "failed"}: ${error ?? result.status}`);
       session.append("message/notice", {
         text:
-          interrupted === "restart"
-            ? "这一轮因重启结束；新进程会从断开处继续。"
-            : stopped
+          interrupted === "reload"
+            ? "这一轮因代码热替换结束；新代码会从断开处继续。"
+            : interrupted === "restart"
+              ? "这一轮因重启结束；新进程会从断开处继续。"
+              : stopped
               ? `这一轮已停止：${error ?? "stopped"}`
               : `这一轮未完成：${error ?? result.status}`
       });

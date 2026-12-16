@@ -192,8 +192,6 @@ export function App() {
   const [running, setRunning] = useState<boolean | undefined>(undefined);
   /** The open page is old; the reader decides when to reload. */
   const [stale, setStale] = useState<StaleReason | undefined>(undefined);
-  /** When the reader asked for a restart, so the shell can say it is in flight. */
-  const [restartingSince, setRestartingSince] = useState<number | undefined>(undefined);
   const [now, setNow] = useState(() => Date.now());
 
   // The reconcilers run from callbacks that outlive a render; they read the
@@ -311,7 +309,7 @@ export function App() {
    * sent a second time: the resumed turn would read it twice. Matching is by
    * text and count — two identical sentences pair with two records, in order.
    *
-   * Runs when the page comes back to a live host, when the host has restarted,
+   * Runs when the page comes back to a live host, when the process was replaced,
    * and when a turn ends; never on a timer.
    */
   const reconcile = useCallback(async (): Promise<void> => {
@@ -357,13 +355,12 @@ export function App() {
     })();
   }, [refreshConfig, refreshSessions, loadHistory]);
 
-  // The cell rebuilds and restarts on demand, and the page is replaced under
-  // itself. The page does not reload — a turn in progress, an expanded row and
-  // the scroll position all survive — it only says it is stale.
+  // The cell rebuilds and hot-swaps its server and page artifacts; the open
+  // page is now old. It does not reload — a turn in progress, an expanded row
+  // and the scroll position all survive — it only says it is stale.
   //
-  // A restart is detected by `bootId`, not by a failed poll or a revision move:
-  // the revision counter starts at zero with every process, so it cannot tell
-  // "same process, still revision 0" from "new process, back to 0".
+  // A revision move means apply; a new `bootId` means a new process (crash or
+  // external relaunch), which restarts the revision counter at zero.
   useEffect(() => {
     let cancelled = false;
     let known: HealthSample | undefined;
@@ -391,10 +388,6 @@ export function App() {
         // `known` has already moved on, which would compare a sample with itself.
         const previous = known;
         setStale((current) => staleAfter(current, health, previous));
-        if (boot !== undefined && health.bootId !== undefined && health.bootId !== boot) {
-          // The generation the reader asked for (or another tab's) is serving.
-          setRestartingSince(undefined);
-        }
         // A sentence whose answer never came is settled here, not on a timer:
         // either the host is back, or the generation that might have written it
         // is gone and the log decides.
@@ -662,7 +655,11 @@ export function App() {
 
   const savePort = async (port: number): Promise<number> => {
     const body = await savePortRequest(port);
-    setConfig((current) => (current === undefined ? current : { ...current, port: body.port }));
+    setConfig((current) =>
+      current === undefined
+        ? current
+        : { ...current, port: body.port, ...(body.actualPort === undefined ? {} : { actualPort: body.actualPort }) }
+    );
     return body.port;
   };
 
@@ -676,13 +673,13 @@ export function App() {
     await refreshJobs();
   };
 
-  const restart = async (): Promise<void> => {
-    setRestartingSince(Date.now());
-    setNow(Date.now());
-    await postJson("/api/restart").catch(() => undefined);
+  const apply = async (): Promise<{ ok: boolean; revision?: number; log?: string }> => {
+    const result = await postJson<{ ok: boolean; revision?: number; log?: string }>("/api/apply");
+    await refreshConfig().catch(() => undefined);
+    return result;
   };
 
-  const status = hostStatus({ connected, restartingSince, stale, now });
+  const status = hostStatus({ connected, stale, now });
 
   return (
     <div className="app">
@@ -731,7 +728,7 @@ export function App() {
         onFollowDefault={followDefault}
         onSaveDefaults={saveDefaults}
         onSavePort={savePort}
-        onRestart={restart}
+        onApply={apply}
       />
     </div>
   );

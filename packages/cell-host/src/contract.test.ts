@@ -20,14 +20,13 @@ describe("cell contract", () => {
     expect(contract.tools).toEqual([...CELL_TOOL_NAMES]);
   });
 
-  it("describes per-session turns, automatic resume and the separate forced budget", () => {
+  it("describes per-session turns, automatic resume and manual continuation", () => {
     expect(contract.concurrency).toEqual({
       turns: "per-session",
       sameSession: "409",
       autoResume: "all",
       maxAttemptsPerTurn: 2,
-      maxForcedAttemptsPerTurn: 8,
-      resumeModes: ["auto", "force", "manual"]
+      resumeModes: ["auto", "manual"]
     });
   });
 
@@ -48,6 +47,7 @@ describe("cell contract", () => {
     expect(paths).toContain("POST /api/jobs/stop");
     expect(paths).toContain("POST /api/jobs/clear");
     expect(paths).toContain("GET /api/health");
+    expect(paths).not.toContain("POST /api/restart");
   });
 
   it("publishes event shapes, limits and error codes as facts", () => {

@@ -9,8 +9,9 @@ import { StringDecoder } from "node:string_decoder";
 import { ToolRegistry, type JsonObject, type ToolContext } from "@softlet/kernel";
 import { mediaTypeOfBuffer, type AttachmentStore } from "./attachments.js";
 import { JOB_TAIL_BYTES, MAX_JOB_LABEL, MAX_RUNNING_JOBS, type JobService } from "./jobs.js";
+import type { ApplyResult } from "./state.js";
 
-export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell", "job", "apply", "restart"] as const;
+export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell", "job", "apply"] as const;
 
 export type CellToolName = (typeof CELL_TOOL_NAMES)[number];
 
@@ -44,7 +45,7 @@ export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: s
     ]
   },
   job: {
-    snippet: "后台任务：start 启动，list 列出，read 读尾部，wait 等结束，stop 结束。任务跨回合存在，宿主退出/重启时结束。",
+    snippet: "后台任务：start 启动，list 列出，read 读尾部，wait 等结束，stop 结束。任务跨回合存在，宿主进程退出时结束；热替换不会结束它。",
     guidelines: [
       "要跑服务、监听、需要之后再看的命令用 job start；一次性且很快结束的命令用 shell。",
       "start 时给一个短标签（如「开发服务器」），任务页和 job list 用它识别；不填就用命令首行。",
@@ -53,24 +54,18 @@ export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: s
     ]
   },
   apply: {
-    snippet: "重建产物；返回构建日志。改完 packages/ 后调用；构建失败时旧产物继续服务。",
+    snippet: "重建产物并热替换正在运行的服务；返回构建日志。改完 packages/ 后调用；构建失败时旧产物继续服务。页面刷新是显式操作。",
     guidelines: [
       "改完一批源码再调用 apply，它会把构建错误原样返回；失败时旧产物继续服务。",
-      "apply 只重建产物；改了宿主入口或路由要再重启，用 restart。",
+      "apply 构建成功后立即热替换服务端（路由、工具、内核、planner 都是新代码），不需要重启；运行中的回合被交接给新代码继续，下一步即可用新工具。",
+      "新增或删除工具只需改 CELL_TOOL_NAMES/TOOL_PROMPTS 并 apply，下一次模型请求就会带上新工具目录。",
+      "页面上的界面产物也在 apply 时更新，但页面不会自动刷新；浮层会提示刷新，由读者决定。",
       "apply 串行执行：另一个构建在进行时，它会等前一个结束。"
-    ]
-  },
-  restart: {
-    snippet: "重启这个 cell：本代进程退出，启动器重建并起下一代，当前回合默认在新进程里继续。改了宿主入口、路由或启动期逻辑后用它。",
-    guidelines: [
-      "只重建产物用 apply；需要加载新的服务端代码才用 restart。",
-      "restart 默认让当前回合续跑；请求已经发出后不要再重启一次确认。",
-      "新代码启动不起来时没有下一代可续跑；不确定就先 apply，构建错误会回到上下文。"
     ]
   }
 };
 
-export type ApplyResult = { ok: boolean; revision: number; log: string };
+export type { ApplyResult };
 
 const MAX_READ_LINES = 2000;
 const MAX_READ_BYTES = 50 * 1024;
@@ -108,8 +103,6 @@ export type CellToolsOptions = {
   shellForegroundMs?: number;
   /** Rebuild the artifacts and bump the revision the page watches. */
   onApply?: () => Promise<ApplyResult>;
-  /** Ask the host to restart; the host owns the marker and the exit. */
-  onRestart?: (input: { resume: boolean; sessionId: string; turnId?: string }) => Promise<JsonObject>;
   /** Durable image storage; read admits pictures here before they reach history. */
   attachments?: AttachmentStore;
 };
@@ -244,7 +237,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
 
   registry.register({
     name: "job",
-    description: "后台任务：start 启动并返回 id，list 列出，read 读尾部日志，wait 等结束（有上限），stop 结束整个进程组。任务跨回合存在，宿主退出/重启时一起结束；完整日志在 .softlet/jobs/ 下。",
+    description: "后台任务：start 启动并返回 id，list 列出，read 读尾部日志，wait 等结束（有上限），stop 结束整个进程组。任务跨回合存在，宿主进程退出时结束；完整日志在 .softlet/jobs/ 下。",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -289,35 +282,13 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
 
   registry.register({
     name: "apply",
-    description: "重建产物并让页面刷新；返回构建日志。改完 packages/ 后调用；构建失败时页面保持旧版本。",
+    description: "重建产物并热替换正在运行的服务；返回构建日志。改完 packages/ 后调用；构建失败时旧产物继续服务。",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
     sideEffectLevel: "write",
     requiredScopes: [],
     execute: async () => {
       if (options.onApply === undefined) throw new Error("apply_unavailable");
       return (await options.onApply()) as unknown as JsonObject;
-    }
-  });
-
-  registry.register({
-    name: "restart",
-    description: "重启这个 cell：本代进程以 75 退出，启动器重建并起下一代；默认让当前回合在新进程里继续。改了宿主入口、路由或启动期逻辑后调用。只重建产物用 apply。",
-    inputSchema: {
-      type: "object",
-      additionalProperties: false,
-      properties: {
-        resume: { type: "boolean", description: "是否让当前回合在新进程里强制续跑，默认 true；新代码启动失败时没有下一代可续跑。" }
-      }
-    },
-    sideEffectLevel: "destructive",
-    requiredScopes: [],
-    execute: async (args) => {
-      if (options.onRestart === undefined) throw new Error("restart_unavailable");
-      return options.onRestart({
-        resume: args.resume !== false,
-        sessionId,
-        ...(turnId === undefined ? {} : { turnId })
-      });
     }
   });
 

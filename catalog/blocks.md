@@ -7,7 +7,7 @@ description: 过程块（回合 / 思考 / 工具）展开时表头吸顶，点�
 入口：`packages/shell/src/shell.css` 的 `.turn-process`、`.turn-head`、`.row-head` 规则；点击补偿在 `packages/shell/src/hooks/useCollapseAnchor.ts`，滚动数学在 `scroll.ts` 的 `toggleScrollTarget`，跟随暂停在 `holdFollow` / `takeFollowHold`。
 
 - 一个回合可以有多个过程块：**任何气泡（模型中途说的话、读者的插话）都结束当前块**，之后的行开新块。第一个块的表头带状态点、时长、步数、工具名，其余只写「继续」；每块各自折叠、各自吸顶。
-- 自动开合只跟随回合生命周期：运行中和等待续跑保持展开，只有 done / stopped / failed 才默认收起。宿主重启、断线或短暂报告无活动回合不改变开合状态；读者点过表头后，该块固定读者的选择，后续生命周期变化不覆盖它。
+- 自动开合只跟随回合生命周期：运行中和等待续跑保持展开，只有 done / stopped / failed 才默认收起。进程重启、断线或短暂报告无活动回合不改变开合状态；读者点过表头后，该块固定读者的选择，后续生命周期变化不覆盖它。
 - 表头只在块展开（`data-open`）时吸顶：`top: 0`，不透明 `var(--card)` 底色遮住从下面滚过的正文。行头 `z-index` 高于回合头，滚进块体时由最内层的关闭器接管。
 - `.turn-process` 用 `overflow: clip`。`hidden` 会让它成为表头的滚动容器，sticky 就永远钉不到对话的滚动口。
 - `.messages` 不留上内边距，首个子元素用 `margin-top` 补；否则吸顶表头上方会露出 14px 正在滚动的正文。

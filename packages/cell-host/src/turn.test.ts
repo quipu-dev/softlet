@@ -45,6 +45,16 @@ describe("turn state", () => {
     expect(turn?.interrupted).toBe("crash");
   });
 
+  it("counts reload handoffs without a ceiling", () => {
+    const turn = lastTurn([
+      record("turn/start", { turnId: "t1", text: "一" }),
+      record("turn/interrupt", { turnId: "t1", reason: "reload" }),
+      record("turn/resume", { turnId: "t1", attempt: 1, mode: "reload" })
+    ]);
+    expect(turn).toMatchObject({ reloadResumes: 1, autoResumes: 0 });
+    expect(canResume(turn, "reload")).toEqual({ ok: true });
+  });
+
   it("spends the automatic and forced budgets apart", () => {
     const turn = lastTurn([
       record("turn/start", { turnId: "t1", text: "一" }),

@@ -75,7 +75,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 3. 执行 `runtime.entry`；
 4. 写运行痕迹（pid、端口、启动时间）。
 
-入口以 `75` 退出是「重建后回来」的信号：启动器看到它就重新读 `agent.json`、重建产物、再起一代，端口沿用、`.softlet/run.json` 里的 pid 换新。`POST /api/restart` 走的就是这条路，所以设置 tab 的「重启并重建」是重启而不是关机。连续 5 次在 3 秒内要求重启会被当作重启循环，启动器放弃并以非零码退出。其它退出码的行为不变：启动器跟着退出。
+入口退出后启动器跟着退出；软件不再通过退出请求重启——`apply` 在同一个进程里热替换全部可变代码，详见 [`docs/hot-reload.md`](hot-reload.md)。
 
 主代与子代使用同一个启动器；启动器是纯 ESM、只用 `node:` 内置模块，小到可以由外部整个重写。
 
@@ -91,7 +91,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
   `../../dist/*`，Node 因此加载产物而不是源码。两种链接都在 cell 内，复制后都能用。
 - 构建输入（源文件集合、内容/时间戳、根 tsconfig 等）变化或产物缺失即重建；构建失败时错误进入 `.softlet/run.log`，进程以非零码退出。
 - `pnpm build` 就是 `node start.js --build-only`，所以产物只有一个来源（根 `dist/`）。
-- 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物并让 revision 加一。页面不自动刷新，只把变化记成「界面已更新」并给出刷新按钮。**没有文件监听**——构建失败时页面保持旧版本，错误作为工具结果回到模型上下文。
+- 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物，把新产物快照到 `.softlet/generations/<n>/` 并导入新的 `host.js` 生成——路由、工具、runner、kernel、planner 与静态页面产物全部热替换，进程与端口不变，revision 加一。正在运行的回合被交接（旧生成以 `reload` 结束该步，新生成用新代码继续同一回合），会话、收件箱与后台任务存活。页面不自动刷新，只把变化记成「界面已更新」并给出刷新按钮；刷新始终是读者的显式操作。**没有文件监听**——构建失败或新生成导入失败时旧生成继续服务，错误作为工具结果回到模型上下文。启动层 `main.ts` 是唯一不可热换的部分，见 [`docs/hot-reload.md`](hot-reload.md)。
 
 ## 提示词与上下文块
 
@@ -101,7 +101,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 | 段 | 内容 |
 |---|---|
 | `<context_blocks>` | 怎么读上下文里的命名块（`<softlet:…>`）、同名块以最后一份为准、用户当前这句话高于任何块 |
-| `<rules>` | 通用工作规矩（只改要求的、源码是当前状态、改完按工具目录重建或重启、密钥不进文件夹……） |
+| `<rules>` | 通用工作规矩（只改要求的、源码是当前状态、改完用 apply 重建并热替换、密钥不进文件夹……） |
 
 它不提 cell 名字、根目录、工具或 `AGENTS.md`，所以同一构建的两个 cell 冻结出逐字节相同的提示词。
 这么做是因为提示词是请求的第一个 token：会变的东西留在里面，任何一次编辑都会让整段前缀缓存失效。
@@ -125,7 +125,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 `allowedTools` 与 `<tool_catalog>` 块都从它派生。文案在同文件的 `TOOL_PROMPTS`，测试比对
 注册表与清单、清单与文案，三者不会各自漂移。
 
-模型拿到的工具是 `read`、`write`、`edit`、`shell`、`job`、`apply`、`restart`，作用域是整个 cell 根目录——
+模型拿到的工具是 `read`、`write`、`edit`、`shell`、`job`、`apply`，作用域是整个 cell 根目录——
 `packages/`、`agent.json`、`start.js` 都能读写。相对路径从 cell 根算起，绝对路径原样
 使用，所以一个 cell 可以直接读写另一个 cell 的源码（修复坏掉的细胞）。
 
@@ -145,7 +145,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 `timedOut`/`timeoutMs`/`aborted`/`background`，不用靠退出码猜。
 
 `job` 操作宿主级任务：`start` 返回 id，`list`/`read`/`wait`/`stop` 按 id 操作，完整日志在
-`.softlet/jobs/`。任务归宿主，跨回合存在；宿主退出或重启时结束。`wait` 最多等 120 秒（上限 600），
+`.softlet/jobs/`。任务归宿主，跨回合存在；热替换不会结束它，只有宿主进程退出时结束。`wait` 最多等 120 秒（上限 600），
 到点返回仍在运行，模型不必用 `sleep` 轮询。
 
 `shell` 和 `job` 都在 cell 根目录执行，边界是 OS 权限：它们可以 `cd ..`、联网、删文件夹。
@@ -153,7 +153,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 ## 运行契约
 
 1. **统一手势**：根目录固定有 `node start.js`。`start.js` 内部可改，但文件名与参数语义不变；外部工具只依赖这一个手势。`--build-only` 是附加参数，不带参数时行为不变。
-2. **端口**：`config.json` 的 `port` 是一等字段。缺省时绑临时端口，入口绑定成功后把实际端口写回 `config.json`，此后每次启动沿用同一个端口；用户可以在设置页改，改完重启生效。显式端口被占用时报错退出，不静默换端口（重启时旧进程释放端口有一瞬间，启动器会重试约 2 秒）。
+2. **端口**：`config.json` 的 `port` 是一等字段。缺省时绑临时端口，启动层绑定成功后把实际端口写回 `config.json`，此后每次启动沿用同一个端口；用户可在设置页改，`PUT /api/port` 在新端口起监听后再关旧监听，立即生效、不需要重启。显式端口被占用时报错退出，不静默换端口（重启时旧进程释放端口有一瞬间，启动器会重试约 2 秒）。
 3. **崩溃可见**：启动器与入口的 stdout/stderr（含构建失败）追加到 `.softlet/run.log`，超过 1 MiB 轮转成 `run.log.1`；`run.json` 记录 `starting / listening / exited` 与 exitCode/signal；同一 cell 的第二个实例拒绝启动。进程消失（`kill -9`、崩溃）后，残留的 `run.json` 会被下一次启动接管；文件本身被写坏也不影响启动。
 4. **依赖自包含**：`pnpm-workspace.yaml` 里 `nodeLinker: hoisted`，`node_modules` 是真实文件（`@softlet/*` 是 cell 内链接）；目录复制后断网仍能启动，不需要重装。
 
@@ -171,12 +171,11 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 - `PUT /api/model`：校验并写回 `config.json` 的完整 `model` pin；下一轮对话生效。设置页的「图片输入」写的是 `inputModalities`，缺省视为 `["text", "image"]`；
 - `DELETE /api/model`：删掉 pin，恢复跟随机器默认；
 - `PUT /api/defaults`：校验并写回 `<home>/.config/softlet/settings.json` 的 provider/model/thinkingLevel；影响所有未 pin 的 cell；
-- `PUT /api/port`：校验 1…65535 并探测占用（正在用的那个除外），原子写回 `config.json` 的 `port`，重启后生效；越界 400，被占用 409；
-- `POST /api/apply`：重建产物，返回 `{ok, revision, log}`；构建串行排队，运行中的回合继续使用旧产物，新产物由下一次启动加载；页面靠 `/health.revision` 判断要不要提示刷新；
+- `PUT /api/port`：校验 1…65535 并探测占用（正在用的那个除外），原子写回 `config.json` 的 `port` 并热切换监听；越界 400，被占用 409；
+- `POST /api/apply`：重建产物并热替换正在服务的生成，返回 `{ok, revision, log, generation?, reloaded?}`；构建串行排队，运行中的回合被交接给新生成继续；页面靠 `/health.revision` 判断要不要提示刷新；
 - `POST /api/steer`：回合进行中插一句话；body `{session?, text, images?}`，返回 202 `{steered, session, turnId, seq}`。它不打断正在发出的请求、不新开回合：消息立即写进日志（`message/user` 带 `steer` 标记），并在模型下一次请求前按到达顺序送达，包在 `<softlet:interjection>` 块里。该 session 没有回合在跑时 409 `no_turn_is_running`；
 - `POST /api/stop`：停止指定（缺省当前）session 的回合；该 session 没有回合在跑时返回 409；
 - `POST /api/sessions/resume`：继续指定（缺省当前）session 被停止的回合；没有可续跑的回合、或该 session 已有回合在跑时返回 409；不同 session 可以同时续跑；
-- `POST /api/restart`：以 `75` 退出，启动器据此重建并起下一代；被别的进程直接启动时，就只是一次退出。body 可带 `resume: "force"`（缺省 `"auto"`），以及可选的 `session` / `turnId` 把强制续跑限定到某个活动回合；响应 `{ok, note, resume, durable, turns}`。页面把请求记成“重启中”，等 `/health.bootId` 变化后提示刷新；
 - `GET /api/attachment/<id>`：按内容 id 返回附件字节，可长期缓存（同一 id 的字节永不改变）；
 - `POST /api/attach`：接收图片字节，规范化并存为附件，返回引用；聊天时用 `{text, images: [id]}` 引用它；
 - `GET /api/raw?path=`：把 cell 里的普通文件按类型返回；路径必须落在 cell 根目录内；
@@ -190,16 +189,13 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 关闭；每次把收件箱交给模型请求时另写一条 `turn/request {turnId, seqs}` —— 它是"这句话到底被读到没有"
 的凭据（插话送达到被读到之间可能隔着一整段答案，见 ADR-B3JT3QGH）。每次请求都写，`seqs` 为空也写：
 这条记录存在，才说明这个会话的宿主会报告读过什么；它的**位置**还是那句话真正进入对话的地方——投影
-把被带走的插话发在这里（而不是它被写下的位置），下一轮的 prompt 因此是上一次请求的延长；被中断另有 `turn/interrupt`（`user` / `restart` / `crash`），续跑写 `turn/resume`（`mode: auto | force | manual`，以及 `reason`）。记录只增
+把被带走的插话发在这里（而不是它被写下的位置），下一轮的 prompt 因此是上一次请求的延长；被中断另有 `turn/interrupt`（`user` / `reload` / `restart` / `crash`），续跑写 `turn/resume`（`mode: auto | manual | reload`，以及 `reason`）。记录只增
 不改，旧代码读新日志仍能工作。`POST /api/stop` 是**暂停**：`turn/end` 记 `interrupted`，页面给
 「继续」，用户停掉的回合宿主不自动续跑。进程被杀或崩溃留下的未闭合回合，下次启动补一条
-`turn/interrupt` 并自动续跑；`restart` / `crash` 的所有 open 回合都会恢复，不设全局并发上限、
-不排队。续跑按触发方式分开计数：崩溃/普通重启的自动续跑每回合最多 2 次；`POST /api/restart`
-带 `resume: "force"` 时，它打断的回合按强制续跑计数，每回合最多 8 次，不占崩溃预算；手动
-`POST /api/sessions/resume` 不设上限。`POST /api/restart` 在退出 75 前把意图原子写进
-`.softlet/restart`，下次启动据此区分 `restart` 与 `crash`，并只对标记里点名的活动回合强制
-续跑一次；意图不粘滞，下一次重启要重新声明。续跑时未写完的正文是最后一条 assistant 消息，
-后面跟一条 `role: "user"` 的运行时通知，通知会说明中断原因（请求重启 / 崩溃 / 用户停止 /
+`turn/interrupt` 并自动续跑；所有 open 回合都会恢复，不设全局并发上限、不排队。`apply` 热替换
+时正在运行的回合也被交接：`turn/interrupt` 记 `reload`，新生成立刻用新代码继续同一回合，不占
+崩溃预算。崩溃的自动续跑每回合最多 2 次；`POST /api/sessions/resume` 不设上限。续跑时未写完的正文是最后一条 assistant 消息，续跑时未写完的正文是最后一条 assistant 消息，
+后面跟一条 `role: "user"` 的运行时通知，通知会说明中断原因（热替换 / 崩溃 / 用户停止 /
 达到上限）以及是续写半截还是继续回合，原 prompt 不重发。未配对的工具调用补一条「结果未知」的工具结果，恢复因此是**至多
 一次**（ADR-DNN72HSH 无事务），不承诺恰好一次。
 
@@ -261,4 +257,4 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 契约下的两个 cell。
 
 写坏子代之后只有一条修复路径：外部读它的源码改好（或 `git checkout -- <file>` 回到基线），
-再重启。没有内置恢复通道，也没有回滚。
+再让它的启动器重新拉起进程。没有内置恢复通道，也没有回滚。

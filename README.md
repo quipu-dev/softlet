@@ -9,7 +9,7 @@
 ```sh
 pnpm install
 node start.js            # 重建 dist/，在 http://127.0.0.1:4319 提供服务
-pnpm dev                 # 同一条宿主，从源码（tsx）运行，不构建
+pnpm dev                 # 等同 node start.js
 ```
 
 目录布局、清单、构建与运行契约：[docs/cell.md](docs/cell.md)。

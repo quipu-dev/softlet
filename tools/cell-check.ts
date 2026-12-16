@@ -7,7 +7,7 @@
  * sources and dependencies, `node start.js` builds and serves it, and the
  * manifest, run trace and HTTP surface agree. `--live` adds the conversation
  * contract: two sessions stay apart, a real turn writes into the cell, an aborted
- * turn leaves a notice, and history survives a restart.
+ * turn leaves a notice, and history survives a process restart.
  */
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -127,7 +127,7 @@ try {
       await stop(first);
       started = await startCell();
       const after = (await json(`http://127.0.0.1:${started.port}/api/sessions`)) as { sessions?: unknown[] } | undefined;
-      check((after?.sessions?.length ?? 0) === known, `sessions did not survive a restart: ${known} -> ${String(after?.sessions?.length)}`);
+      check((after?.sessions?.length ?? 0) === known, `sessions did not survive a process restart: ${known} -> ${String(after?.sessions?.length)}`);
     }
   }
 } finally {
@@ -142,7 +142,7 @@ if (problems.length > 0) {
 console.log(`PASS ${CELL}`);
 console.log(`  cell=${String(manifest.name)} entry=${String(manifest.runtime?.entry)}`);
 console.log(`  port=${String(readRun()?.port ?? "?")} trace=.softlet/run.json`);
-if (live) console.log("  live: sessions isolated, the model wrote into the cell, abort noticed, history survived restart");
+if (live) console.log("  live: sessions isolated, the model wrote into the cell, abort noticed, history survived a process restart");
 
 /** Real model turns against the running cell. */
 async function liveAcceptance(base: string): Promise<void> {

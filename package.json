@@ -13,7 +13,7 @@
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
     "test:watch": "vitest",
     "start": "node start.js",
-    "dev": "tsx packages/cell-host/src/main.ts",
+    "dev": "node start.js",
     "dev:shell": "pnpm --filter @softlet/cell-host dev",
     "smoke": "tsx tools/smoke.ts",
     "verify": "pnpm build && pnpm check && pnpm test && pnpm test:e2e && pnpm smoke && pnpm probe",

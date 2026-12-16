@@ -28,8 +28,11 @@ const DRAFT_TAIL = "接着把上一段写完，不要重复已经写过的内容
 /** There is no half-written text: continue the turn, not a sentence. */
 const TURN_TAIL = "继续这个回合，不要从头重来，也不要重复已经写过的步骤。";
 
-function labelOf(mode: "auto" | "force"): string {
-  return mode === "force" ? "强制续跑" : "自动续跑";
+function labelOf(mode: ResumeMode): string {
+  if (mode === "force") return "强制续跑";
+  if (mode === "reload") return "热替换续跑";
+  if (mode === "manual") return "手动续跑";
+  return "自动续跑";
 }
 
 export function resumeNotice(input: ResumeNoticeInput): string {
@@ -45,6 +48,9 @@ export function resumeNotice(input: ResumeNoticeInput): string {
       break;
     case "crash":
       parts.push("上一轮因宿主进程意外退出而中断，不是你上一条命令的结果。");
+      break;
+    case "reload":
+      parts.push("上一轮因代码热替换而中断；新代码已经接替，当前就是新的一代，继续这个回合。");
       break;
     case "user":
       parts.push("上一轮被用户停止，现在用户要求继续。");
@@ -64,7 +70,7 @@ export function resumeNotice(input: ResumeNoticeInput): string {
     const ceiling = input.limit === undefined ? "" : `（最多 ${input.limit} 次）`;
     parts.push(`这是第 ${input.attempt} 次${labelOf(input.mode)}${ceiling}。`);
     if (input.limit !== undefined && input.attempt >= input.limit) {
-      parts.push("这是最后一次；如果还需要重启，先完成当前能完成的步骤。");
+      parts.push("这是最后一次；如果还需要继续，先完成当前能完成的步骤。");
     }
   }
 

@@ -7,7 +7,7 @@
  *
  *   pnpm probe          # bare instance, API assertions against a fake provider
  *   pnpm probe --ui     # a real copied cell (build + launcher) plus browser
- *                       assertions: usage bar, image row, apply/restart prompts
+ *                       assertions: usage bar, image row, hot-replace prompts
  *
  * The `--ui` mode needs a CDP endpoint (`CDP_URL`, default 9222); without one
  * it skips the browser phase instead of failing. Nothing touches the real cell.
@@ -19,7 +19,7 @@
  *     --disable-backgrounding-occluded-windows --user-data-dir=<dir> about:blank
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
@@ -81,8 +81,7 @@ const PROMPTS = {
   job: "job probe",
   slow: "slow turn",
   steer: "steer probe",
-  notify: "notify probe",
-  restart: "restart probe"
+  notify: "notify probe"
 } as const;
 
 function asRecord(value: unknown): Record<string, unknown> {
@@ -148,10 +147,6 @@ function scriptFor(body: string): { tool?: ToolCall; text?: string; delayMs?: nu
   }
   if (prompt.includes(PROMPTS.slow)) {
     return { text: "slow ok", delayMs: 5000 };
-  }
-  if (prompt.includes(PROMPTS.restart)) {
-    if (tools === 0) return { tool: { name: "restart", arguments: {} } };
-    return { text: "restart continued" };
   }
   if (prompt.includes(PROMPTS.job)) {
     if (tools === 0) {
@@ -348,6 +343,9 @@ const PNG = Buffer.from(
 
 /** Patch the copied cell: fake provider, no reasoning, the picture to read. */
 function prepareCell(cell: string, fakePort: number): void {
+  // The boot layer snapshots `<cell>/dist/` per generation; a hand-built probe
+  // cell has no launcher to create it, so copy the repository artifact root.
+  cpSync(join(ROOT, "dist"), join(cell, "dist"), { recursive: true });
   writeFileSync(join(cell, "probe-dot.png"), PNG);
   // The probe cell carries a project file so the block that holds it exists
   // from the first turn; the prompt phase edits it and checks it does not move.
@@ -395,7 +393,7 @@ let output = "";
 
 try {
   if (ui) {
-    // A real cell: apply and restart only mean something when a launcher runs it.
+    // A real cell: apply and hot replacement need a launcher to rebuild and start it.
     const created = spawnSync("pnpm", ["cell:new", cell, "--name", "probe", "--no-git"], {
       cwd: ROOT,
       encoding: "utf8",
@@ -835,39 +833,6 @@ try {
     check(noticed(resumedB), "resume: session B continued after the crash");
     await Promise.allSettled([pendingA, pendingB]);
 
-    // 6. A forced restart continues the interrupted turn as an intentional
-    // one, and the notice says so instead of calling it a crash.
-    const forceSession = await newSession(restartedPort, "force-restart");
-    const forced = chat(restartedPort, PROMPTS.restart, { session: forceSession }).catch(() => undefined);
-    const beforeForce = child;
-    if (beforeForce !== undefined) {
-      const deadline = Date.now() + 5000;
-      while (beforeForce.exitCode === null && Date.now() < deadline) await delay(50);
-    }
-    child = spawn(process.execPath, [entry], {
-      cwd: cell,
-      env: {
-        ...process.env,
-        SOFTLET_CELL_ROOT: cell,
-        SOFTLET_LAUNCHER: "1",
-        SOFTLET_HOME: join(cell, "data"),
-        SOFTLET_CONFIG_HOME: join(cell, ".config-home"),
-        DEEPSEEK_API_KEY: "probe-key",
-        PORT: "0"
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-      detached: true
-    });
-    child.stdout?.on("data", (chunk) => (output += String(chunk)));
-    child.stderr?.on("data", (chunk) => (output += String(chunk)));
-    const forcePort = await waitForPort(cell, child, () => output, 20_000, child.pid);
-    await delay(2000);
-    const forceHistory = await historyOf(forcePort, forceSession);
-    const forcedNotice = (forceHistory.messages ?? []).find(
-      (message) => message.kind === "notice" && (message.text ?? "").includes("重启已完成")
-    );
-    check(forcedNotice !== undefined, "restart: the forced turn continued as expected");
-    await Promise.allSettled([forced]);
   }
 
   if (ui) {
@@ -941,27 +906,19 @@ try {
         const staleAfterReload = await page.evaluate<boolean>("Boolean(document.querySelector('.cell-stale'))");
         check(!staleAfterReload, "ui: reloading clears the stale page");
 
-        // Restart: the shell says it is happening, and a new process is what
-        // ends it. The page never reloads itself.
-        const errorsBeforeRestart = page.errors.length;
+        // Hot replacement: the settings button rebuilds and swaps the serving
+        // generation without dropping the connection; the page never reloads
+        // itself, it only asks the reader to refresh once the revision moves.
+        const errorsBeforeApply = page.errors.length;
         await page.click("#cell-tab-settings");
         await page.waitFor("document.querySelector('.cell-settings')");
         await page.evaluate(
-          "(() => { const button = [...document.querySelectorAll('.cell-settings button')].find((node) => node.textContent.includes('重启并重建')); if (button === undefined) throw new Error('no restart button'); button.click(); return true; })()"
+          "(() => { const button = [...document.querySelectorAll('.cell-settings button')].find((node) => node.textContent.includes('重建并热替换')); if (button === undefined) throw new Error('no apply button'); button.click(); return true; })()"
         );
-        await page.waitFor("document.querySelector('.cell-stale')?.textContent.includes('正在重建')", 20_000);
-        check(true, "ui: restart shows as in flight");
-        await page.waitFor("document.querySelector('.cell-stale')?.textContent.includes('服务端已重启')", 90_000);
-        check(true, "ui: the new generation asks for a refresh");
-
-        // A restart drops the connection for a moment; the browser logs that as
-        // a failed request. Anything else is still an error.
-        const before = page.errors.slice(0, errorsBeforeRestart);
-        check(before.length === 0, `ui: no console errors before the restart (${before.slice(0, 2).join(" | ")})`);
-        const after = page.errors
-          .slice(errorsBeforeRestart)
-          .filter((line) => !line.includes("ERR_CONNECTION_REFUSED"));
-        check(after.length === 0, `ui: the restart logged only its dropped connection (${after.slice(0, 2).join(" | ")})`);
+        await page.waitFor("document.querySelector('.cell-stale')?.textContent.includes('界面已更新')", 40_000);
+        check(true, "ui: hot replacement asks for a refresh without a restart");
+        const after = page.errors.slice(errorsBeforeApply);
+        check(after.length === 0, `ui: hot replacement logged no console errors (${after.slice(0, 2).join(" | ")})`);
       } finally {
         page.close();
       }

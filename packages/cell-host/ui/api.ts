@@ -159,9 +159,9 @@ export async function getCatalog(): Promise<Catalog> {
   return getJson<Catalog>("/api/catalog");
 }
 
-/** Pin the port `agent.json` starts on; it takes effect on the next restart. */
-export async function savePort(port: number): Promise<{ port: number }> {
-  return putJson<{ port: number }>("/api/port", { port });
+/** Pin the port this cell listens on; the host rebinds the listener immediately. */
+export async function savePort(port: number): Promise<{ port: number; actualPort?: number }> {
+  return putJson<{ port: number; actualPort?: number }>("/api/port", { port });
 }
 
 /** Admit one picture into the cell's store; the reply is its durable reference. */

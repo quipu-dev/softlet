@@ -2,7 +2,6 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { JsonObject } from "@softlet/kernel";
 import { CELL_TOOL_NAMES, createCellTools } from "./tools.js";
 import { JobService } from "./jobs.js";
 import { createAttachmentStore } from "./attachments.js";
@@ -10,12 +9,7 @@ import { createAttachmentStore } from "./attachments.js";
 let root: string;
 let jobs: JobService;
 
-function setup(
-  options: {
-    shellForegroundMs?: number;
-    onRestart?: (input: { resume: boolean; sessionId: string; turnId?: string }) => Promise<JsonObject>;
-  } = {}
-) {
+function setup(options: { shellForegroundMs?: number } = {}) {
   root = mkdtempSync(join(tmpdir(), "cell-tools-"));
   mkdirSync(join(root, "packages", "kernel", "src"), { recursive: true });
   mkdirSync(join(root, "packages", "probe"), { recursive: true });
@@ -26,7 +20,6 @@ function setup(
     jobs,
     sessionId: "test",
     ...(options.shellForegroundMs === undefined ? {} : { shellForegroundMs: options.shellForegroundMs }),
-    ...(options.onRestart === undefined ? {} : { onRestart: options.onRestart }),
     attachments: createAttachmentStore(join(root, "data"))
   });
 }
@@ -348,22 +341,6 @@ describe("cell tools", () => {
     expect(waited.settled).toBe(false);
     expect(waited.status).toBe("running");
     await run(tools, "job", { action: "stop", id: started.id });
-  });
-
-  it("asks the host to restart and continues the turn by default", async () => {
-    const calls: Array<{ resume: boolean; sessionId: string; turnId?: string }> = [];
-    const tools = setup({
-      onRestart: async (input) => {
-        calls.push(input);
-        return { ok: true, restarting: true };
-      }
-    });
-    expect(await run(tools, "restart", {})).toMatchObject({ ok: true, restarting: true });
-    await run(tools, "restart", { resume: false });
-    expect(calls).toEqual([
-      { resume: true, sessionId: "test" },
-      { resume: false, sessionId: "test" }
-    ]);
   });
 
   it("stops a command at the requested timeout", async () => {

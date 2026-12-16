@@ -124,7 +124,7 @@ export type CellShellProps = {
   onFollowDefault: () => Promise<ModelProfile>;
   onSaveDefaults: (defaults: Defaults) => Promise<void>;
   onSavePort: (port: number) => Promise<number>;
-  onRestart: () => Promise<void>;
+  onApply: () => Promise<{ ok: boolean; revision?: number; log?: string }>;
 };
 
 export function CellShell(props: CellShellProps) {
@@ -264,14 +264,12 @@ export function CellShell(props: CellShellProps) {
             config={props.config}
             catalog={props.catalog}
             theme={props.theme}
-            restarting={props.status.phase === "restarting"}
             onTheme={props.onTheme}
             onSave={props.onSaveModel}
             onFollowDefault={props.onFollowDefault}
             onSaveDefaults={props.onSaveDefaults}
             onSavePort={props.onSavePort}
-            onRestart={props.onRestart}
-            runningJobs={runningJobs}
+            onApply={props.onApply}
           />
         }
         usage={<UsageBar items={props.chat.items} contextWindow={props.config?.contextWindow} />}

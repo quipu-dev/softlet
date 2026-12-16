@@ -241,7 +241,6 @@ function isCellProcess(pid: number): boolean {
   try {
     if (resolve(readlinkSync(`/proc/${pid}/cwd`)) !== ROOT) return false;
     const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
-    // `pnpm dev` runs the same host from source, so both spellings count.
     return (entry !== "" && cmdline.includes(entry)) || cmdline.includes("cell-host");
   } catch {
     return false;

@@ -86,34 +86,29 @@ export function SettingsPane({
   config,
   catalog,
   theme,
-  restarting,
   onTheme,
   onSave,
   onFollowDefault,
   onSaveDefaults,
   onSavePort,
-  onRestart,
-  runningJobs
+  onApply
 }: {
   config?: Config;
   catalog?: Catalog;
   theme: Theme;
-  /** A restart is in flight; the whole host is about to be replaced. */
-  restarting?: boolean;
   onTheme: (theme: Theme) => void;
   onSave: (profile: ModelProfile) => Promise<ModelProfile>;
   onFollowDefault: () => Promise<ModelProfile>;
   onSaveDefaults: (defaults: Defaults) => Promise<void>;
   onSavePort: (port: number) => Promise<number>;
-  onRestart: () => Promise<void>;
-  /** Running background tasks that a restart would end. */
-  runningJobs?: number;
+  onApply: () => Promise<{ ok: boolean; revision?: number; log?: string }>;
 }) {
   const [draft, setDraft] = useState<ModelProfile | undefined>(config?.profile);
   /** The reader has typed since the last commit; a config refresh must not wipe it. */
   const [touched, setTouched] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savingPort, setSavingPort] = useState(false);
+  const [applying, setApplying] = useState(false);
   const draftRef = useRef<ModelProfile | undefined>(undefined);
   draftRef.current = draft;
   const [portDraft, setPortDraft] = useState("");
@@ -264,15 +259,28 @@ export function SettingsPane({
     }
   };
 
-  // The restart itself is host state, not settings state: the shell owns the
-  // "restarting" phase and turns it into a reload prompt when a new process
-  // answers. This pane only reports a request that could not be sent.
-  const restart = async (): Promise<void> => {
-    note("host", { text: "已请求重启…", tone: "muted" });
+  // Hot replacement: rebuild, swap the serving generation, and let the page
+  // stay as it is. The reload prompt arrives through the host status once the
+  // revision moves; refreshing the page remains the reader's explicit choice.
+  const apply = async (): Promise<void> => {
+    if (applying) return;
+    setApplying(true);
+    note("host", { text: "正在重建并热替换…", tone: "muted" });
     try {
-      await onRestart();
+      const result = await onApply();
+      if (!result.ok) {
+        const tail = result.log === undefined || result.log === "" ? "" : `：${result.log.slice(-200)}`;
+        note("host", { text: `重建失败，旧版本继续服务${tail}`, tone: "warn" });
+      } else {
+        note("host", {
+          text: `已热替换${result.revision === undefined ? "" : `（revision ${result.revision}）`}；界面更新需手动刷新`,
+          tone: "ok"
+        });
+      }
     } catch (error) {
       note("host", { text: messageOf(error), tone: "warn" });
+    } finally {
+      setApplying(false);
     }
   };
 
@@ -283,7 +291,7 @@ export function SettingsPane({
     try {
       const port = await onSavePort(Number(portDraft));
       setPortDraft(String(port));
-      note("host", { text: `已保存端口 ${port}；重启后生效`, tone: "ok" });
+      note("host", { text: `已保存端口 ${port}，监听已切换`, tone: "ok" });
     } catch (error) {
       note("host", { text: messageOf(error), tone: "warn" });
     } finally {
@@ -676,7 +684,7 @@ export function SettingsPane({
           </label>
           <p className="cell-note">
             {config?.actualPort === undefined ? "" : `当前运行在 ${config.actualPort}。`}
-            {portValid ? "保存后要重启才换过来。" : "端口要是 1…65535 的整数。"}
+            {portValid ? "保存后立即切换到新端口。" : "端口要是 1…65535 的整数。"}
           </p>
 
           <div className="cell-scope-actions">
@@ -694,18 +702,15 @@ export function SettingsPane({
             <button
               type="button"
               className="cell-button"
-              onClick={() => void restart()}
-              disabled={restarting === true}
+              onClick={() => void apply()}
+              disabled={applying}
             >
-              {restarting === true ? "重启中…" : "重启并重建"}
+              {applying ? "热替换中…" : "重建并热替换"}
             </button>
             <Status notice={notices.host} />
           </div>
           <p className="cell-note">
-            重建产物并起下一代；完成后浮层顶部会提示刷新。
-            {runningJobs !== undefined && runningJobs > 0
-              ? ` 会结束 ${runningJobs} 个正在运行的后台任务。`
-              : ""}
+            重建产物并热替换正在运行的服务；后台任务与回合不中断。页面刷新仍是显式操作，完成后浮层会提示刷新。
           </p>
         </section>
       </div>

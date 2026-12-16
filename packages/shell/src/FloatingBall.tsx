@@ -3,7 +3,6 @@ import type { Dock } from "./useDock.js";
 
 const LABEL: Record<HostStatus["phase"], string> = {
   live: "打开对话",
-  restarting: "打开对话（正在重启）",
   offline: "打开对话（连接断开）",
   stale: "打开对话（界面已更新）"
 };
@@ -63,13 +62,7 @@ export function FloatingBall({
         <circle className="cell-ball-base" cx="50" cy="50" r="47" pathLength={100} />
         {working ? <circle className="cell-ball-sector work" cx="50" cy="50" r="47" pathLength={100} /> : null}
         {host ? (
-          <circle
-            className={`cell-ball-sector host${status.phase === "restarting" ? " pulse" : ""}`}
-            cx="50"
-            cy="50"
-            r="47"
-            pathLength={100}
-          />
+          <circle className="cell-ball-sector host" cx="50" cy="50" r="47" pathLength={100} />
         ) : null}
         {unseen ? <circle className="cell-ball-sector unread" cx="50" cy="50" r="47" pathLength={100} /> : null}
         {runningJobs > 0 ? <circle className="cell-ball-sector jobs" cx="50" cy="50" r="47" pathLength={100} /> : null}
@@ -83,14 +76,6 @@ export function FloatingBall({
 
 /** The centre icon for each host-trouble phase; healthy turns show a number. */
 function HostGlyph({ phase }: { phase: HostStatus["phase"] }) {
-  if (phase === "restarting") {
-    return (
-      <svg className="cell-ball-icon" viewBox="0 0 24 24" aria-hidden>
-        <path d="M12 3.5v8" />
-        <path d="M7.6 6.4a7.2 7.2 0 1 0 8.8 0" />
-      </svg>
-    );
-  }
   if (phase === "offline") {
     return (
       <svg className="cell-ball-icon" viewBox="0 0 24 24" aria-hidden>

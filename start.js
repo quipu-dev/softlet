@@ -193,15 +193,6 @@ const running = runningPid();
 if (running !== undefined) fail(`already running (pid ${running}); see ${relative(CELL, RUN_FILE)}`);
 if (needsBuild() && !build()) process.exit(1);
 
-/**
- * The software asks for a rebuild by leaving with this code. Anything else
- * ends the launcher the way it always did.
- */
-const RESTART_EXIT = 75;
-/** A restart this soon after starting counts as a loop. */
-const QUICK_RESTART_MS = 3000;
-const MAX_QUICK_RESTARTS = 5;
-
 let child;
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => {
@@ -213,20 +204,9 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   });
 }
 
-// One launcher, many generations: a requested restart rereads the manifest
-// (the software may have just pinned its port), rebuilds and comes back.
-let quick = 0;
-for (;;) {
-  const startedAt = Date.now();
-  const code = await run(await choosePort());
-  if (code !== RESTART_EXIT) process.exit(code);
-  quick = Date.now() - startedAt < QUICK_RESTART_MS ? quick + 1 : 0;
-  if (quick > MAX_QUICK_RESTARTS) fail(`restart loop: the software asked to restart ${quick} times in a row`);
-  console.log("start: restart requested, rebuilding");
-  manifest = readJson(manifestFile);
-  if (!build()) process.exit(1);
-  await new Promise((done) => setTimeout(done, 200));
-}
+// One process, one generation: code changes are hot-swapped inside the entry
+// (`apply`), so the launcher only starts the process and follows its exit.
+process.exit(await run(await choosePort()));
 
 function listPackages(root) {
   if (!existsSync(root)) fail(`source root missing: ${relative(CELL, root)}`);
@@ -507,13 +487,12 @@ function linkPackages(root = outRoot) {
 }
 
 async function choosePort() {
-  // Re-read every generation: the entry pins the port on first boot, and a
-  // restart has to come back on the same one.
+  // The entry pins the port on first boot; every later start comes back on it.
   const configured = readConfig().port;
   if (configured === undefined || configured === null) return 0;
   const port = Number(configured);
   if (!Number.isInteger(port) || port < 1 || port > 65535) fail(`config.json: port ${String(configured)} is not a port`);
-  // A restart hands the port back a moment after the old generation exits.
+  // The previous process releases the port a moment after it exits.
   for (let attempt = 1; ; attempt += 1) {
     try {
       await new Promise((done, reject) => {
@@ -547,7 +526,6 @@ function isCellProcess(pid) {
   try {
     if (resolve(readlinkSync(`/proc/${pid}/cwd`)) !== CELL) return false;
     const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8");
-    // `pnpm dev` runs the same host from source, so both spellings count.
     return cmdline.includes(resolve(CELL, manifest.runtime.entry)) || cmdline.includes("cell-host");
   } catch {
     return false;
@@ -607,7 +585,7 @@ function run(port) {
         ...process.env,
         SOFTLET_CELL_ROOT: CELL,
         // Only the launcher's child owns `.softlet/run.json`; a host started by
-        // hand or by `pnpm dev` must not overwrite the launcher's run state.
+        // hand must not overwrite the launcher's run state.
         SOFTLET_LAUNCHER: "1",
         // 0 asks the software for an ephemeral port; explicit ports are honoured.
         PORT: String(port)

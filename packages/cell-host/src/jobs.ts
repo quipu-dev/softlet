@@ -375,7 +375,7 @@ export class JobService {
     return count;
   }
 
-  /** Stop every process this generation started. Called on restart and exit. */
+  /** Stop every process the host started. Called on process exit. */
   async shutdown(): Promise<void> {
     this.#stopping = true;
     const running = [...this.#jobs.values()].filter(

@@ -25,11 +25,14 @@ export const MAX_AUTO_RESUME = 2;
  */
 export const MAX_FORCE_RESUME = 8;
 
-/** Why a turn is being continued. `manual` is the reader pressing "continue". */
-export type ResumeMode = "auto" | "force" | "manual";
+/**
+ * Why a turn is being continued. `manual` is the reader pressing "continue";
+ * `reload` is a hot replacement handing the turn to the new generation.
+ */
+export type ResumeMode = "auto" | "force" | "manual" | "reload";
 
 /** What the log says interrupted the turn, when that is known. */
-export type ResumeReason = "restart" | "crash" | "user" | "limit" | "unknown";
+export type ResumeReason = "restart" | "crash" | "reload" | "user" | "limit" | "unknown";
 
 export type TurnEnd = { status: string; reason?: string };
 
@@ -46,6 +49,8 @@ export type TurnState = {
   forceResumes: number;
   /** Continuations the reader asked for. */
   manualResumes: number;
+  /** Handoffs caused by a hot replacement. */
+  reloadResumes: number;
   /** Undefined while the turn is still open. */
   end?: TurnEnd;
   /** Why it was interrupted, when an interrupt record exists. */
@@ -54,7 +59,7 @@ export type TurnState = {
 
 /** The mode a stored `turn/resume` record names; old records mean `auto`. */
 function resumeModeOf(value: unknown): ResumeMode {
-  return value === "force" || value === "manual" ? value : "auto";
+  return value === "force" || value === "manual" || value === "reload" ? value : "auto";
 }
 
 function string(value: unknown): string {
@@ -76,7 +81,8 @@ export function lastTurn(records: readonly SessionRecord[]): TurnState | undefin
           attempts: 0,
           autoResumes: 0,
           forceResumes: 0,
-          manualResumes: 0
+          manualResumes: 0,
+          reloadResumes: 0
         };
         break;
       }
@@ -86,6 +92,7 @@ export function lastTurn(records: readonly SessionRecord[]): TurnState | undefin
         const mode = resumeModeOf(record.data.mode);
         if (mode === "force") turn.forceResumes += 1;
         else if (mode === "manual") turn.manualResumes += 1;
+        else if (mode === "reload") turn.reloadResumes += 1;
         else turn.autoResumes += 1;
         // A continuation reopens the turn. Without this, a second crash in a
         // resumed run still looked like the old closed turn: recovery skipped
@@ -160,6 +167,7 @@ export function isResumable(turn: TurnState | undefined): boolean {
 export function resumeCount(turn: TurnState, mode: ResumeMode): number {
   if (mode === "force") return turn.forceResumes;
   if (mode === "manual") return turn.manualResumes;
+  if (mode === "reload") return turn.reloadResumes;
   return turn.autoResumes;
 }
 
@@ -167,6 +175,7 @@ export function resumeCount(turn: TurnState, mode: ResumeMode): number {
 export function resumeLimit(mode: ResumeMode): number | undefined {
   if (mode === "force") return MAX_FORCE_RESUME;
   if (mode === "manual") return undefined;
+  if (mode === "reload") return undefined;
   return MAX_AUTO_RESUME;
 }
 

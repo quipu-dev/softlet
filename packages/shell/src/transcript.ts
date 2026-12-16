@@ -538,7 +538,7 @@ function buildTurn(draft: Draft, index: number, running: boolean): Turn {
   } else if (end !== undefined) {
     reason = end.reason ?? interruptedReason;
     if (end.status === "interrupted") {
-      status = reason === "restart" || reason === "crash" ? "pending" : "stopped";
+      status = reason === "restart" || reason === "crash" || reason === "reload" ? "pending" : "stopped";
     } else {
       status = end.status === "failed" ? "failed" : "done";
     }
@@ -595,9 +595,11 @@ export function turnLabel(turn: Turn): string {
       : turn.status === "pending"
         ? turn.reason === "restart"
           ? "重启中 · 等待续跑"
-          : turn.reason === "crash"
-            ? "意外中断 · 等待续跑"
-            : "等待续跑"
+          : turn.reason === "reload"
+            ? "热替换中 · 等待续跑"
+            : turn.reason === "crash"
+              ? "意外中断 · 等待续跑"
+              : "等待续跑"
         : turn.status === "stopped"
           ? turn.reason === undefined || turn.reason === "user"
             ? "已停止"

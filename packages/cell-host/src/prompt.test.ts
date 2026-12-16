@@ -17,7 +17,7 @@ describe("system prompt", () => {
     expect(text).toContain("<rules>");
     expect(text).toContain("只改用户要求的东西");
     expect(text).toContain("源码是当前状态");
-    expect(text).toContain("重建或重启");
+    expect(text).toContain("热替换");
     expect(text).not.toContain("写进去就是当前状态");
     expect(text).toContain("失败是反馈");
     expect(text).toContain("credentials.env");

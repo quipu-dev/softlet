@@ -10,7 +10,7 @@
  * `main.ts`; `contract.test.ts` asserts the facts that are easy to drift.
  */
 import { CELL_LIMITS } from "./tools.js";
-import { MAX_AUTO_RESUME, MAX_FORCE_RESUME } from "./turn.js";
+import { MAX_AUTO_RESUME } from "./turn.js";
 
 /**
  * Format id of the contract vocabulary. Equality only, like the manifest and
@@ -43,7 +43,7 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: "GET", path: "/api/contract", response: "format, cell, tools, concurrency, endpoints, events, history, limits, errors" },
   { method: "GET", path: "/api/catalog", response: "providers, default?, error?" },
   { method: "GET", path: "/api/config", response: "id, name, profile, modelSource, key, defaults?, error?, port, actualPort, contextWindow, revision" },
-  { method: "PUT", path: "/api/port", request: "port", response: "port" },
+  { method: "PUT", path: "/api/port", request: "port", response: "port, actualPort" },
   { method: "PUT", path: "/api/model", request: "profile", response: "profile, modelSource, key, error?" },
   { method: "DELETE", path: "/api/model", response: "profile, modelSource, key, error?" },
   { method: "PUT", path: "/api/defaults", request: "provider, model, thinkingLevel?", response: "defaults, profile, modelSource, key, error?" },
@@ -64,8 +64,7 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: "POST", path: "/api/chat", request: "session?, text, images?", response: "text/event-stream of events" },
   { method: "POST", path: "/api/steer", request: "session?, text, images?", response: "steered, session, turnId, seq" },
   { method: "POST", path: "/api/stop", request: "session?", response: "ok, session, turnId" },
-  { method: "POST", path: "/api/apply", response: "ok, revision, log" },
-  { method: "POST", path: "/api/restart", request: "resume?, session?, turnId?", response: "ok, note, resume, durable, turns" }
+  { method: "POST", path: "/api/apply", response: "ok, revision, log, generation?, reloaded?" }
 ];
 
 const EVENTS: readonly EventDescription[] = [
@@ -86,12 +85,10 @@ export type Contract = {
     turns: "per-session";
     sameSession: "409";
     autoResume: "all";
-    /** Continuations after an unexpected interruption (crash / plain restart). */
+    /** Continuations after an unexpected interruption (crash / process restart). */
     maxAttemptsPerTurn: number;
-    /** Continuations explicitly requested by `POST /api/restart {resume:"force"}`. */
-    maxForcedAttemptsPerTurn: number;
     /** Manual resumes are the reader's choice and are not capped. */
-    resumeModes: readonly ("auto" | "force" | "manual")[];
+    resumeModes: readonly ("auto" | "manual")[];
   };
   endpoints: readonly Endpoint[];
   events: readonly EventDescription[];
@@ -114,8 +111,7 @@ export function buildContract(input: ContractInput): Contract {
       sameSession: "409",
       autoResume: "all",
       maxAttemptsPerTurn: MAX_AUTO_RESUME,
-      maxForcedAttemptsPerTurn: MAX_FORCE_RESUME,
-      resumeModes: ["auto", "force", "manual"]
+      resumeModes: ["auto", "manual"]
     },
     endpoints: ENDPOINTS,
     events: EVENTS,

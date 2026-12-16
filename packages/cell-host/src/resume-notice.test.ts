@@ -41,6 +41,14 @@ describe("resume notice", () => {
     expect(notice).toContain("由用户手动继续");
   });
 
+  it("says a hot replacement handed the turn to the new code", () => {
+    const notice = resumeNotice({ reason: "reload", mode: "reload", attempt: 1, hasDraft: false });
+    expect(notice).toContain("代码热替换");
+    expect(notice).toContain("新代码已经接替");
+    expect(notice).toContain("第 1 次热替换续跑");
+    expect(notice).toContain("继续这个回合");
+  });
+
   it("does not claim a reason it does not know", () => {
     const notice = resumeNotice({ reason: "unknown", mode: "auto", hasDraft: false });
     expect(notice).toContain("上一轮被中断");
