@@ -82,6 +82,7 @@ const PROFILE_FIELDS = [
   "provider",
   "baseURL",
   "apiKeyEnv",
+  "sessionHeader",
   "model",
   "reasoning",
   "reasoningEffort",
@@ -207,6 +208,7 @@ export function SettingsPane({
     provider: provider.id,
     baseURL: provider.baseURL,
     apiKeyEnv: provider.apiKeyEnv,
+    sessionHeader: provider.sessionHeader,
     model: model.id,
     contextWindow: model.contextWindow,
     maxOutputTokens: model.maxOutputTokens,
@@ -223,7 +225,16 @@ export function SettingsPane({
       return;
     }
     const model = provider.models.find((entry) => entry.id === draft?.model) ?? provider.models[0];
-    update(model === undefined ? { provider: id, baseURL: provider.baseURL, apiKeyEnv: provider.apiKeyEnv } : modelPatch(provider, model));
+    update(
+      model === undefined
+        ? {
+            provider: id,
+            baseURL: provider.baseURL,
+            apiKeyEnv: provider.apiKeyEnv,
+            sessionHeader: provider.sessionHeader
+          }
+        : modelPatch(provider, model)
+    );
   };
 
   const chooseModel = (id: string): void => {
@@ -390,7 +401,14 @@ export function SettingsPane({
           ...(profile.baseURL === activeProvider.baseURL ? [] : [{ field: "接口地址", value: activeProvider.baseURL, patch: { baseURL: activeProvider.baseURL } }]),
           ...(profile.apiKeyEnv === activeProvider.apiKeyEnv
             ? []
-            : [{ field: "密钥变量名", value: activeProvider.apiKeyEnv, patch: { apiKeyEnv: activeProvider.apiKeyEnv } }])
+            : [{ field: "密钥变量名", value: activeProvider.apiKeyEnv, patch: { apiKeyEnv: activeProvider.apiKeyEnv } }]),
+          ...(profile.sessionHeader === activeProvider.sessionHeader
+            ? []
+            : [{
+                field: "会话请求头",
+                value: activeProvider.sessionHeader ?? "（无）",
+                patch: { sessionHeader: activeProvider.sessionHeader }
+              }])
         ]
       : [];
 
@@ -545,6 +563,17 @@ export function SettingsPane({
                     value={profile.apiKeyEnv ?? ""}
                     onChange={(event) =>
                       update({ apiKeyEnv: event.target.value === "" ? undefined : event.target.value })
+                    }
+                  />
+                </label>
+                <label className="cell-field">
+                  <span>会话请求头</span>
+                  <input
+                    aria-label="会话请求头"
+                    placeholder="x-opencode-session"
+                    value={profile.sessionHeader ?? ""}
+                    onChange={(event) =>
+                      update({ sessionHeader: event.target.value === "" ? undefined : event.target.value })
                     }
                   />
                 </label>

@@ -243,6 +243,8 @@ export class CellRunner {
       apiKey,
       baseURL: profile.baseURL,
       model: profile.model,
+      sessionId: options.session.id,
+      ...(profile.sessionHeader === undefined ? {} : { sessionHeader: profile.sessionHeader }),
       reasoning: profile.reasoning,
       ...(profile.reasoningEffort === undefined ? {} : { reasoningEffort: profile.reasoningEffort }),
       system,

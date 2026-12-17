@@ -44,6 +44,7 @@ const catalog = {
       name: "TokenHub",
       baseURL: "https://tokenhub.example/plan/v3",
       apiKeyEnv: "TENCENT_TOKENHUB_API_KEY",
+      sessionHeader: "x-opencode-session",
       models: [
         {
           id: "deepseek-v4.1-flash",
@@ -62,6 +63,7 @@ describe("machine catalog", () => {
     const read = readCatalog(home({ models: catalog }));
     expect(read.errors).toEqual([]);
     expect(read.providers.map((provider) => provider.id)).toEqual(["official", "tokenhub"]);
+    expect(read.providers[1]?.sessionHeader).toBe("x-opencode-session");
     expect(read.providers[1]?.models[0]).toMatchObject({
       id: "deepseek-v4.1-flash",
       reasoning: true,
@@ -107,6 +109,25 @@ describe("machine catalog", () => {
     expect(read.errors.join(" ")).toContain("maxOutputTokens");
   });
 
+  it("rejects a provider with an invalid session header", () => {
+    const read = readCatalog(
+      home({
+        models: {
+          providers: {
+            p: {
+              baseURL: "https://example.com",
+              apiKeyEnv: "P_KEY",
+              sessionHeader: "not a header",
+              models: [{ id: "m" }]
+            }
+          }
+        }
+      })
+    );
+    expect(read.providers).toEqual([]);
+    expect(read.errors.join(" ")).toContain("sessionHeader");
+  });
+
   it("maps the thinking level onto reasoning and effort", () => {
     const read = readCatalog(home({ models: catalog }));
     const provider = read.providers[1];
@@ -119,6 +140,7 @@ describe("machine catalog", () => {
       reasoning: "on",
       reasoningEffort: "low",
       apiKeyEnv: "TENCENT_TOKENHUB_API_KEY",
+      sessionHeader: "x-opencode-session",
       inputModalities: ["text", "image"]
     });
     expect(buildProfile(provider, model, "off")).toMatchObject({ reasoning: "off" });

@@ -35,7 +35,7 @@
 
 | 位置 | 内容 |
 |---|---|
-| `<home>/.config/softlet/models.json` | 服务目录：`providers.*` 的 `baseURL`、`apiKeyEnv`、`models` 元数据；不含密钥 |
+| `<home>/.config/softlet/models.json` | 服务目录：`providers.*` 的 `baseURL`、`apiKeyEnv`、可选的 `sessionHeader`、`models` 元数据；不含密钥 |
 | `<home>/.config/softlet/settings.json` | 机器默认：`defaultProvider` / `defaultModel` / `defaultThinkingLevel` |
 | `<cell>/config.json`（gitignored） | `port`；可选的**完整** `model` pin |
 
@@ -46,6 +46,8 @@
 
 密钥只按 profile 的 `apiKeyEnv` 取：先看同名环境变量，再看 `<home>/.config/softlet/credentials.env`；
 指名后取不到就是缺失。只有官方端点且没写 `apiKeyEnv` 时，才用旧的 `DEEPSEEK_API_KEY`。
+provider 可选 `sessionHeader` 指定把会话 id 放进哪个请求头（OpenCode Go 用 `x-opencode-session`），
+没写就不发；请求头名随完整 profile 一起保存。
 
 写回路径（都是原子写，`agent.json` 运行期只读）：首启端口 pin、`PUT /api/port`、`PUT /api/model`
 （写 pin）、`DELETE /api/model`（删 pin，恢复跟随）、`PUT /api/defaults`（写 `settings.json`）。

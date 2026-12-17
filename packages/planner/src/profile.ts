@@ -24,6 +24,11 @@ export type ModelProfile = {
    * The value never enters a profile or a tracked file.
    */
   apiKeyEnv?: string;
+  /**
+   * Optional request header that carries the conversation id, for routes that
+   * route or cache by conversation (OpenCode Go uses `x-opencode-session`).
+   */
+  sessionHeader?: string;
   /** Only meaningful when reasoning is on or auto. */
   reasoningEffort?: ReasoningEffort;
   temperature?: number;
@@ -80,6 +85,11 @@ export function isCredentialName(value: string): boolean {
   return /^[A-Z][A-Z0-9_]{0,127}$/.test(value);
 }
 
+/** A request header name: letters, digits and hyphens, at most 64 characters. */
+export function isSessionHeader(value: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/.test(value);
+}
+
 /**
  * Validate a complete profile. Partial bodies are merged with the current
  * profile by the caller; missing required fields are errors here.
@@ -130,6 +140,13 @@ export function parseModelProfile(value: unknown): ProfileParseResult {
     }
   }
 
+  const sessionHeader = record.sessionHeader;
+  if (sessionHeader !== undefined) {
+    if (typeof sessionHeader !== "string" || !isSessionHeader(sessionHeader.trim())) {
+      errors.push("sessionHeader 必须是形如 x-opencode-session 的请求头名字");
+    }
+  }
+
   const temperature = numberInRange(record.temperature, 0, 2, "temperature", errors);
   const maxOutputTokens = numberInRange(record.maxOutputTokens, 1, 65536, "maxOutputTokens", errors);
   const contextWindow = numberInRange(record.contextWindow, 1, 10_000_000, "contextWindow", errors);
@@ -158,6 +175,7 @@ export function parseModelProfile(value: unknown): ProfileParseResult {
       model,
       reasoning: reasoning as ReasoningMode,
       ...(typeof apiKeyEnv === "string" ? { apiKeyEnv: apiKeyEnv.trim() } : {}),
+      ...(typeof sessionHeader === "string" ? { sessionHeader: sessionHeader.trim() } : {}),
       ...(reasoningEffort === undefined ? {} : { reasoningEffort: reasoningEffort as ReasoningEffort }),
       ...(temperature === undefined ? {} : { temperature }),
       ...(maxOutputTokens === undefined ? {} : { maxOutputTokens: Math.round(maxOutputTokens) }),

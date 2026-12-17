@@ -937,6 +937,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
           ...(provider.name === undefined ? {} : { name: provider.name }),
           baseURL: provider.baseURL,
           apiKeyEnv: provider.apiKeyEnv,
+          ...(provider.sessionHeader === undefined ? {} : { sessionHeader: provider.sessionHeader }),
           key: {
             status: key.status,
             source: key.source,

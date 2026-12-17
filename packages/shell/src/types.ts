@@ -22,6 +22,8 @@ export type ModelProfile = {
   reasoning: ReasoningMode;
   /** Variable name, never the value. */
   apiKeyEnv?: string;
+  /** Header that carries the conversation id for routes that require one. */
+  sessionHeader?: string;
   reasoningEffort?: ReasoningEffort;
   temperature?: number;
   maxOutputTokens?: number;
@@ -58,6 +60,7 @@ export type CatalogProvider = {
   name?: string;
   baseURL: string;
   apiKeyEnv: string;
+  sessionHeader?: string;
   key: { status: "configured" | "missing"; source: "env" | "file" | "none"; name?: string };
   models: CatalogModel[];
 };

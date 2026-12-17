@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import {
   isCredentialName,
   isProviderId,
+  isSessionHeader,
   parseModelProfile,
   type ModelInputModality,
   type ModelProfile,
@@ -40,6 +41,7 @@ export type MachineProvider = {
   name?: string;
   baseURL: string;
   apiKeyEnv: string;
+  sessionHeader?: string;
   models: MachineModel[];
 };
 
@@ -164,6 +166,11 @@ export function readCatalog(home = configHome()): MachineCatalog {
       errors.push(`models.json: providers.${id}.apiKeyEnv 必须是形如 TENCENT_TOKENHUB_API_KEY 的变量名`);
       continue;
     }
+    const sessionHeader = trimmed(raw.sessionHeader);
+    if (raw.sessionHeader !== undefined && (sessionHeader === undefined || !isSessionHeader(sessionHeader))) {
+      errors.push(`models.json: providers.${id}.sessionHeader 必须是形如 x-opencode-session 的请求头名字`);
+      continue;
+    }
     const modelsRaw = raw.models;
     if (!Array.isArray(modelsRaw) || modelsRaw.length === 0) {
       errors.push(`models.json: providers.${id}.models 必须是非空数组`);
@@ -228,6 +235,7 @@ export function readCatalog(home = configHome()): MachineCatalog {
       ...(name === undefined ? {} : { name }),
       baseURL,
       apiKeyEnv,
+      ...(sessionHeader === undefined ? {} : { sessionHeader }),
       models
     });
   }
@@ -279,6 +287,7 @@ export function buildProfile(
     reasoning,
     ...(effort === undefined || reasoning !== "on" ? {} : { reasoningEffort: effort }),
     apiKeyEnv: provider.apiKeyEnv,
+    ...(provider.sessionHeader === undefined ? {} : { sessionHeader: provider.sessionHeader }),
     ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
     ...(model.maxOutputTokens === undefined ? {} : { maxOutputTokens: model.maxOutputTokens }),
     ...(model.inputModalities === undefined ? {} : { inputModalities: model.inputModalities })

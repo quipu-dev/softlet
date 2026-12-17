@@ -19,6 +19,7 @@ export {
   DEFAULT_MODEL_PROFILE,
   isCredentialName,
   isProviderId,
+  isSessionHeader,
   parseModelProfile
 } from "./profile.js";
 export type {

@@ -10,6 +10,7 @@ description: 本机模型目录与默认值，cell 只放完整 pin
 - 解析顺序：代码默认（官方）← 机器默认 ← cell 的 `config.json.model`。
 - 没有 `model` 就跟随机器默认；有就是 pin，必须是完整 profile（provider + baseURL + model，非官方还要 `apiKeyEnv`）。
 - 密钥按 profile 的 `apiKeyEnv` 取，先环境变量再 `credentials.env`；指名后取不到就是缺失，不回落。官方端点没写 `apiKeyEnv` 时用 `DEEPSEEK_API_KEY`。
+- provider 可选 `sessionHeader`：把会话 id 写进该请求头（OpenCode Go 需要 `x-opencode-session`）；缺省不发。
 
 验证：`pnpm test models`。
 

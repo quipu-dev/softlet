@@ -34,6 +34,7 @@ const machineProfile: ModelProfile = {
   reasoning: "on",
   reasoningEffort: "low",
   apiKeyEnv: "TENCENT_TOKENHUB_API_KEY",
+  sessionHeader: "x-opencode-session",
   contextWindow: 1_000_000,
   maxOutputTokens: 64_000,
   inputModalities: ["text", "image"]
@@ -86,6 +87,7 @@ describe("local config", () => {
         model: "deepseek-v4-pro",
         reasoning: "off",
         apiKeyEnv: "TENCENT_TOKENHUB_API_KEY",
+        sessionHeader: "x-opencode-session",
         contextWindow: 1_000_000,
         maxOutputTokens: 64_000,
         inputModalities: ["text", "image"]

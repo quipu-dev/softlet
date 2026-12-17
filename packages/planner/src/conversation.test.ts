@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { simulateReadableStream } from "ai";
 import type { LanguageModelV3StreamPart } from "@ai-sdk/provider";
 import { MockLanguageModelV3 } from "ai/test";
@@ -5,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentContext } from "@softlet/kernel";
 import {
   createConversationPlanner,
+  createDeepSeekConversationPlanner,
   interjectionText,
   omittedImageText,
   toModelMessages,
@@ -252,5 +255,43 @@ describe("steering", () => {
     const second = prompts[1] ?? [];
     expect(second.filter((message) => message.role === "user")).toHaveLength(2);
     expect(second.at(-1)).toEqual({ role: "assistant", content: [{ type: "text", text: "ok" }] });
+  });
+});
+
+describe("provider session header", () => {
+  it("sends the conversation id only when a header is configured", async () => {
+    const received: Array<Record<string, string | string[] | undefined>> = [];
+    const server = createServer((request, response) => {
+      received.push(request.headers);
+      request.on("end", () => {
+        response.writeHead(200, { "content-type": "text/event-stream" });
+        response.end(
+          [
+            'data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":null}]}\n\n',
+            'data: {"id":"1","object":"chat.completion.chunk","created":1,"model":"deepseek-v4.1-flash","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}\n\n',
+            "data: [DONE]\n\n"
+          ].join("")
+        );
+      });
+      request.resume();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const baseURL = `http://127.0.0.1:${port}/v1`;
+      const options = { apiKey: "test", baseURL, model: "deepseek-v4.1-flash", system: "sys", history: [] };
+
+      await createDeepSeekConversationPlanner({
+        ...options,
+        sessionHeader: "x-opencode-session",
+        sessionId: "session-123"
+      }).plan(context("hi"));
+      expect(received[0]?.["x-opencode-session"]).toBe("session-123");
+
+      await createDeepSeekConversationPlanner(options).plan(context("hi"));
+      expect(received[1]?.["x-opencode-session"]).toBeUndefined();
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

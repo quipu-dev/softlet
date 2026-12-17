@@ -599,6 +599,13 @@ function toAiTools(available: ToolDescription[]): ToolSet {
 export type DeepSeekConversationPlannerOptions = {
   apiKey: string;
   baseURL?: string;
+  /**
+   * The conversation id this planner belongs to. Sent in `sessionHeader`, for
+   * routes that require a per-conversation identity (OpenCode Go).
+   */
+  sessionId?: string;
+  /** Header to carry `sessionId` in; absent means the route needs no header. */
+  sessionHeader?: string;
   model: string;
   system: string;
   history: readonly ConversationMessage[];
@@ -616,9 +623,14 @@ export type DeepSeekConversationPlannerOptions = {
 
 /** Convenience factory so the cell does not import the provider package. */
 export function createDeepSeekConversationPlanner(options: DeepSeekConversationPlannerOptions): Planner {
+  const headers =
+    options.sessionHeader !== undefined && options.sessionId !== undefined && options.sessionId !== ""
+      ? { [options.sessionHeader]: options.sessionId }
+      : undefined;
   const provider = createDeepSeek({
     apiKey: options.apiKey,
-    ...(options.baseURL === undefined ? {} : { baseURL: options.baseURL })
+    ...(options.baseURL === undefined ? {} : { baseURL: options.baseURL }),
+    ...(headers === undefined ? {} : { headers })
   });
   return createConversationPlanner({
     model: provider(options.model),
