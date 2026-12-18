@@ -29,10 +29,14 @@ import { historyItems } from "./history.js";
 import { JobService, type JobSummary } from "./jobs.js";
 import { parsePort, readManifest, type CellManifest } from "./models.js";
 import {
+  DEFAULT_MAX_FAILURES,
   clearConfigModel,
   configPath,
+  parseMaxFailures,
   readConfig,
   resolveCellProfile,
+  resolveMaxFailures,
+  writeConfigMaxFailures,
   writeConfigModel,
   writeConfigPort,
   type CellConfig,
@@ -312,24 +316,23 @@ async function applyAndHandoff(handoffTurn?: { session: string; turnId: string }
   };
 }
 
-let runner = new CellRunner({
-  name: manifest.name,
-  apiKey,
-  profile,
-  jobs,
-  onApply: applyAndHandoff,
-  attachments
-});
-
-function rebuildRunner(): void {
-  runner = new CellRunner({
+function createRunner(): CellRunner {
+  const maxFailures = resolveMaxFailures(localConfig);
+  return new CellRunner({
     name: manifest.name,
     apiKey,
     profile,
     jobs,
     onApply: applyAndHandoff,
-    attachments
+    attachments,
+    ...(maxFailures === undefined ? {} : { maxFailures })
   });
+}
+
+let runner = createRunner();
+
+function rebuildRunner(): void {
+  runner = createRunner();
 }
 
 /**
@@ -987,6 +990,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
             }
           }),
       ...(profileError === undefined ? {} : { error: profileError }),
+      maxFailures: localConfig.maxFailures ?? DEFAULT_MAX_FAILURES,
       port: readConfig(localConfigPath).port,
       actualPort: boot.actualPort(),
       // Declared, not discovered: the provider never reports capacity.
@@ -1023,6 +1027,23 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     }
     localConfig = readConfig(localConfigPath);
     send(res, 200, { port: parsed.port, actualPort: bound });
+    return;
+  }
+
+  if (req.method === "PUT" && url.pathname === "/api/max-failures") {
+    const body = await readJson(req);
+    const parsed = parseMaxFailures(body?.maxFailures);
+    if (parsed === undefined) {
+      throw new HttpError(400, "maxFailures 要是正整数或 \"off\"");
+    }
+    try {
+      writeConfigMaxFailures(localConfigPath, parsed);
+    } catch (error) {
+      throw new HttpError(500, `无法写入 config.json：${error instanceof Error ? error.message : String(error)}`);
+    }
+    localConfig = readConfig(localConfigPath);
+    rebuildRunner();
+    send(res, 200, { maxFailures: parsed });
     return;
   }
 

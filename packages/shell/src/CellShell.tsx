@@ -159,6 +159,7 @@ export type CellShellProps = {
   onFollowDefault: () => Promise<ModelProfile>;
   onSaveDefaults: (defaults: Defaults) => Promise<void>;
   onSavePort: (port: number) => Promise<number>;
+  onSaveMaxFailures: (maxFailures: number | "off") => Promise<number | "off">;
   onApply: () => Promise<{ ok: boolean; revision?: number; log?: string }>;
   onRestart: () => Promise<{ ok: boolean; restarting?: boolean; interrupted?: number }>;
 };
@@ -306,6 +307,7 @@ export function CellShell(props: CellShellProps) {
             onFollowDefault={props.onFollowDefault}
             onSaveDefaults={props.onSaveDefaults}
             onSavePort={props.onSavePort}
+            onSaveMaxFailures={props.onSaveMaxFailures}
             onApply={props.onApply}
             onRestart={props.onRestart}
             autoUpdate={props.autoUpdate}

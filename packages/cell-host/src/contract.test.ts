@@ -42,6 +42,7 @@ describe("cell contract", () => {
     expect(paths).toContain("POST /api/rollback");
     expect(paths).toContain("GET /api/catalog");
     expect(paths).toContain("DELETE /api/model");
+    expect(paths).toContain("PUT /api/max-failures");
     expect(paths).toContain("PUT /api/defaults");
     expect(paths).toContain("POST /api/sessions/rename");
     expect(paths).toContain("GET /api/jobs");

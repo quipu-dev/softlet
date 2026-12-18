@@ -49,7 +49,7 @@ export type BasicPolicyConfig = {
   maxSteps: number;
   /** Tools the agent may call; anything else is denied with `tool_not_allowed`. */
   allowedTools: string[];
-  /** Failed observations after which the run stops with `max_failures_reached`. */
+  /** Failed observations after which the run stops with `max_failures_reached`; omit to disable. */
   maxFailures?: number;
   /** Identical failing calls after which the call is denied as a stall. */
   repeatedActionThreshold?: number;

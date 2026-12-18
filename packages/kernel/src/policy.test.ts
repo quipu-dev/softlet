@@ -114,6 +114,15 @@ describe("BasicPolicy", () => {
     });
   });
 
+  it("does not stop on failures when maxFailures is omitted", async () => {
+    const policy = new BasicPolicy({ maxSteps: 3, allowedTools: ["search"] });
+    const decision = await policy.validate({
+      action: toolCallAction("search"),
+      state: { ...state, failureCount: 100 }
+    });
+    expect(decision).toMatchObject({ decision: "allow", reason: "tool_allowed" });
+  });
+
   it("allows non-tool actions", async () => {
     const policy = new BasicPolicy({ maxSteps: 3, allowedTools: ["search"] });
     const decision = await policy.validate({

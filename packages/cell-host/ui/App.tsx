@@ -24,6 +24,7 @@ import {
   saveDefaults as saveDefaultsRequest,
   saveModel as saveModelRequest,
   savePort as savePortRequest,
+  saveMaxFailures as saveMaxFailuresRequest,
   steerChat,
   streamChat,
   type Catalog,
@@ -857,6 +858,12 @@ export function App() {
     return body.port;
   };
 
+  const saveMaxFailures = async (maxFailures: number | "off"): Promise<number | "off"> => {
+    const body = await saveMaxFailuresRequest(maxFailures);
+    setConfig((current) => (current === undefined ? current : { ...current, maxFailures: body.maxFailures }));
+    return body.maxFailures;
+  };
+
   const stopJob = async (id: string): Promise<void> => {
     await stopJobRequest(id);
     await refreshJobs();
@@ -952,6 +959,7 @@ export function App() {
         onFollowDefault={followDefault}
         onSaveDefaults={saveDefaults}
         onSavePort={savePort}
+        onSaveMaxFailures={saveMaxFailures}
         onApply={apply}
         onRestart={restart}
       />

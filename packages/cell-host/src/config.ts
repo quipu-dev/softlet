@@ -16,11 +16,19 @@ import { DEFAULT_MODEL_PROFILE, parseModelProfile, type ModelProfile } from "@so
 import { readJsonObject, writeJsonAtomic } from "./json-store.js";
 import type { MachineDefault } from "./machine.js";
 
+/** Failed observations after which a turn stops; `"off"` disables the stop. */
+export type MaxFailuresSetting = number | "off";
+
+/** The cap a cell runs with until its config or the settings page changes it. */
+export const DEFAULT_MAX_FAILURES = 4;
+
 export type CellConfig = {
   /** Preferred port; absent means "let the OS pick one, then pin it". */
   port?: number;
   /** A complete pin; absent means "follow the machine default". */
   model?: Partial<ModelProfile>;
+  /** Failure cap override; absent means `DEFAULT_MAX_FAILURES`. */
+  maxFailures?: MaxFailuresSetting;
 };
 
 export type ProfileSource = "cell" | "machine" | "code";
@@ -52,12 +60,27 @@ export function readConfig(file: string): CellConfig {
   const record = read.value;
   const port = record.port;
   const model = record.model;
+  const maxFailures = parseMaxFailures(record.maxFailures);
   return {
     ...(typeof port === "number" && Number.isInteger(port) && port >= 1 && port <= 65535 ? { port } : {}),
     ...(model !== null && typeof model === "object" && !Array.isArray(model)
       ? { model: model as Partial<ModelProfile> }
-      : {})
+      : {}),
+    ...(maxFailures === undefined ? {} : { maxFailures })
   };
+}
+
+/** Accept a positive integer or the explicit off switch; anything else is ignored. */
+export function parseMaxFailures(value: unknown): MaxFailuresSetting | undefined {
+  if (value === "off") return "off";
+  if (typeof value === "number" && Number.isInteger(value) && value >= 1) return value;
+  return undefined;
+}
+
+/** The policy cap the runner uses: `undefined` means the stop is off. */
+export function resolveMaxFailures(config: CellConfig): number | undefined {
+  if (config.maxFailures === "off") return undefined;
+  return config.maxFailures ?? DEFAULT_MAX_FAILURES;
 }
 
 /**
@@ -107,6 +130,11 @@ export function writeConfigPort(file: string, port: number): void {
 /** Write the profile back. Other fields are read first so an edit is not reverted. */
 export function writeConfigModel(file: string, profile: ModelProfile): void {
   patchConfig(file, (config) => ({ ...config, model: profile }));
+}
+
+/** Save the failure cap, or `"off"` to let turns run past failed observations. */
+export function writeConfigMaxFailures(file: string, setting: MaxFailuresSetting): void {
+  patchConfig(file, (config) => ({ ...config, maxFailures: setting }));
 }
 
 /** Drop the pin so this cell follows the machine default again. */

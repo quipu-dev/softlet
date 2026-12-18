@@ -120,6 +120,7 @@ export function SettingsPane({
   onFollowDefault,
   onSaveDefaults,
   onSavePort,
+  onSaveMaxFailures,
   onApply,
   onRestart,
   autoUpdate,
@@ -133,6 +134,7 @@ export function SettingsPane({
   onFollowDefault: () => Promise<ModelProfile>;
   onSaveDefaults: (defaults: Defaults) => Promise<void>;
   onSavePort: (port: number) => Promise<number>;
+  onSaveMaxFailures: (maxFailures: number | "off") => Promise<number | "off">;
   onApply: () => Promise<{ ok: boolean; revision?: number; log?: string }>;
   /** Ask the launcher for a new process; interrupts every session and continues none. */
   onRestart: () => Promise<{ ok: boolean; restarting?: boolean; interrupted?: number }>;
@@ -147,7 +149,10 @@ export function SettingsPane({
   /** The reader has typed since the last commit; a config refresh must not wipe it. */
   const [touched, setTouched] = useState(restored.touched);
   const [saving, setSaving] = useState(false);
-  const [savingPort, setSavingPort] = useState(false);
+  const [savingHost, setSavingHost] = useState(false);
+  const [failureMode, setFailureMode] = useState<"on" | "off">("on");
+  const [failureCount, setFailureCount] = useState("4");
+  const [failureEdited, setFailureEdited] = useState(false);
   const [applying, setApplying] = useState(false);
   const draftRef = useRef<ModelProfile | undefined>(undefined);
   draftRef.current = draft;
@@ -183,6 +188,18 @@ export function SettingsPane({
   useEffect(() => {
     writeStored(PORT_KEY, { value: portDraft, edited: portEdited });
   }, [portDraft, portEdited]);
+
+  useEffect(() => {
+    if (config === undefined || failureEdited) return;
+    const setting = config.maxFailures ?? 4;
+    if (setting === "off") {
+      setFailureMode("off");
+      setFailureCount("4");
+    } else {
+      setFailureMode("on");
+      setFailureCount(String(setting));
+    }
+  }, [config?.maxFailures, failureEdited]);
 
   // A notice stays until the reader's next action in that scope. A timer that
   // erases the outcome of a click is an invisible state change, not feedback.
@@ -350,34 +367,57 @@ export function SettingsPane({
     }
   };
 
-  const savePort = async (): Promise<void> => {
-    if (savingPort) return;
-    setSavingPort(true);
-    note("host", { text: "保存端口中…", tone: "muted" });
-    try {
-      const port = await onSavePort(Number(portDraft));
-      setPortDraft(String(port));
-      setPortEdited(false);
-      note("host", { text: `已保存端口 ${port}，监听已切换`, tone: "ok" });
-    } catch (error) {
-      note("host", { text: messageOf(error), tone: "warn" });
-    } finally {
-      setSavingPort(false);
-    }
-  };
+  const savedFailures = config?.maxFailures ?? 4;
+  const failureNumber = Number(failureCount);
+  const failureValid =
+    failureMode === "off" || (Number.isInteger(failureNumber) && failureNumber >= 1);
+  const failureSetting: number | "off" = failureMode === "off" ? "off" : failureNumber;
+  const failureChanged = failureValid && failureSetting !== savedFailures;
 
   const portNumber = Number(portDraft);
   const portValid = Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535;
   const portChanged = portValid && portNumber !== config?.port;
+  const hostValid = portValid && failureValid;
+  const hostChanged = portChanged || failureChanged;
+
+  const saveHost = async (): Promise<void> => {
+    if (savingHost || !hostValid || !hostChanged) return;
+    setSavingHost(true);
+    note("host", { text: "保存中…", tone: "muted" });
+    try {
+      const saved: string[] = [];
+      if (portChanged) {
+        const port = await onSavePort(portNumber);
+        setPortDraft(String(port));
+        setPortEdited(false);
+        saved.push(`端口 ${port}`);
+      }
+      if (failureChanged) {
+        const next = await onSaveMaxFailures(failureSetting);
+        setFailureMode(next === "off" ? "off" : "on");
+        if (next !== "off") setFailureCount(String(next));
+        setFailureEdited(false);
+        saved.push(next === "off" ? "失败上限已关闭" : `失败上限 ${next}`);
+      }
+      note("host", { text: `已保存${saved.join("、")}`, tone: "ok" });
+    } catch (error) {
+      note("host", { text: messageOf(error), tone: "warn" });
+    } finally {
+      setSavingHost(false);
+    }
+  };
+
   const hostHint: Notice =
     confirming === "restart"
       ? { text: "确认重启？所有会话会被打断，不会自动续跑，回合可手动继续。", tone: "warn" }
       : (notices.host ??
         (!portValid
           ? { text: "端口要是 1…65535 的整数。", tone: "warn" }
-          : portChanged
-            ? { text: "保存后立即切换监听端口。", tone: "muted" }
-            : { text: "热替换只换代码，不打断会话；重启换新进程，打断所有会话且不自动续跑。", tone: "muted" }));
+          : !failureValid
+            ? { text: "失败上限要是正整数。", tone: "warn" }
+            : hostChanged
+              ? { text: "保存后端口立即切换，失败上限下一轮生效。", tone: "muted" }
+              : { text: "热替换只换代码，不打断会话；重启换新进程，打断所有会话且不自动续跑。", tone: "muted" }));
 
   const profile = draft;
   const defaults = config?.defaults;
@@ -783,6 +823,58 @@ export function SettingsPane({
             <span className="cell-scope-file">这个进程</span>
           </h2>
 
+          <div className="cell-field">
+            <span>失败上限</span>
+            <div className="cell-segmented" role="radiogroup" aria-label="失败上限">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={failureMode === "on"}
+                data-active={failureMode === "on"}
+                onClick={() => {
+                  setFailureMode("on");
+                  setFailureEdited(true);
+                  note("host", undefined);
+                }}
+              >
+                开启
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={failureMode === "off"}
+                data-active={failureMode === "off"}
+                onClick={() => {
+                  setFailureMode("off");
+                  setFailureEdited(true);
+                  note("host", undefined);
+                }}
+              >
+                关闭
+              </button>
+            </div>
+            {failureMode === "on" ? (
+              <input
+                aria-label="失败上限次数"
+                type="number"
+                min={1}
+                step={1}
+                value={failureCount}
+                onChange={(event) => {
+                  setFailureCount(event.target.value);
+                  setFailureEdited(true);
+                  note("host", undefined);
+                }}
+              />
+            ) : null}
+            {!failureValid ? <span className="cell-note cell-note-warn">上限要是正整数。</span> : null}
+            <p className="cell-note">
+              {failureMode === "off"
+                ? "关闭后不会因失败次数以 max_failures_reached 停止。"
+                : `连续失败达到 ${failureCount || "?"} 次后，本轮以 max_failures_reached 停止。`}
+            </p>
+          </div>
+
           <div className="cell-port-row">
             <label className="cell-field">
               <span>端口</span>
@@ -801,13 +893,15 @@ export function SettingsPane({
                 }}
               />
             </label>
+          </div>
+          <div className="cell-scope-actions">
             <button
               type="button"
               className="cell-button"
-              onClick={() => void savePort()}
-              disabled={savingPort || !portChanged}
+              onClick={() => void saveHost()}
+              disabled={savingHost || !hostValid || !hostChanged}
             >
-              保存
+              {savingHost ? "保存中…" : "保存"}
             </button>
           </div>
           <div className="cell-scope-actions">

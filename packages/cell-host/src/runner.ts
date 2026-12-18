@@ -54,6 +54,7 @@ export class CellRunner {
   readonly #onApply?: (handoff?: { session: string; turnId: string }) => Promise<ApplyResult>;
   readonly #attachments?: AttachmentStore;
   readonly #jobs: JobService;
+  readonly #maxFailures?: number;
 
   constructor(options: {
     name: string;
@@ -62,6 +63,8 @@ export class CellRunner {
     jobs: JobService;
     onApply?: (handoff?: { session: string; turnId: string }) => Promise<ApplyResult>;
     attachments?: AttachmentStore;
+    /** Failed observations before a turn stops; omitted means no failure cap. */
+    maxFailures?: number;
   }) {
     this.#name = options.name;
     this.#apiKey = options.apiKey;
@@ -69,6 +72,7 @@ export class CellRunner {
     this.#jobs = options.jobs;
     this.#onApply = options.onApply;
     this.#attachments = options.attachments;
+    this.#maxFailures = options.maxFailures;
   }
 
   get ready(): boolean {
@@ -330,7 +334,7 @@ export class CellRunner {
       planner,
       policy: new BasicPolicy({
         maxSteps: Number.POSITIVE_INFINITY,
-        maxFailures: 4,
+        ...(this.#maxFailures === undefined ? {} : { maxFailures: this.#maxFailures }),
         allowedTools: [...CELL_TOOL_NAMES]
       }),
       stateStore: new InMemoryStateStore(),

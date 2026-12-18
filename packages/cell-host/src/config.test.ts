@@ -3,9 +3,13 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_MODEL_PROFILE, type ModelProfile } from "@softlet/planner";
 import {
+  DEFAULT_MAX_FAILURES,
   clearConfigModel,
+  parseMaxFailures,
   readConfig,
   resolveCellProfile,
+  resolveMaxFailures,
+  writeConfigMaxFailures,
   writeConfigModel,
   writeConfigPort
 } from "./config.js";
@@ -160,5 +164,38 @@ describe("local config", () => {
     const file = temporaryConfig();
     writeConfigPort(file, 4319);
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ port: 4319 });
+  });
+
+  it("uses the default failure cap when none is pinned and treats off as disabled", () => {
+    expect(resolveMaxFailures({})).toBe(DEFAULT_MAX_FAILURES);
+    expect(resolveMaxFailures({ maxFailures: 7 })).toBe(7);
+    expect(resolveMaxFailures({ maxFailures: "off" })).toBeUndefined();
+  });
+
+  it("reads only a positive integer or off for maxFailures", () => {
+    expect(parseMaxFailures(7)).toBe(7);
+    expect(parseMaxFailures("off")).toBe("off");
+    expect(parseMaxFailures(0)).toBeUndefined();
+    expect(parseMaxFailures(1.5)).toBeUndefined();
+    expect(parseMaxFailures("4")).toBeUndefined();
+
+    const file = temporaryConfig();
+    writeFileSync(file, `${JSON.stringify({ maxFailures: "off" })}\n`);
+    expect(readConfig(file)).toEqual({ maxFailures: "off" });
+    writeFileSync(file, `${JSON.stringify({ maxFailures: -1 })}\n`);
+    expect(readConfig(file)).toEqual({});
+  });
+
+  it("writes maxFailures without dropping the port or model", () => {
+    const file = temporaryConfig();
+    writeFileSync(file, `${JSON.stringify({ port: 4319, note: "local" }, null, 2)}\n`);
+
+    writeConfigMaxFailures(file, "off");
+
+    expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
+      port: 4319,
+      note: "local",
+      maxFailures: "off"
+    });
   });
 });

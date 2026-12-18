@@ -80,6 +80,8 @@ export type Config = {
   defaults?: Defaults;
   /** Present when the machine default or the cell pin cannot be used. */
   error?: string;
+  /** Failed observations before a turn stops; `"off"` disables the stop. */
+  maxFailures?: number | "off";
   /** The port pinned in `agent.json`, when one is. */
   port?: number;
   /** Port this process is listening on right now. */

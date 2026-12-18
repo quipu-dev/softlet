@@ -37,7 +37,7 @@
 |---|---|
 | `<home>/.config/softlet/models.json` | 服务目录：`providers.*` 的 `baseURL`、`apiKeyEnv`、可选的 `sessionHeader`、`models` 元数据；不含密钥 |
 | `<home>/.config/softlet/settings.json` | 机器默认：`defaultProvider` / `defaultModel` / `defaultThinkingLevel` |
-| `<cell>/config.json`（gitignored） | `port`；可选的**完整** `model` pin |
+| `<cell>/config.json`（gitignored） | `port`；`maxFailures`（失败次数上限，正整数或 `"off"`，缺省 4）；可选的**完整** `model` pin |
 
 解析顺序是「代码默认（官方）← 机器默认 ← cell 的 `config.json.model`」。没有 `model` 的 cell 跟随
 机器默认；有 `model` 就是 pin，必须带 `baseURL` 和 `model`（非官方还要 `apiKeyEnv`），半截的 profile
@@ -49,8 +49,8 @@
 provider 可选 `sessionHeader` 指定把会话 id 放进哪个请求头（OpenCode Go 用 `x-opencode-session`），
 没写就不发；请求头名随完整 profile 一起保存。
 
-写回路径（都是原子写，`agent.json` 运行期只读）：首启端口 pin、`PUT /api/port`、`PUT /api/model`
-（写 pin）、`DELETE /api/model`（删 pin，恢复跟随）、`PUT /api/defaults`（写 `settings.json`）。
+写回路径（都是原子写，`agent.json` 运行期只读）：首启端口 pin、`PUT /api/port`、`PUT /api/max-failures`、
+`PUT /api/model`（写 pin）、`DELETE /api/model`（删 pin，恢复跟随）、`PUT /api/defaults`（写 `settings.json`）。
 删掉 `config.json` 等于跟随机器默认；删掉 `settings.json` 等于回到代码默认（官方）。
 
 旧 cell 的 `agent.json` 里可能还留着 `runtime.port` / `model`（ADR-AHQYWCFN / ADR-AJD31W2D 的旧形状）：
@@ -162,9 +162,10 @@ SSE 事件、游标、限制与错误码（`format` 是契约格式 id；它属�
   在模型下一次请求前按到达顺序送达，包在 `<softlet:interjection>` 块里；该 session 没有回合在跑时 409。
   `/api/stop` 与 `/api/sessions/resume` 都以 session 为单位，没有可停/可续跑的回合或已有回合在跑时 409；
   `apply` 热替换交接的回合不走这两个端点。
-- **配置写入**：`/api/model`、`/api/defaults`、`/api/port` 写回的文件与跟随/固定语义见「本地配置」；
+- **配置写入**：`/api/model`、`/api/defaults`、`/api/port`、`/api/max-failures` 写回的文件与跟随/固定语义见「本地配置」；
   `/api/port` 探测占用（正在用的那个除外）后热切换监听，越界 400、被占用 409。设置页的「图片输入」
-  写 `inputModalities`，缺省视为 `["text", "image"]`。
+  写 `inputModalities`，缺省视为 `["text", "image"]`。`/api/max-failures` 接受正整数或 `"off"`（关闭
+  `max_failures_reached`），写回 `config.json` 并在下次创建 runner 时生效。
 - **任务与附件**：`/api/jobs*` 是宿主级后台任务的名册、日志读取与停止/清空（`foregroundSeconds` 是 shell
   转后台的预算）；`/api/attach` 与 `/api/attachment/<id>` 是内容寻址的不可变附件（同一 id 的字节永不改变，
   可长期缓存）；`/api/raw` 只返回 cell 根目录内的普通文件。

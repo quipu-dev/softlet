@@ -239,6 +239,13 @@ export async function savePort(port: number): Promise<{ port: number; actualPort
   return putJson<{ port: number; actualPort?: number }>("/api/port", { port });
 }
 
+/** Set the failure cap, or `"off"` to disable max_failures_reached. */
+export async function saveMaxFailures(
+  maxFailures: number | "off"
+): Promise<{ maxFailures: number | "off" }> {
+  return putJson<{ maxFailures: number | "off" }>("/api/max-failures", { maxFailures });
+}
+
 /** Admit one picture into the cell's store; the reply is its durable reference. */
 export async function attachImage(
   data: Blob,
