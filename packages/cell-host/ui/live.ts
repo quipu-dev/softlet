@@ -8,7 +8,7 @@
  */
 import type { Item } from "@softlet/shell";
 import { placeContextRow } from "@softlet/shell";
-import type { ChatEvent } from "./api.js";
+import type { ChatEvent, HistoryDelta } from "./api.js";
 
 export function applyChatEvent(items: Item[], event: ChatEvent, now = Date.now()): Item[] {
   if (event.type === "text") {
@@ -108,4 +108,18 @@ export function applyChatEvent(items: Item[], event: ChatEvent, now = Date.now()
     return [...items, { kind: "notice", text: `这一轮中止：${event.error}`, time: now }];
   }
   return items;
+}
+
+/**
+ * Fold one host projection onto what the page already has: the head is taken
+ * whole (a new prompt can move it), the body up to `prefix` is kept, and
+ * everything after it is replaced. The host computes `prefix` at a turn
+ * boundary the caller has already seen, so the kept part is the same list.
+ */
+export function mergeHistory(
+  previous: Item[],
+  previousHeadLength: number,
+  delta: Pick<HistoryDelta, "head" | "prefix" | "items">
+): Item[] {
+  return [...delta.head, ...previous.slice(previousHeadLength).slice(0, delta.prefix), ...delta.items];
 }

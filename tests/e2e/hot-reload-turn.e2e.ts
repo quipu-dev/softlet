@@ -263,9 +263,10 @@ writeFileSync(join(cell, "dist", "cell-host", "build-marker.txt"), String(next))
       for (;;) {
         const history = (await (await fetch(`${base}/api/history`)).json()) as {
           session?: string;
-          messages?: Array<{ kind?: string; text?: string }>;
+          head?: Array<{ kind?: string; text?: string }>;
+          items?: Array<{ kind?: string; text?: string }>;
         };
-        const said = (history.messages ?? []).some(
+        const said = [...(history.head ?? []), ...(history.items ?? [])].some(
           (message) => message.kind === "assistant" && message.text === "handoff ok"
         );
         if (said) return history;
@@ -274,7 +275,7 @@ writeFileSync(join(cell, "dist", "cell-host", "build-marker.txt"), String(next))
       }
     })();
 
-    expect(finalHistory.messages?.some((message) => message.text === "handoff ok")).toBe(true);
+    expect([...(finalHistory.head ?? []), ...(finalHistory.items ?? [])].some((message) => message.text === "handoff ok")).toBe(true);
     expect(requests.length).toBe(2);
     // The reload handoff continues at the tool boundary: the model reads the
     // apply result and nothing else — no interruption notice, no second prompt.

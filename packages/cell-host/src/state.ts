@@ -89,6 +89,16 @@ export type ActiveTurn = {
   generation?: number;
 };
 
+/**
+ * One page following a session's live events. The generation that opened the
+ * stream owns the closure; a turn handed to a newer generation still reaches it
+ * through this shared set, so a handoff never drops a reader.
+ */
+export type SessionFollower = {
+  send: (event: Record<string, unknown>) => void;
+  close: () => void;
+};
+
 export type SharedState = {
   /** The protocol this shared state speaks; see {@link GENERATION_PROTOCOL}. */
   protocol?: number;
@@ -104,6 +114,8 @@ export type SharedState = {
   turns: Map<string, ActiveTurn>;
   /** One inbox per session id, kept across turns and generations. */
   inboxes: Map<string, unknown>;
+  /** Pages attached to each session's live events (see {@link SessionFollower}). */
+  followers?: Map<string, Set<SessionFollower>>;
   /** Host-level jobs; created once by the first generation and kept. */
   jobs?: unknown;
   /** Durable attachment store; created once and kept. */

@@ -3,6 +3,7 @@
 import type {
   Catalog,
   Defaults,
+  Item,
   JobOutput,
   JobsSnapshot,
   JobStatus,
@@ -65,6 +66,26 @@ export type Health = {
 };
 
 /** What `/api/ui` publishes so a page can update itself in place. */
+/**
+ * One request's worth of transcript, as the host projects it: `head` is the
+ * prompt snapshot (always whole), `prefix` counts the body items the caller
+ * already holds, `items` is the body from there on, and `cursor` is the last
+ * record the answer covers.
+ */
+export type HistoryDelta = {
+  head: Item[];
+  prefix: number;
+  items: Item[];
+  cursor: number;
+};
+
+export type HistoryResponse = HistoryDelta & { cell?: string; session?: string };
+
+/** A frame of the session stream: the sync snapshot, then chat events. */
+export type FollowFrame =
+  | ({ type: "sync"; cell?: string; session?: string; running: boolean } & HistoryDelta)
+  | ChatEvent;
+
 export type UiAssets = {
   revision: number;
   generation?: number;
@@ -224,6 +245,93 @@ export async function followDefault(): Promise<{ profile: ModelProfile; modelSou
 /** Write the machine default; affects cells that do not pin a profile. */
 export async function saveDefaults(defaults: Defaults): Promise<{ defaults: Defaults }> {
   return putJson<{ defaults: Defaults }>("/api/defaults", defaults);
+}
+
+/** The transcript, from `after` on; without a cursor the whole body comes back. */
+export async function getHistory(session: string, after?: number): Promise<HistoryResponse> {
+  const query = after === undefined ? "" : `&after=${after}`;
+  return getJson<HistoryResponse>(`/api/history?session=${encodeURIComponent(session)}${query}`);
+}
+
+/**
+ * Follow a session's turn: one `sync` frame with the transcript delta, then the
+ * same frames a chat stream carries. Resolves with whether a turn was running
+ * when the stream closed; a caller that still has one to follow attaches again.
+ */
+export async function followSession(
+  session: string,
+  after: number | undefined,
+  onFrame: (frame: FollowFrame) => void,
+  signal: AbortSignal,
+  idleMs = STREAM_IDLE_MS
+): Promise<{ running: boolean }> {
+  const { controller, dispose } = linkedController(signal);
+  const watch = silenceWatch(controller, idleMs);
+  let running = false;
+  try {
+    const query = after === undefined ? "" : `&after=${after}`;
+    let response: Response;
+    try {
+      response = await fetch(`/api/session/stream?session=${encodeURIComponent(session)}${query}`, {
+        headers: { accept: "text/event-stream" },
+        cache: "no-store",
+        signal: controller.signal
+      });
+    } catch (failure) {
+      if (watch.fired && !signal.aborted) throw new Error(`连接空闲超过 ${Math.round(idleMs / 1000)} 秒`);
+      throw failure;
+    }
+    if (!response.ok) {
+      const body = (await response.json().catch(() => ({ error: `HTTP ${response.status}` }))) as { error?: string };
+      throw new ApiError(response.status, body.error ?? `HTTP ${response.status}`);
+    }
+    if (response.body === null) throw new Error("no stream");
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    try {
+      for (;;) {
+        let chunk: ReadableStreamReadResult<Uint8Array>;
+        try {
+          chunk = await reader.read();
+        } catch (failure) {
+          if (watch.fired && !signal.aborted) throw new Error(`连接空闲超过 ${Math.round(idleMs / 1000)} 秒`);
+          throw failure;
+        }
+        if (chunk.done) break;
+        // A data frame or the host's keepalive comment proves the socket is
+        // alive, so the ceiling measures silence, not thinking time.
+        watch.touch();
+        buffer += decoder.decode(chunk.value, { stream: true });
+        let boundary = buffer.indexOf("\n\n");
+        while (boundary >= 0) {
+          const frame = buffer.slice(0, boundary);
+          buffer = buffer.slice(boundary + 2);
+          for (const line of frame.split("\n")) {
+            if (!line.startsWith("data: ")) continue;
+            try {
+              const parsed = JSON.parse(line.slice("data: ".length)) as FollowFrame;
+              if (parsed.type === "sync") running = parsed.running;
+              onFrame(parsed);
+            } catch {
+              // a frame we cannot read is not worth killing the stream for
+            }
+          }
+          boundary = buffer.indexOf("\n\n");
+        }
+      }
+    } finally {
+      try {
+        await reader.cancel();
+      } catch {
+        // the stream is already gone; nothing to release
+      }
+    }
+    return { running };
+  } finally {
+    watch.stop();
+    dispose();
+  }
 }
 
 export async function getUi(): Promise<UiAssets> {

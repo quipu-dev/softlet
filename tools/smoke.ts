@@ -119,8 +119,8 @@ try {
     throw new Error(`shell not served: ${ui.status}`);
   }
 
-  const history = (await (await fetch(`${base}/api/history`)).json()) as { messages?: unknown[] };
-  if (!Array.isArray(history.messages)) throw new Error("history has no messages");
+  const history = (await (await fetch(`${base}/api/history`)).json()) as { head?: unknown[]; items?: unknown[] };
+  if (!Array.isArray(history.head) || !Array.isArray(history.items)) throw new Error("history has no items");
 
   const first = (await post(`${base}/api/sessions`, { title: "smoke" })) as { current?: string };
   if (typeof first.current !== "string") throw new Error("session was not created");

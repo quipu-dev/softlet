@@ -21,7 +21,7 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { connectCdp } from "./cdp.js";
@@ -319,16 +319,81 @@ async function newSession(port: number, title: string): Promise<string> {
   return body.current;
 }
 
-async function historyOf(port: number, session: string): Promise<{
-  messages?: Array<{ kind?: string; text?: string }>;
+type HistoryBody = {
+  head?: Array<Record<string, unknown>>;
+  items?: Array<Record<string, unknown>>;
+  prefix?: number;
+  cursor?: number;
   hasMore?: boolean;
-}> {
-  const response = await fetch(`http://127.0.0.1:${port}/api/history?session=${encodeURIComponent(session)}`);
+};
+
+/** The transcript a history response carries: head plus the body from `prefix`. */
+function historyItemsOf(body: HistoryBody | undefined): Array<Record<string, unknown>> {
+  return [...(body?.head ?? []), ...(body?.items ?? [])];
+}
+
+async function historyOf(port: number, session: string, after?: number): Promise<HistoryBody> {
+  const query = after === undefined ? "" : `&after=${after}`;
+  const response = await fetch(`http://127.0.0.1:${port}/api/history?session=${encodeURIComponent(session)}${query}`);
   if (!response.ok) throw new Error(`history ${response.status}`);
-  return (await response.json()) as {
-    messages?: Array<{ kind?: string; text?: string }>;
-    hasMore?: boolean;
-  };
+  return (await response.json()) as HistoryBody;
+}
+
+/** Attach to a session's live stream and collect its frames until it ends. */
+async function followStream(
+  port: number,
+  session: string,
+  after?: number
+): Promise<{ frames: Array<Record<string, unknown>>; sync?: Record<string, unknown>; ended: boolean }> {
+  const query = after === undefined ? "" : `&after=${after}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20_000);
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${port}/api/session/stream?session=${encodeURIComponent(session)}${query}`,
+      { signal: controller.signal }
+    );
+    if (!response.ok) throw new Error(`stream ${response.status}`);
+    const raw = await response.text();
+    const frames = raw
+      .split("\n")
+      .filter((line) => line.startsWith("data: "))
+      .map((line) => JSON.parse(line.slice("data: ".length)) as Record<string, unknown>);
+    return { frames, sync: frames.find((frame) => frame.type === "sync"), ended: true };
+  } catch {
+    return { frames: [], ended: false };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** One GET whose response encoding is read off the wire, not undici's decoding. */
+function encodedGet(port: number, path: string): Promise<{ encoding?: string; bytes: number }> {
+  return new Promise((done) => {
+    const request = httpRequest(
+      { host: "127.0.0.1", port, path, method: "GET", headers: { "accept-encoding": "gzip" } },
+      (response) => {
+        let bytes = 0;
+        response.on("data", (chunk: Buffer) => (bytes += chunk.length));
+        response.on("end", () =>
+          done({
+            ...(typeof response.headers["content-encoding"] === "string"
+              ? { encoding: response.headers["content-encoding"] }
+              : {}),
+            bytes
+          })
+        );
+      }
+    );
+    request.on("error", () => done({ bytes: 0 }));
+    request.end();
+  });
+}
+
+async function currentSessionOf(port: number): Promise<string> {
+  const body = (await (await fetch(`http://127.0.0.1:${port}/api/sessions`)).json()) as { current?: string };
+  if (typeof body.current !== "string" || body.current === "") throw new Error("no current session");
+  return body.current;
 }
 
 async function post(port: number, path: string): Promise<number> {
@@ -528,8 +593,8 @@ try {
   check(turnB.events.find((event) => event.type === "done")?.status === "completed", "sessions: second turn completed");
   const historyA = await historyOf(port, sessionA);
   const historyB = await historyOf(port, sessionB);
-  const textA = (historyA.messages ?? []).map((message) => message.text ?? "").join("\n");
-  const textB = (historyB.messages ?? []).map((message) => message.text ?? "").join("\n");
+  const textA = historyItemsOf(historyA).map((message) => String(message.text ?? "")).join("\n");
+  const textB = historyItemsOf(historyB).map((message) => String(message.text ?? "")).join("\n");
   check(textA.includes(`${PROMPTS.slow} A`), "sessions: A keeps its own prompt");
   check(textB.includes(`${PROMPTS.slow} B`), "sessions: B keeps its own prompt");
   check(!textA.includes(`${PROMPTS.slow} B`), "sessions: A does not see B");
@@ -597,10 +662,8 @@ try {
         sentUrl.startsWith("data:image/webp;base64,"),
       "upload: the prompt itself carries the picture, not only the history"
     );
-    const historyWithPicture = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as {
-      messages?: Array<Record<string, unknown>>;
-    };
-    const said = [...(historyWithPicture.messages ?? [])].reverse().find((item) => item.kind === "user");
+    const historyWithPicture = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as HistoryBody;
+    const said = [...historyItemsOf(historyWithPicture)].reverse().find((item) => item.kind === "user");
     check(Array.isArray(said?.images), "upload: the transcript keeps the attached picture");
   }
 
@@ -690,10 +753,10 @@ try {
     wire.includes("<softlet:interjection>") && wire.includes("steer marker please"),
     "steer: the sentence rides the next request"
   );
-  const afterSteer = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as {
-    messages?: Array<Record<string, unknown>>;
-  };
-  const steeredRow = afterSteer.messages?.find((item) => item.kind === "user" && item.text === "steer marker please");
+  const afterSteer = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as HistoryBody;
+  const steeredRow = historyItemsOf(afterSteer).find(
+    (item) => item.kind === "user" && item.text === "steer marker please"
+  );
   check(steeredRow?.steered === true, "steer: the transcript keeps it as its own row");
   check(steeredRow?.read === true, "steer: the sentence a request carried is marked read");
 
@@ -708,10 +771,10 @@ try {
   });
   check(late.status === 202, "steer: a turn that is already answering still admits a message");
   await lateTurn;
-  const afterLate = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as {
-    messages?: Array<Record<string, unknown>>;
-  };
-  const lateRow = afterLate.messages?.find((item) => item.kind === "user" && item.text === "unread sentence");
+  const afterLate = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as HistoryBody;
+  const lateRow = historyItemsOf(afterLate).find(
+    (item) => item.kind === "user" && item.text === "unread sentence"
+  );
   check(lateRow?.steered === true && lateRow?.read === false, "steer: a sentence no request read is marked unread");
   check(!(requests.at(-1) ?? "").includes("unread sentence"), "steer: the ended turn never carried it");
   const idle = await fetch(`http://127.0.0.1:${port}/api/steer`, {
@@ -730,6 +793,43 @@ try {
     rewound.indexOf("steer marker please") > rewound.indexOf("steer-done"),
     "steer: history keeps the order the model actually read"
   );
+
+  // 3d''. A page that is not the sender follows the turn on the session stream:
+  // one sync frame with the delta, then the same events, and the stream ends
+  // with the turn. The cursor asks only for what the page does not have.
+  const followSession = await currentSessionOf(port);
+  const beforeFollow = await historyOf(port, followSession);
+  const followTurn = chat(port, `${PROMPTS.slow} followed`, { session: followSession });
+  await delay(400);
+  const followed = await followStream(port, followSession, beforeFollow.cursor);
+  await followTurn;
+  check(followed.ended, "follow: the stream closes when the turn ends");
+  check(followed.sync?.running === true, "follow: the sync frame says a turn is running");
+  check(
+    followed.frames.some((frame) => frame.type === "done"),
+    "follow: the follower sees the turn's events, not only a snapshot"
+  );
+  const beforeBody = historyItemsOf(beforeFollow);
+  const beforeHead = (beforeFollow.head ?? []).length;
+  const delta = await historyOf(port, followSession, beforeFollow.cursor);
+  const full = await historyOf(port, followSession);
+  const merged = [
+    ...(delta.head ?? []),
+    ...beforeBody.slice(beforeHead).slice(0, delta.prefix ?? 0),
+    ...(delta.items ?? [])
+  ];
+  check((delta.prefix ?? 0) > 0, "history: a cursor reuses the completed turns the caller has");
+  check(
+    JSON.stringify(merged) === JSON.stringify(historyItemsOf(full)),
+    "history: the delta merges into the whole transcript"
+  );
+  check(
+    (delta.items ?? []).length < historyItemsOf(full).length,
+    "history: a cursor sends only the tail, not the whole transcript"
+  );
+  const packed = await encodedGet(port, `/api/history?session=${encodeURIComponent(followSession)}`);
+  check(packed.encoding === "gzip", `history: a caller that accepts gzip gets it compressed (${String(packed.encoding)})`);
+  check(packed.bytes < JSON.stringify(full).length, "history: the compressed answer is smaller on the wire");
 
   // 3e. A job that outlives its turn is reported on the next one: no wakeup, no
   // polling, and the notice is logged once.
@@ -768,10 +868,8 @@ try {
       });
   check(jobOutput?.text?.includes("job-") === true, "jobs: the log is readable from the page");
 
-  const history = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as {
-    messages?: Array<Record<string, unknown>>;
-  };
-  const recorded = (history.messages ?? []).find((item) => item.kind === "usage") as
+  const history = (await (await fetch(`http://127.0.0.1:${port}/api/history`)).json()) as HistoryBody;
+  const recorded = historyItemsOf(history).find((item) => item.kind === "usage") as
     | { total?: number; model?: string }
     | undefined;
   check(recorded?.total === 14, "history: the usage sample was persisted");
@@ -825,9 +923,9 @@ try {
     await delay(6500);
     const resumedA = await historyOf(restartedPort, resumeA);
     const resumedB = await historyOf(restartedPort, resumeB);
-    const noticed = (items: { messages?: Array<{ kind?: string; text?: string }> }): boolean =>
-      (items.messages ?? []).some(
-        (message) => message.kind === "notice" && (message.text ?? "").includes("宿主进程意外退出")
+    const noticed = (body: HistoryBody): boolean =>
+      historyItemsOf(body).some(
+        (message) => message.kind === "notice" && String(message.text ?? "").includes("宿主进程意外退出")
       );
     check(noticed(resumedA), "resume: session A continued after the crash");
     check(noticed(resumedB), "resume: session B continued after the crash");

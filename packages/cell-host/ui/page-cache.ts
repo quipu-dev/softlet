@@ -22,6 +22,10 @@ export type PageSnapshot = {
   jobs: JobSummary[];
   jobForegroundSeconds: number;
   items: Item[];
+  /** The prompt snapshot the items above start with, so a delta can merge. */
+  head?: Item[];
+  /** The last record seq the items above are authoritative up to. */
+  cursor?: number;
   running?: boolean;
   outbox: OutboxItem[];
   fallback: PageFallback[];

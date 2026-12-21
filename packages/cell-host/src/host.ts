@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 import { type IncomingMessage, type ServerResponse } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { pipeline } from "node:stream/promises";
+import { gzipSync } from "node:zlib";
 import { createReadStream, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,7 +26,7 @@ import {
   type SessionFile
 } from "@softlet/session";
 import { parseModelProfile, type ImageRef } from "@softlet/planner";
-import { historyItems } from "./history.js";
+import { historyDelta } from "./history.js";
 import { JobService, type JobSummary } from "./jobs.js";
 import { parsePort, readManifest, type CellManifest } from "./models.js";
 import {
@@ -73,7 +74,15 @@ import { buildContract } from "./contract.js";
 import { CELL_TOOL_NAMES, SHELL_FOREGROUND_SECONDS, TOOL_PROMPTS } from "./tools.js";
 import { createAttachmentStore } from "./attachments.js";
 import { checkRequest } from "./request-guard.js";
-import { GENERATION_PROTOCOL, type ActiveTurn, type ApplyResult, type BootApi, type HotHost, type SharedState } from "./state.js";
+import {
+  GENERATION_PROTOCOL,
+  type ActiveTurn,
+  type ApplyResult,
+  type BootApi,
+  type HotHost,
+  type SessionFollower,
+  type SharedState
+} from "./state.js";
 
 export async function createHost(shared: SharedState, boot: BootApi): Promise<HotHost> {
 // The launcher exports this; `pnpm dev` runs from the cell root, which is the
@@ -247,6 +256,28 @@ let apiKey = credential.value;
  * limit: turns survive hot replacement because the map lives on `shared`.
  */
 const turns = shared.turns;
+/**
+ * Pages following a session's turn. The map lives on `shared` so a turn that
+ * was handed to a newer generation still reaches the pages that attached to an
+ * older one; each follower is a closure over its own response.
+ */
+const followers = (shared.followers ??= new Map()) as Map<string, Set<SessionFollower>>;
+
+/** Send one event to every page attached to this session. */
+function broadcast(sessionId: string, event: Record<string, unknown>): void {
+  const held = followers.get(sessionId);
+  if (held === undefined) return;
+  for (const follower of [...held]) follower.send(event);
+}
+
+/** The turn is over: let go of every attached stream. */
+function endFollowers(sessionId: string): void {
+  const held = followers.get(sessionId);
+  if (held === undefined) return;
+  followers.delete(sessionId);
+  for (const follower of [...held]) follower.close();
+}
+
 /**
  * One inbox per session, created on demand and kept across turns: a message the
  * reader typed mid-turn outlives the turn it was typed in.
@@ -432,7 +463,7 @@ async function resumeTurn(file: SessionFile, turn: TurnState, mode: ResumeMode):
     await runner.run(turn.text, {
       session: file,
       cellRoot: CELL_ROOT,
-      emit: () => {},
+      emit: (event) => broadcast(file.id, event),
       signal: controller.signal,
       turnId: turn.turnId,
       inbox: inboxOf(file),
@@ -465,6 +496,7 @@ async function resumeTurn(file: SessionFile, turn: TurnState, mode: ResumeMode):
     }
   } finally {
     turns.delete(file.id);
+    endFollowers(file.id);
     boot.markIdle?.();
   }
 }
@@ -573,9 +605,28 @@ class HttpError extends Error {
   }
 }
 
+/**
+ * One JSON answer. Transcripts are text and grow with the session, so a body
+ * worth compressing is compressed when the caller asked for it: over a remote
+ * link that is the difference between one megabyte and a third of it. Streams
+ * (`text/event-stream`) do not come through here and are never buffered.
+ */
 function send(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-  res.end(JSON.stringify(body));
+  const json = JSON.stringify(body);
+  const headers: Record<string, string> = {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    vary: "accept-encoding"
+  };
+  const accept = res.req?.headers["accept-encoding"] ?? "";
+  if (json.length >= 1024 && /\bgzip\b/.test(accept)) {
+    const packed = gzipSync(json);
+    res.writeHead(status, { ...headers, "content-encoding": "gzip", "content-length": String(packed.length) });
+    res.end(packed);
+    return;
+  }
+  res.writeHead(status, headers);
+  res.end(json);
 }
 
 /** Read an upload body into one buffer; images are bounded before decoding. */
@@ -798,6 +849,8 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
   // The run belongs to the host: a client that goes away only stops receiving.
   // Stopping is an explicit `POST /api/stop` for that session.
   const emit = (event: Record<string, unknown>): void => {
+    // Every page following this session sees the same frames the sender does.
+    broadcast(target.id, event);
     if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(event)}\n\n`);
   };
   // A dead client socket never reports itself, and the model may think for a
@@ -830,6 +883,7 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
     clearInterval(keepalive);
     const held = turns.get(target.id);
     if (held?.controller === controller) turns.delete(target.id);
+    endFollowers(target.id);
     if (!res.writableEnded) res.end();
     boot.markIdle?.();
   }
@@ -869,6 +923,97 @@ async function steer(req: IncomingMessage, res: ServerResponse): Promise<void> {
 
   const delivered = inboxOf(target).deliver(target, { text, images, turnId: active.turnId });
   send(res, 202, { steered: true, session: target.id, turnId: active.turnId, seq: delivered.seq });
+}
+
+/** The `after` cursor a caller passed; a value that is not a seq is refused. */
+function afterOf(url: URL): number | undefined {
+  const raw = url.searchParams.get("after");
+  if (raw === null || raw === "") return undefined;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || value < 0) throw new HttpError(400, "invalid_after");
+  return value;
+}
+
+/**
+ * A page following a session's turn: one `sync` frame carrying the transcript
+ * delta, then the same frames `POST /api/chat` streams. The stream ends when
+ * the turn does; a page still following re-attaches, and the sync is
+ * authoritative, so a gap between two attachments costs nothing but a re-read
+ * of the open turn.
+ */
+function followSession(req: IncomingMessage, res: ServerResponse, target: SessionFile, after: number | undefined): void {
+  res.writeHead(200, {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache",
+    connection: "keep-alive",
+    "x-accel-buffering": "no"
+  });
+  res.write("retry: 1500\n\n");
+  let open = true;
+  const write = (event: Record<string, unknown>): void => {
+    if (open && !res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(event)}\n\n`);
+  };
+  // Registered before the log is read: the snapshot is synchronous, so no
+  // event can land between the two, and the queue keeps that true regardless.
+  let queued: Array<Record<string, unknown>> | undefined = [];
+  const follower: SessionFollower = {
+    send: (event) => {
+      if (queued !== undefined) queued.push(event);
+      else write(event);
+    },
+    close: () => {
+      open = false;
+      if (!res.writableEnded) res.end();
+    }
+  };
+  let held = followers.get(target.id);
+  if (held === undefined) {
+    held = new Set();
+    followers.set(target.id, held);
+  }
+  const set = held;
+  set.add(follower);
+  const stop = (): void => {
+    open = false;
+    set.delete(follower);
+    if (set.size === 0 && followers.get(target.id) === set) followers.delete(target.id);
+  };
+  req.on("close", stop);
+  res.on("close", stop);
+  res.on("error", stop);
+
+  target.refresh();
+  const running = turns.has(target.id);
+  const delta = historyDelta(target.records(), after);
+  write({
+    type: "sync",
+    cell: manifest.name,
+    session: target.id,
+    running,
+    head: delta.head,
+    prefix: delta.prefix,
+    items: delta.items,
+    cursor: delta.cursor
+  });
+  const pending = queued ?? [];
+  queued = undefined;
+  for (const event of pending) write(event);
+  if (!running) {
+    // Nothing to follow: the snapshot is the whole answer.
+    stop();
+    follower.close();
+    return;
+  }
+  // A dead client socket never reports itself; a comment frame lets the page's
+  // idle ceiling tell "still working" from "connection gone".
+  const keepalive = setInterval(() => {
+    if (open && !res.writableEnded && !res.destroyed) res.write(": keepalive\n\n");
+  }, CHAT_KEEPALIVE_MS);
+  keepalive.unref?.();
+  const clear = (): void => clearInterval(keepalive);
+  req.on("close", clear);
+  res.on("close", clear);
+  res.on("error", clear);
 }
 
 async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -1177,12 +1322,22 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
 
   if (req.method === "GET" && url.pathname === "/api/history") {
     const target = sessionOf(url.searchParams.get("session"));
+    const after = afterOf(url);
+    target.refresh();
+    const delta = historyDelta(target.records(), after);
     send(res, 200, {
       cell: manifest.name,
       session: target.id,
-      messages: historyItems(target.records()),
-      // Explicit facts instead of a silent subset: the full log is returned,
-      // so there is no hidden truncation to discover later.
+      // `head` is always whole (it can move when a new prompt is recorded);
+      // `prefix` counts the body items the caller already holds, and `items`
+      // is the body from there on. Without `after` the prefix is zero and this
+      // is the whole transcript.
+      head: delta.head,
+      prefix: delta.prefix,
+      items: delta.items,
+      cursor: delta.cursor,
+      // Explicit facts instead of a silent subset: nothing is hidden, and a
+      // caller that asked for a cursor is told which records it covers.
       hasMore: false,
       nextCursor: null
     });
@@ -1345,6 +1500,12 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
 
   if (req.method === "GET" && url.pathname === "/api/events") {
     eventStream(req, res);
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/session/stream") {
+    const target = sessionOf(url.searchParams.get("session"));
+    followSession(req, res, target, afterOf(url));
     return;
   }
 

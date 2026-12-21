@@ -13,8 +13,10 @@ import {
   attachImage,
   clearJobs as clearJobsRequest,
   followDefault as followDefaultRequest,
+  followSession,
   getCatalog,
   getHealth,
+  getHistory,
   getJobs,
   getJobOutput,
   getJson,
@@ -31,6 +33,8 @@ import {
   type ChatEvent,
   type Config,
   type Defaults,
+  type FollowFrame,
+  type HistoryDelta,
   type Item,
   type JobSummary,
   type ModelProfile,
@@ -39,7 +43,7 @@ import {
   type UiAssets
 } from "./api.js";
 import { applyTheme, readTheme, saveTheme } from "./theme.js";
-import { applyChatEvent } from "./live.js";
+import { applyChatEvent, mergeHistory } from "./live.js";
 import { hotUpdate, recordAssets } from "./hot.js";
 import { readPageCache, writePageCache } from "./page-cache.js";
 
@@ -149,6 +153,13 @@ function itemOf(record: Record<string, unknown>): Item | undefined {
   return undefined;
 }
 
+/** Host items as the page renders them; a kind this page does not know is dropped. */
+function itemsOf(records: unknown[]): Item[] {
+  return records
+    .map((record) => itemOf(record as Record<string, unknown>))
+    .filter((item): item is Item => item !== undefined);
+}
+
 /** A tool result may point at a stored picture the page renders. */
 function isImage(value: unknown): value is ToolImage {
   if (value === null || typeof value !== "object") return false;
@@ -183,6 +194,12 @@ export function App() {
   const [jobs, setJobs] = useState<JobSummary[]>(cached?.jobs ?? []);
   const [jobForegroundSeconds, setJobForegroundSeconds] = useState(cached?.jobForegroundSeconds ?? 60);
   const [items, setItems] = useState<Item[]>(cached?.items ?? []);
+  /** The prompt snapshot `items` starts with, so a delta can merge onto it. */
+  const headRef = useRef<Item[]>(cached?.head ?? []);
+  /** The last record seq `items` are authoritative up to; deltas ask from here. */
+  const cursorRef = useRef(cached?.cursor ?? 0);
+  /** A mirror of `items` for the merge, which runs outside a render. */
+  const itemsRef = useRef<Item[]>(cached?.items ?? []);
   /**
    * Sentences typed mid-turn that the host has not confirmed yet. They are on
    * screen as ordinary user bubbles but they are not in the transcript: only a
@@ -236,6 +253,10 @@ export function App() {
     outboxRef.current = outbox;
   }, [outbox]);
 
+  useEffect(() => {
+    itemsRef.current = items;
+  }, [items]);
+
   // Keep the carry-over in step with what is on screen, so a hot remount
   // starts from the same data instead of an empty shell.
   useEffect(() => {
@@ -247,6 +268,8 @@ export function App() {
       jobs,
       jobForegroundSeconds,
       items,
+      head: headRef.current,
+      cursor: cursorRef.current,
       ...(running === undefined ? {} : { running }),
       outbox,
       fallback
@@ -307,50 +330,79 @@ export function App() {
     if (nextCatalog !== undefined) setCatalog(nextCatalog);
   }, []);
 
-  const loadHistory = useCallback(async (sessionId = currentRef.current): Promise<void> => {
-    if (sessionId === "") return;
-    const seq = ++historySeq.current;
-    const body = await getJson<{ session?: string; messages?: Array<Record<string, unknown>> }>(
-      `/api/history?session=${encodeURIComponent(sessionId)}`
-    ).catch(() => undefined);
-    if (body === undefined) return;
-    if (
-      seq !== historySeq.current ||
-      currentRef.current !== sessionId ||
-      (body.session !== undefined && body.session !== sessionId)
-    ) {
-      return;
-    }
-    const messages = (body.messages ?? []).map(itemOf).filter((item): item is Item => item !== undefined);
-    setItems(messages);
-    // A confirmed sentence is now in the log projection; the local waiting
-    // bubble must give way to that authoritative row.
-    const landedSeqs = new Set(
-      messages.flatMap((item) => (item.kind === "user" && typeof item.seq === "number" ? [item.seq] : []))
-    );
-    setOutbox((previous) =>
-      previous.filter(
-        (entry) =>
-          entry.state !== "waiting" ||
-          entry.seq === undefined ||
-          (entry.sessionId ?? sessionId) !== sessionId ||
-          !landedSeqs.has(entry.seq)
-      )
-    );
+  /**
+   * Fold one host projection into what is on screen: the head is taken whole,
+   * the body up to `prefix` is kept, and everything after it is replaced. A
+   * delta from the host carries the same shape as a full history, so there is
+   * one merge for the first load, a re-attach and a turn that ended.
+   */
+  const applyHistory = useCallback((delta: HistoryDelta): Item[] => {
+    const previousHead = headRef.current;
+    const head = itemsOf(delta.head);
+    const tail = itemsOf(delta.items);
+    headRef.current = head;
+    cursorRef.current = delta.cursor;
+    const merged = mergeHistory(itemsRef.current, previousHead.length, {
+      head,
+      prefix: delta.prefix,
+      items: tail
+    });
+    itemsRef.current = merged;
+    setItems(merged);
+    return merged;
   }, []);
+
+  /** Drop what the page knows about the displayed session's transcript. */
+  const resetTranscript = useCallback((): void => {
+    headRef.current = [];
+    cursorRef.current = 0;
+    itemsRef.current = [];
+    setItems([]);
+  }, []);
+
+  const syncHistory = useCallback(
+    async (sessionId = currentRef.current): Promise<void> => {
+      if (sessionId === "") return;
+      const seq = ++historySeq.current;
+      const cursor = cursorRef.current;
+      const body = await getHistory(sessionId, cursor > 0 ? cursor : undefined).catch(() => undefined);
+      if (body === undefined) return;
+      if (
+        seq !== historySeq.current ||
+        currentRef.current !== sessionId ||
+        (body.session !== undefined && body.session !== sessionId)
+      ) {
+        return;
+      }
+      const merged = applyHistory(body);
+      // A confirmed sentence is now in the log projection; the local waiting
+      // bubble must give way to that authoritative row.
+      const landedSeqs = new Set(
+        merged.flatMap((item) => (item.kind === "user" && typeof item.seq === "number" ? [item.seq] : []))
+      );
+      setOutbox((previous) =>
+        previous.filter(
+          (entry) =>
+            entry.state !== "waiting" ||
+            entry.seq === undefined ||
+            (entry.sessionId ?? sessionId) !== sessionId ||
+            !landedSeqs.has(entry.seq)
+        )
+      );
+    },
+    [applyHistory]
+  );
   /** The steered sentences the log already carries, in order. */
   const landedStatements = useCallback(
     async (sessionId = currentRef.current): Promise<Array<{ text: string; time?: number }> | undefined> => {
       if (sessionId === "") return undefined;
-      const body = await getJson<{ session?: string; messages?: Array<Record<string, unknown>> }>(
-        `/api/history?session=${encodeURIComponent(sessionId)}`
-      ).catch(() => undefined);
+      const body = await getHistory(sessionId).catch(() => undefined);
       if (body === undefined) return undefined;
       if (body.session !== undefined && body.session !== sessionId) return undefined;
-      return (body.messages ?? [])
-        .filter((record) => record.kind === "user" && record.steered === true)
+      return itemsOf([...body.head, ...body.items])
+        .filter((record): record is Extract<Item, { kind: "user" }> => record.kind === "user" && record.steered === true)
         .map((record) => ({
-          text: typeof record.text === "string" ? record.text : "",
+          text: record.text,
           ...(typeof record.time === "number" ? { time: record.time } : {})
         }));
     },
@@ -396,8 +448,8 @@ export function App() {
         dropped.has(entry.id) ? [] : [failed.has(entry.id) ? { ...entry, state: "failed" as const } : entry]
       )
     );
-    if (dropped.size > 0 && currentRef.current === sessionId) await loadHistory(sessionId);
-  }, [landedStatements, loadHistory]);
+    if (dropped.size > 0 && currentRef.current === sessionId) await syncHistory(sessionId);
+  }, [landedStatements, syncHistory]);
 
 
   useEffect(() => {
@@ -407,9 +459,9 @@ export function App() {
     void (async () => {
       await refreshConfig();
       const currentId = await refreshSessions(true);
-      if (currentId !== undefined) await loadHistory(currentId);
+      if (currentId !== undefined) await syncHistory(currentId);
     })();
-  }, [refreshConfig, refreshSessions, loadHistory]);
+  }, [refreshConfig, refreshSessions, syncHistory]);
 
   // The cell rebuilds and hot-swaps its server and page artifacts. The page
   // hears about it from `/api/events` (the health poll below is the fallback)
@@ -555,25 +607,6 @@ export function App() {
     void applyUpdate();
   }, [pendingUpdate, autoUpdate, streaming, applyUpdate]);
 
-  // A turn outlives the page: after a reload, follow the run until it ends.
-  useEffect(() => {
-    if (running !== true || streaming) return;
-    const timer = setInterval(() => void loadHistory(currentRef.current), 700);
-    return () => clearInterval(timer);
-  }, [running, streaming, loadHistory]);
-
-  // A follower's last poll can land just before the turn's final records; when
-  // the host stops running, take one more look and pick up the new title.
-  const wasRunning = useRef<boolean | undefined>(undefined);
-  useEffect(() => {
-    if (wasRunning.current === true && running === false) {
-      void refreshSessions();
-      void loadHistory(currentRef.current);
-      void reconcile();
-    }
-    wasRunning.current = running;
-  }, [running, refreshSessions, loadHistory, reconcile]);
-
   const handle = (event: ChatEvent, sessionId: string): void => {
     if (event.type === "steer") {
       // The host only emits this when a request carries the sentence, so this
@@ -589,6 +622,62 @@ export function App() {
     }
     setItems((previous) => applyChatEvent(previous, event));
   };
+
+  // A turn outlives the page and the socket that started it: an apply hands it
+  // to a new generation, and a reload leaves a turn running with nobody reading
+  // it. Follow it on the session stream instead of re-reading the transcript;
+  // the sync frame is authoritative, so re-attaching after a handoff needs no
+  // extra catch-up, and the last attach after a turn ends is what reconciles it.
+  useEffect(() => {
+    if (running !== true || streaming) return;
+    const sessionId = currentRef.current;
+    if (sessionId === "") return;
+    const controller = new AbortController();
+    const onFrame = (frame: FollowFrame): void => {
+      if (currentRef.current !== sessionId) return;
+      if (frame.type === "sync") {
+        applyHistory(frame);
+        if (!frame.running) setRunning(false);
+        return;
+      }
+      handle(frame, sessionId);
+    };
+    void (async () => {
+      let wait = 200;
+      while (!controller.signal.aborted) {
+        try {
+          const result = await followSession(
+            sessionId,
+            cursorRef.current > 0 ? cursorRef.current : undefined,
+            onFrame,
+            controller.signal
+          );
+          if (!result.running) break;
+          wait = 200;
+        } catch {
+          if (controller.signal.aborted) break;
+          // A dropped tunnel is not the turn ending: back off and attach again.
+          wait = Math.min(wait * 2, 5_000);
+        }
+        if (controller.signal.aborted) break;
+        await new Promise((done) => setTimeout(done, wait));
+      }
+    })();
+    return () => controller.abort();
+    // `handle` only touches refs and state setters, so a stale closure is safe.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running, streaming, current, applyHistory]);
+
+  // When the host stops running, take one more look and pick up the new title.
+  const wasRunning = useRef<boolean | undefined>(undefined);
+  useEffect(() => {
+    if (wasRunning.current === true && running === false) {
+      void refreshSessions();
+      void syncHistory(currentRef.current);
+      void reconcile();
+    }
+    wasRunning.current = running;
+  }, [running, refreshSessions, syncHistory, reconcile]);
 
   /**
    * Stop reading the displayed session's stream without stopping its turn: the
@@ -658,7 +747,7 @@ export function App() {
       // Read the log before asking the host whether it is still running: a
       // leaving generation answers "not running" while the durable turn is
       // only interrupted and waiting for its continuation.
-      if ((accepted || received) && currentRef.current === sessionId) await loadHistory(sessionId);
+      if ((accepted || received) && currentRef.current === sessionId) await syncHistory(sessionId);
       await refreshSessions();
     }
     return accepted;
@@ -742,7 +831,7 @@ export function App() {
     const landed = await landedStatements(sessionId);
     if (landed !== undefined && landed.some((record) => record.text === entry.text && (record.time ?? 0) >= (entry.time ?? 0) - 1000)) {
       setOutbox((previous) => previous.filter((item) => item.id !== id));
-      if (currentRef.current === sessionId) await loadHistory(sessionId);
+      if (currentRef.current === sessionId) await syncHistory(sessionId);
       return;
     }
     await deliver(id, entry.text, entry.images, sessionId);
@@ -771,7 +860,7 @@ export function App() {
       if (typeof body.current === "string" && body.current !== "") {
         currentRef.current = body.current;
         setCurrent(body.current);
-        setItems([]);
+        resetTranscript();
       }
     } catch (failure) {
       setItems((previous) => [
@@ -781,7 +870,7 @@ export function App() {
       return;
     }
     await refreshSessions();
-    if (currentRef.current !== "") await loadHistory(currentRef.current);
+    if (currentRef.current !== "") await syncHistory(currentRef.current);
   };
 
   const selectSession = async (id: string): Promise<void> => {
@@ -801,9 +890,9 @@ export function App() {
     }
     currentRef.current = id;
     setCurrent(id);
-    setItems([]);
+    resetTranscript();
     await refreshSessions();
-    await loadHistory(id);
+    await syncHistory(id);
   };
 
   const deleteSession = async (id: string): Promise<void> => {
@@ -817,7 +906,7 @@ export function App() {
       throw failure;
     }
     await refreshSessions();
-    if (currentRef.current !== "") await loadHistory(currentRef.current);
+    if (currentRef.current !== "") await syncHistory(currentRef.current);
   };
 
   // A rename is an appended title record, so it works for any session the page

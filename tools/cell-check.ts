@@ -103,8 +103,10 @@ try {
     problems.push("neither /health nor / is served");
   }
 
-  const history = (await json(`${base}/api/history`)) as { messages?: unknown[] } | undefined;
-  if (history !== undefined) check(Array.isArray(history.messages), "history payload missing messages");
+  const history = (await json(`${base}/api/history`)) as { head?: unknown[]; items?: unknown[] } | undefined;
+  if (history !== undefined) {
+    check(Array.isArray(history.head) && Array.isArray(history.items), "history payload missing items");
+  }
 
   const sessions = (await json(`${base}/api/sessions`)) as { current?: string; sessions?: unknown[] } | undefined;
   if (sessions !== undefined) {
@@ -169,8 +171,8 @@ async function liveAcceptance(base: string): Promise<void> {
   await chat(base, `记住暗号 ${beta}。只回复 OK，不要改任何文件。`);
 
   await post(`${base}/api/sessions/select`, { id: a?.current });
-  const historyA = (await json(`${base}/api/history`)) as { messages?: Array<{ kind?: string; text?: string }> } | undefined;
-  const textA = (historyA?.messages ?? []).map((message) => message.text ?? "").join("\n");
+  const historyA = (await json(`${base}/api/history`)) as HistoryBody | undefined;
+  const textA = historyOf(historyA).map((message) => message.text ?? "").join("\n");
   check(textA.includes(alpha), "session A keeps its own message");
   check(!textA.includes(beta), "session A does not see session B");
 
@@ -186,8 +188,10 @@ async function liveAcceptance(base: string): Promise<void> {
   const began = await chatAndAbort(base, "写一个 5000 行的 Markdown 文件，越详细越好。");
   check(began, "the stream started before the abort");
   const notice = await waitFor(async () => {
-    const after = (await json(`${base}/api/history`)) as { messages?: Array<{ kind?: string; text?: string }> } | undefined;
-    return (after?.messages ?? []).find((message) => message.kind === "notice" && (message.text ?? "").includes("这一轮未完成"))?.text;
+    const after = (await json(`${base}/api/history`)) as HistoryBody | undefined;
+    return historyOf(after).find(
+      (message) => message.kind === "notice" && (message.text ?? "").includes("这一轮未完成")
+    )?.text;
   }, 15_000);
   check(notice !== undefined, `abort leaves a notice in the session${notice === undefined ? "" : `: ${notice}`}`);
   check(readFileSync(join(CELL, ".softlet", "run.log"), "utf8").includes("turn stopped"), "abort is written to run.log");
@@ -274,6 +278,13 @@ function readRun(): { state?: string; port?: number } | undefined {
   } catch {
     return undefined;
   }
+}
+
+type HistoryBody = { head?: Array<{ kind?: string; text?: string }>; items?: Array<{ kind?: string; text?: string }> };
+
+/** The transcript a history response carries: the head is always whole. */
+function historyOf(body: HistoryBody | undefined): Array<{ kind?: string; text?: string }> {
+  return [...(body?.head ?? []), ...(body?.items ?? [])];
 }
 
 async function json(url: string): Promise<Record<string, unknown> | undefined> {

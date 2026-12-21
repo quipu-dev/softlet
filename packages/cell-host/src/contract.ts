@@ -16,7 +16,7 @@ import { MAX_AUTO_RESUME } from "./turn.js";
  * Format id of the contract vocabulary. Equality only, like the manifest and
  * session formats: a breaking change to the contract shape mints a new id.
  */
-export const CONTRACT_FORMAT = "01M9WJKG030VKZ71TMHRTCJ2Z6";
+export const CONTRACT_FORMAT = "01MABAT05YV5TT2W8AG2VVHH5P";
 
 export type ContractInput = {
   id: string;
@@ -51,7 +51,7 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: "GET", path: "/api/attachment/:id", response: "image bytes" },
   { method: "POST", path: "/api/attach", request: "image bytes", response: "image" },
   { method: "GET", path: "/api/raw", request: "path", response: "file bytes" },
-  { method: "GET", path: "/api/history", request: "session?", response: "cell, session, messages, hasMore, nextCursor" },
+  { method: "GET", path: "/api/history", request: "session?, after?", response: "cell, session, head, prefix, items, cursor, hasMore, nextCursor" },
   { method: "GET", path: "/api/sessions", response: "current, sessions" },
   { method: "POST", path: "/api/sessions", request: "title?", response: "current" },
   { method: "POST", path: "/api/sessions/delete", request: "id", response: "ok" },
@@ -67,6 +67,7 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: "POST", path: "/api/stop", request: "session?", response: "ok, session, turnId" },
   { method: "GET", path: "/api/ui", response: "revision, generation, entry?, css, vendor?" },
   { method: "GET", path: "/api/events", response: "text/event-stream of ready, update, keepalive" },
+  { method: "GET", path: "/api/session/stream", request: "session?, after?", response: "text/event-stream: one sync frame, then chat events; ends with the turn" },
   { method: "GET", path: "/api/generations", response: "current, revision, bootId, events, memory, generations" },
   { method: "POST", path: "/api/apply", response: "ok, revision, log, generation?, reloaded?, unchanged?, tools?, addedTools?, removedTools?, generations?, handoff?" },
   { method: "POST", path: "/api/rollback", request: "generation?", response: "same as apply plus rolledBackTo?" },
@@ -74,6 +75,7 @@ const ENDPOINTS: readonly Endpoint[] = [
 ];
 
 const EVENTS: readonly EventDescription[] = [
+  { type: "sync", fields: ["cell", "session", "running", "head", "prefix", "items", "cursor"] },
   { type: "text", fields: ["text"] },
   { type: "thinking", fields: ["text"] },
   { type: "tool", fields: ["phase", "toolCallId?", "name", "arguments | text | ok, preview, image?, sourcePath?"] },
@@ -98,7 +100,7 @@ export type Contract = {
   };
   endpoints: readonly Endpoint[];
   events: readonly EventDescription[];
-  history: { cursor: "none"; hasMore: "boolean"; nextCursor: "string | null" };
+  history: { cursor: "seq"; hasMore: "boolean"; nextCursor: "string | null" };
   limits: typeof CELL_LIMITS & { requestBodyBytes: number; imageBytes: number };
   errors: readonly number[];
 };
@@ -121,7 +123,7 @@ export function buildContract(input: ContractInput): Contract {
     },
     endpoints: ENDPOINTS,
     events: EVENTS,
-    history: { cursor: "none", hasMore: "boolean", nextCursor: "string | null" },
+    history: { cursor: "seq", hasMore: "boolean", nextCursor: "string | null" },
     limits: {
       ...CELL_LIMITS,
       requestBodyBytes: 1_000_000,
