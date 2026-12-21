@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { SessionRecord } from "@softlet/session";
-import { historyItems } from "./history.js";
+import { historyDelta, historyItems, type HistoryDelta, type HistoryItem } from "./history.js";
 
 function record(type: string, data: Record<string, unknown>, seq: number, time = 1000 + seq): SessionRecord {
   return { type, seq, time, data };
@@ -367,5 +367,121 @@ describe("history projection", () => {
     ]);
     const tools = items.filter((item) => item.kind === "tool");
     expect(tools.map((tool) => tool.toolCallId)).toEqual(["call_00_a", "action-2", "call_00_a", "action-2"]);
+  });
+});
+
+/**
+ * What the page does with a delta: keep the body it already has up to the
+ * server's prefix, replace everything after it, and take the head whole.
+ */
+function merge(previous: HistoryItem[], previousHeadLength: number, delta: HistoryDelta): HistoryItem[] {
+  return [...delta.head, ...previous.slice(previousHeadLength).slice(0, delta.prefix), ...delta.items];
+}
+
+describe("history delta", () => {
+  const firstTurn: SessionRecord[] = [
+    record("turn/start", { turnId: "t1" }, 1),
+    record("turn/user", { text: "改页脚" }, 2),
+    record("tool/call", { toolCallId: "a1", name: "read", arguments: { path: "a" } }, 3),
+    record("tool/result", { toolCallId: "a1", name: "read", ok: true, preview: "x" }, 4),
+    record("message/tool", { toolCallId: "c1", name: "read", text: "x" }, 5),
+    record("message/assistant", { text: "改好了" }, 6),
+    record("turn/end", { turnId: "t1", status: "done" }, 7)
+  ];
+
+  it("returns the whole body when no cursor is given", () => {
+    const delta = historyDelta(firstTurn);
+    expect(delta.prefix).toBe(0);
+    expect(delta.head).toEqual([]);
+    expect(delta.items).toEqual(historyItems(firstTurn));
+    expect(delta.cursor).toBe(7);
+  });
+
+  it("reuses everything up to a completed turn and sends only the tail", () => {
+    const records: SessionRecord[] = [
+      ...firstTurn,
+      record("turn/start", { turnId: "t2" }, 8),
+      record("turn/user", { text: "再改标题" }, 9),
+      record("message/assistant", { text: "改好了" }, 10),
+      record("turn/end", { turnId: "t2", status: "done" }, 11)
+    ];
+    const before = historyDelta(records.slice(0, 7));
+    const delta = historyDelta(records, before.cursor);
+    expect(delta.prefix).toBe(before.items.length);
+    expect(delta.items.length).toBeGreaterThan(0);
+    expect(merge([...before.head, ...before.items], before.head.length, delta)).toEqual(historyItems(records));
+  });
+
+  it("stops at the last completed turn when the cursor is mid-turn", () => {
+    const records: SessionRecord[] = [
+      ...firstTurn,
+      record("turn/start", { turnId: "t2" }, 8),
+      record("turn/user", { text: "再改标题" }, 9),
+      record("assistant/partial", { draftId: "r:0", text: "先看", thinking: "想" }, 10)
+    ];
+    const before = historyDelta(records.slice(0, 7));
+    const delta = historyDelta(records, before.cursor);
+    expect(delta.prefix).toBe(before.items.length);
+    expect(delta.cursor).toBe(10);
+    expect(merge([...before.head, ...before.items], before.head.length, delta)).toEqual(historyItems(records));
+  });
+
+  it("replaces the whole body when no turn has completed yet", () => {
+    const records: SessionRecord[] = [
+      record("turn/start", { turnId: "t1" }, 1),
+      record("turn/user", { text: "嗨" }, 2)
+    ];
+    const delta = historyDelta(records, 2);
+    expect(delta.prefix).toBe(0);
+    expect(delta.items).toEqual(historyItems(records));
+  });
+
+  it("does not reuse a boundary where a result is still waiting for its message", () => {
+    // The `message/tool` after the boundary names the earlier result, so the
+    // row before the boundary can still change: nothing before it is final.
+    const records: SessionRecord[] = [
+      record("turn/start", { turnId: "t1" }, 1),
+      record("turn/user", { text: "跑一下" }, 2),
+      record("tool/call", { name: "shell", arguments: { command: "ls" } }, 3),
+      record("tool/result", { name: "shell", ok: true, preview: "a" }, 4),
+      record("turn/end", { turnId: "t1", status: "done" }, 5),
+      record("message/tool", { toolCallId: "c1", name: "shell", text: "a" }, 6)
+    ];
+    const delta = historyDelta(records, 5);
+    expect(delta.prefix).toBe(0);
+    expect(delta.items).toEqual(historyItems(records));
+  });
+
+  it("keeps the prompt in the head, so a new snapshot never shifts the prefix", () => {
+    const records: SessionRecord[] = [
+      ...firstTurn,
+      record("session/prompt", { text: "元规则", hash: "sha256:x" }, 8),
+      record("turn/start", { turnId: "t2" }, 9),
+      record("turn/user", { text: "下一轮" }, 10)
+    ];
+    const before = historyDelta(records.slice(0, 7));
+    expect(before.head).toEqual([]);
+    const delta = historyDelta(records, before.cursor);
+    expect(delta.head).toHaveLength(1);
+    expect(delta.head[0]).toMatchObject({ block: "system_prompt", text: "元规则" });
+    expect(delta.prefix).toBe(before.items.length);
+    expect(merge([...before.head, ...before.items], before.head.length, delta)).toEqual(historyItems(records));
+  });
+
+  it("keeps a steering sentence placed at a later request in the tail", () => {
+    const records: SessionRecord[] = [
+      ...firstTurn,
+      record("turn/start", { turnId: "t2" }, 8),
+      record("turn/user", { text: "下一轮" }, 9),
+      record("message/user", { text: "顺便", steer: true, turnId: "t2" }, 10),
+      record("turn/request", { turnId: "t2", seqs: [10] }, 11),
+      record("turn/end", { turnId: "t2", status: "done" }, 12)
+    ];
+    const before = historyDelta(records.slice(0, 7));
+    const delta = historyDelta(records, before.cursor);
+    expect(delta.prefix).toBe(before.items.length);
+    expect(merge([...before.head, ...before.items], before.head.length, delta)).toEqual(historyItems(records));
+    const steered = delta.items.find((item) => item.kind === "user" && item.steered === true);
+    expect(steered).toMatchObject({ text: "顺便", read: true });
   });
 });
