@@ -156,8 +156,11 @@ SSE 事件、游标、限制与错误码（`format` 是契约格式 id；它属�
   `contextWindow` 是声明式的（未声明就不给占用率）。冻结的元规则只作为会话里的 `session/prompt` 记录存在，
   不经接口回报（ADR-AR9DRZFD）；解析与回退规则见「本地配置」。
 - **会话与聊天**：`/api/chat` 走 SSE，缺省落到当前 session；同一 session 已有回合时 409（这时想说话用
-  `/api/steer`），不同 session 可以同时运行。`/api/history` 当前始终返回完整日志，不静默截断（游标字段
-  保留只为将来）。`/api/sessions/*` 选择、新建、删除、改名、续跑的是记忆，不是软件状态。
+  `/api/steer`），不同 session 可以同时运行。`/api/history` 不静默截断：不带 `after` 返回整份日志
+  （`head` + 全部 body），带 `after=<seq>` 只返回调用方已有前缀之后的尾段，前缀只切在已完成的 `turn/end`
+  上，`cursor` 是这次覆盖到的最后一条记录（ADR-EAF57BB7）。`/api/session/stream` 让不是
+  发送者的页面跟着跑：先一帧 `sync`（同 `history` 形状 + `running`），再发与 `/api/chat` 相同的事件，回合
+  结束即关流。`/api/sessions/*` 选择、新建、删除、改名、续跑的是记忆，不是软件状态。
 - **插话与停止**：`/api/steer` 不打断正在发出的请求、不新开回合：消息立即写进日志（带 `steer` 标记），
   在模型下一次请求前按到达顺序送达，包在 `<softlet:interjection>` 块里；该 session 没有回合在跑时 409。
   `/api/stop` 与 `/api/sessions/resume` 都以 session 为单位，没有可停/可续跑的回合或已有回合在跑时 409；
@@ -176,7 +179,8 @@ SSE 事件、游标、限制与错误码（`format` 是契约格式 id；它属�
 - 任意业务 API。
 
 **回合归宿主，不归连接**：页面关掉、刷新、换标签都不会中断正在跑的回合；宿主把流式正文按固定节流
-（见 `runner.ts`）追加成 `assistant/partial` 草稿，页面重开后靠 `/health.runningSessions` 轮询续看。
+（见 `runner.ts`）追加成 `assistant/partial` 草稿，页面重开或 `apply` 交接后靠 `/api/session/stream` 接流续看
+（断线按 `cursor` 重新 attach，`sync` 帧是权威快照），不轮询整段历史。
 一个宿主进程里，每个 session 最多一个活动回合；不同 session 各自独立，不共享全局 `busy`。
 
 **回合有生命周期**：`turn/start` 开启，`message/*`、`tool/*`、`assistant/partial` 归它，`turn/end`
