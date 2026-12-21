@@ -4,6 +4,8 @@ import { isJobRunning, jobCounts, jobDetail, jobLabel, jobStatusLabel, sortJobs 
 
 /** How often an expanded, running job re-reads its tail. */
 const OUTPUT_POLL_MS = 900;
+/** How much output one expanded row keeps on screen; older text is dropped. */
+const OUTPUT_TEXT_LIMIT = 64 * 1024;
 
 type Output = { id: string; text: string; bytes: number; truncated: boolean };
 
@@ -84,10 +86,29 @@ export function Jobs(props: {
     }
     let alive = true;
     let timer: number | undefined;
+    /** Where the next read starts; `undefined` until the tail was read once. */
+    let at: number | undefined;
+    let text = "";
+    let truncated = false;
     const load = async (): Promise<void> => {
-      const body = await props.onJobOutput(expanded).catch(() => undefined);
+      const body = await props.onJobOutput(expanded, at).catch(() => undefined);
       if (!alive || body === undefined) return;
-      setOutput({ id: expanded, text: body.text, bytes: body.bytes, truncated: body.truncated });
+      if (at === undefined || body.bytes < at) {
+        // First look, or the log was replaced under us: take the tail whole.
+        text = body.text;
+        truncated = body.truncated;
+      } else {
+        // Only what was written since the last read crosses the wire; a log
+        // nobody appended to costs one empty answer.
+        if (body.next === at) return;
+        text += body.text;
+        if (text.length > OUTPUT_TEXT_LIMIT) {
+          text = text.slice(text.length - OUTPUT_TEXT_LIMIT);
+          truncated = true;
+        }
+      }
+      at = body.next;
+      setOutput({ id: expanded, text, bytes: body.bytes, truncated });
     };
     void load();
     if (expandedRunning) timer = window.setInterval(() => void load(), OUTPUT_POLL_MS);
