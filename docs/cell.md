@@ -84,7 +84,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
   `../../dist/*`，Node 因此加载产物而不是源码。两种链接都在 cell 内，复制后都能用。
 - 构建输入（源文件集合、内容/时间戳、根 tsconfig 等）变化或产物缺失即重建；`--build-only` 在输入未变时直接成功退出。构建按包输入摘要（包内文件 + 工作区依赖闭包）复用未变的包，构建失败保留 stage 与 `tsbuildinfo`，错误进入 `.softlet/run.log`，进程以非零码退出。
 - 产物只有一个来源（根 `dist/`）；`package.json#scripts.build` 只是 `start.js --build-only` 的别名。
-- 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物，产物与当前生成逐字节相同则返回 `unchanged` 且不换代码；有变化时把 `dist/` 硬链接成新的不可变快照 `.softlet/generations/<n>/`，在写缓冲的共享状态视图上创建新生成并自检，成功后一次性提交并交换——路由、工具、runner、kernel、planner 与静态页面产物全部热替换，进程与端口不变，revision 加一。只有调用 `apply` 的那个回合被交接（旧生成以 `reload` 结束该步，执役的新生成用新代码继续同一回合，模型上下文只多出 apply 的工具结果）；其它回合留在旧生成里跑完，旧生成在没有请求与回合持有时退役，最近几代保留供 `POST /api/rollback` 使用（保留窗口见 `main.ts` 的 `KEEP_RETIRED`）。会话、收件箱与后台任务存活。页面通过启动层的 `/api/events` 得知变化：默认提示「更新」后原地换新（不整页刷新，切换原子），设置页可改为自动（流式回合结束后应用）；只有新进程才提示刷新。**没有文件监听**——构建失败、新生成导入失败、`createHost` 中途失败或自检失败时旧生成与共享状态保持不变，错误作为工具结果回到模型上下文。启动层 `main.ts` 是唯一不可热换的部分：产物里的 `main.js` 与运行中启动层不同时 `apply` 返回 `bootChanged:true` 并写明要换进程才生效，换进程用用户端点 `POST /api/restart`（不是模型工具；打断所有会话，不自动续跑）。生成登记、回收、回滚、用户重启与页面更新的细节见 [`docs/hot-reload.md`](hot-reload.md)。
+- 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物，产物与当前生成逐字节相同则返回 `unchanged` 且不换代码；有变化时把 `dist/` 硬链接成新的不可变快照 `.softlet/generations/<n>/`，在写缓冲的共享状态视图上创建新生成并自检，成功后一次性提交并交换——路由、工具、runner、kernel、planner 与静态页面产物全部热替换，进程与端口不变，revision 加一。只有调用 `apply` 的那个回合被交接（旧生成以 `reload` 结束该步，执役的新生成用新代码继续同一回合，模型上下文只多出 apply 的工具结果）；其它回合留在旧生成里跑完，旧生成在没有请求与回合持有时退役，最近几代快照仅作调试保留（保留窗口见 `main.ts` 的 `KEEP_RETIRED`）。会话、收件箱与后台任务存活。页面通过启动层的 `/api/events` 得知变化：默认提示「更新」后原地换新（不整页刷新，切换原子），设置页可改为自动（流式回合结束后应用）；只有新进程才提示刷新。**没有文件监听**——构建失败、新生成导入失败、`createHost` 中途失败或自检失败时旧生成与共享状态保持不变，错误作为工具结果回到模型上下文。启动层 `main.ts` 是唯一不可热换的部分：产物里的 `main.js` 与运行中启动层不同时 `apply` 返回 `bootChanged:true` 并写明要换进程才生效，换进程用用户端点 `POST /api/restart`（不是模型工具；打断所有会话，不自动续跑）。生成登记、回收、用户重启与页面更新的细节见 [`docs/hot-reload.md`](hot-reload.md)。
 
 ## 提示词与上下文块
 
@@ -118,15 +118,12 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 `allowedTools` 与 `<tool_catalog>` 块都从它派生。文案在同文件的 `TOOL_PROMPTS`，测试比对
 注册表与清单、清单与文案，三者不会各自漂移。
 
-作用域与用法要点在 `<tool_catalog>` 块里（源自 `TOOL_PROMPTS`），本节不重复。几条词表之外的约束：
+作用域与用法要点在 `<tool_catalog>` 块里（源自 `TOOL_PROMPTS`），本节不重复。跨工具边界与深层机制在
+能力条目里，按需阅读：
 
-- 工具作用域是整个 cell 根目录——`packages/`、`agent.json`、`start.js` 都能读写；相对路径从 cell 根算起，
-  绝对路径原样使用，所以一个 cell 可以直接读写另一个 cell 的源码（修复坏掉的细胞）。
-- `shell` 从第一个字节起就是后台任务，只是在前台预算内时不进名册；上限与预算由 `CELL_LIMITS`
-  经 `/api/contract.limits` 发布。回合被停止时未提升的命令连同整个进程组一起结束。
-- `job` 的操作都按 id 在宿主级名册上做，完整日志在 `.softlet/jobs/`；任务归宿主，跨回合存在，
-  热替换不结束它，只有宿主进程退出时结束。
-- `shell` 和 `job` 都在 cell 根目录执行，边界是 OS 权限：它们可以 `cd ..`、联网、删文件夹。
+- 文件工具的路径、文本/图片处理与大小边界见 [`catalog/files.md`](../catalog/files.md)。
+- 命令执行、前台转后台与进程组见 [`catalog/shell.md`](../catalog/shell.md)；后台任务名册与生命周期见
+  [`catalog/jobs.md`](../catalog/jobs.md)。`CELL_LIMITS` 仍由 `/api/contract.limits` 发布。
 
 图片（png/jpeg/gif/webp）在准入时规范化（旋转、缩放、剥元数据、重编码，阈值与编码器见
 `attachments.ts`）。规范化后的字节存进 `data/attachments/v1/<sha256>`（内容寻址、只写一次、永不改写），
@@ -173,7 +170,7 @@ SSE 事件、游标、限制与错误码（`format` 是契约格式 id；它属�
   转后台的预算）；`/api/attach` 与 `/api/attachment/<id>` 是内容寻址的不可变附件（同一 id 的字节永不改变，
   可长期缓存）；`/api/raw` 只返回 cell 根目录内的普通文件。
 - **生成与进程**：`/api/apply` 重建并热替换正在服务的生成，构建串行排队、运行中的回合被交接给新生成继续；
-  `/api/rollback` 回到保留的上一代；`/api/events` 只推变化通知，页面靠它或 `/health.revision` 判断要不要
+  `/api/events` 只推变化通知，页面靠它或 `/health.revision` 判断要不要
   更新；`/api/restart` 是用户端点，让启动器换一个新进程（退出码 75），不带参数，打断所有会话且不自动续跑。
   细节见 [`docs/hot-reload.md`](hot-reload.md)。
 - 任意业务 API。

@@ -60,7 +60,7 @@ const SOFTLET = join(CELL_ROOT, ".softlet");
 const GENERATIONS = join(SOFTLET, "generations");
 const CONFIG_FILE = join(CELL_ROOT, "config.json");
 const RUN_FILE = join(SOFTLET, "run.json");
-/** How many retired snapshots stay on disk for rollback and debugging. */
+/** How many retired snapshots stay on disk for debugging. */
 const KEEP_RETIRED = 4;
 const BUILD_TIMEOUT_MS = 180_000;
 /** How long the build output kept for a result may be. */
@@ -813,29 +813,6 @@ function applyBuild(): Promise<ApplyResult> {
   return enqueueSwap(buildAndSwap);
 }
 
-async function rollbackGeneration(sequence?: number): Promise<ApplyResult> {
-  const candidates = [...generations.values()]
-    .filter((generation) => generation.status !== "serving" && existsSync(join(generation.dir, "cell-host", "host.js")))
-    .sort((left, right) => right.sequence - left.sequence);
-  const target = sequence === undefined ? candidates[0] : generations.get(sequence);
-  if (target === undefined || target.status === "serving" || !existsSync(join(target.dir, "cell-host", "host.js"))) {
-    return {
-      ok: false,
-      revision: shared.revision,
-      log: "rollback: no retained generation matches",
-      generations: retainedCount()
-    };
-  }
-  const sourceDir = target.dir;
-  const sourceSequence = target.sequence;
-  const digest = target.digest;
-  return enqueueSwap(() =>
-    swapIn((targetDir) => linkTree(sourceDir, targetDir), digest, `[rollback] generation ${sourceSequence} restored`, {
-      rolledBackTo: sourceSequence
-    })
-  );
-}
-
 async function rebindPort(port: number): Promise<number> {
   if (port === actualPort) return actualPort;
   const next = await startServer(port);
@@ -862,7 +839,6 @@ const bootApi: BootApi = {
   actualPort: () => actualPort,
   bootId,
   generations: () => generationInfos(),
-  rollback: (sequence?: number) => rollbackGeneration(sequence),
   markIdle: () => maybeRetire(),
   events: true
 };

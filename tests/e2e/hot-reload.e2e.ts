@@ -116,11 +116,6 @@ export function createHost(shared, boot) {
       if (url.pathname === "/generations") {
         return send(res, 200, { generations: boot.generations?.() ?? [] });
       }
-      if (url.pathname === "/rollback") {
-        const raw = url.searchParams.get("generation");
-        const result = await boot.rollback?.(raw === null ? undefined : Number(raw));
-        return send(res, result?.ok === true ? 200 : 409, result ?? { ok: false });
-      }
       if (url.pathname === "/start-turn") {
         const controller = new AbortController();
         shared.turns.set("s1", { controller, turnId: "t1", startedAt: Date.now(), generation: shared.generation });
@@ -367,7 +362,7 @@ describe("hot replacement", () => {
     expect(output).toContain("hot-reloaded generation");
   });
 
-  it("keeps an unchanged build, pushes updates from the boot layer, retires and rolls back", async () => {
+  it("keeps an unchanged build, pushes updates from the boot layer and retires the old generation", async () => {
     const port = await freePort();
     const cell = makeCell(port);
     const child = spawn(process.execPath, ["start.js"], {
@@ -388,7 +383,6 @@ describe("hot replacement", () => {
       generation?: number;
       reloaded?: boolean;
       unchanged?: boolean;
-      rolledBackTo?: number;
     };
 
     // An apply whose artifacts did not change swaps nothing.
@@ -432,19 +426,6 @@ describe("hot replacement", () => {
       return old?.status === "retired" ? body : undefined;
     });
     expect(retired.generations.filter((generation) => generation.status === "serving")).toHaveLength(1);
-
-    // Another build replaces the serving generation; rollback restores the
-    // retained one through a fresh snapshot (its module URLs are new).
-    writeFileSync(join(cell, "packages", "cell-host", "host.mjs"), hostSource("v3"));
-    const third = await getJson<ApplyBody>(`${base}/api/apply`, { method: "POST" });
-    expect(third).toMatchObject({ ok: true, reloaded: true, revision: 2 });
-    expect((await getJson<{ version: string }>(`${base}/health`)).version).toBe("v3");
-    const back = await getJson<ApplyBody>(`${base}/rollback`);
-    expect(back).toMatchObject({ ok: true, reloaded: true, revision: 3, rolledBackTo: second.generation });
-    expect((await getJson<{ version: string }>(`${base}/health`)).version).toBe("v2");
-    const oldest = await getJson<ApplyBody>(`${base}/rollback?generation=1`);
-    expect(oldest).toMatchObject({ ok: true, reloaded: true, revision: 4, rolledBackTo: 1 });
-    expect((await getJson<{ version: string }>(`${base}/health`)).version).toBe("v1");
 
     streamAbort.abort();
     await pump;

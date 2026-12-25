@@ -76,6 +76,7 @@ import { createAttachmentStore } from "./attachments.js";
 import { checkRequest } from "./request-guard.js";
 import {
   GENERATION_PROTOCOL,
+  restartSuggested,
   type ActiveTurn,
   type ApplyResult,
   type BootApi,
@@ -1514,32 +1515,17 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     // A generation under an older boot layer reports only itself.
     const list = boot.generations?.();
     const memory = process.memoryUsage();
-    const old = (list ?? []).filter((generation) => generation.status !== "serving").length;
     send(res, 200, {
       current: shared.generation,
       revision: shared.revision,
       bootId: boot.bootId,
       events: boot.events === true ? "boot" : "generation",
       memory: { rss: memory.rss, heapUsed: memory.heapUsed },
-      // Loaded module graphs cannot be unloaded; when enough old generations
-      // are retained, a process restart is the only way to reclaim them.
-      restartSuggested: old >= 8,
+      // Loaded module graphs cannot be unloaded; after enough generations have
+      // been loaded, a process restart is the only way to reclaim them.
+      restartSuggested: restartSuggested(shared.generation),
       generations: list ?? []
     });
-    return;
-  }
-
-  if (req.method === "POST" && url.pathname === "/api/rollback") {
-    // Re-activate a retained generation's snapshot as a fresh generation. No
-    // turn is interrupted: running turns finish in the generation they run in.
-    if (boot.rollback === undefined) throw new HttpError(501, "rollback_unavailable");
-    const body = await readJson(req);
-    const raw = body?.generation;
-    if (raw !== undefined && (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1)) {
-      throw new HttpError(400, "invalid_generation");
-    }
-    const result = await boot.rollback(raw as number | undefined);
-    send(res, result.ok ? 200 : 409, result);
     return;
   }
 

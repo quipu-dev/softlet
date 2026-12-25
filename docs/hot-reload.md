@@ -1,8 +1,7 @@
 # 热替换与热更新
 
 这个 cell 的设计目标是：模型调一次 `apply`，然后**进程不退出、端口不变**，路由、工具、
-runner、kernel、planner 和页面产物全部换新。换代码只有 `apply`（以及把保留快照重新激活的
-`POST /api/rollback`）；没有 `restart` 工具。进程换代只有用户端点 `POST /api/restart`，
+runner、kernel、planner 和页面产物全部换新。换代码只有 `apply`；没有 `restart` 工具。进程换代只有用户端点 `POST /api/restart`，
 它打断所有会话且不自动续跑（见下文「用户重启」）。
 页面更新默认由读者触发：`apply` 只在**产物真的变了**时让 revision 加一，浮层提示「更新」，
 点一下就地换新；设置页可改为自动（等流式回合结束后应用）。只有新进程才提示整页刷新。
@@ -27,11 +26,11 @@ runner、kernel、planner 和页面产物全部换新。换代码只有 `apply`�
 
 - **登记**：启动层为每次成功加载的生成记录序号、快照、摘要、工具表、耗时与请求计数（字段见
   `/api/contract` 与 `main.ts`）。`/api/generations` 返回登记表（含已退役的保留代）、当前执役序号、
-  `bootId`、`revision`、进程内存读数，以及保留旧代过多时的 `restartSuggested` 提示
+  `bootId`、`revision`、进程内存读数，以及进程累计加载代数超过阈值时的 `restartSuggested` 提示
   （已加载的旧模块图无法卸载，重启进程是唯一回收方式）。
 - **交接**：新生成接管时，旧生成进入 `retiring`；只有当前没有在处理的请求、也没有属于它的活动回合
   （`turn.generation === 序号`）时才变为 `retired`，并释放对 host 的引用。
-- **回收**：只有 `retired` 的快照才会被清理；保留窗口内的代留下来供 `POST /api/rollback` 使用
+- **回收**：只有 `retired` 的快照才会被清理；保留窗口内的代留下来供调试查看
   （窗口大小见 `main.ts` 的 `KEEP_RETIRED`）。
   被取代的代仍留在 Node 的 ESM 模块表里（内存随 apply 次数增长，`/api/generations` 可观察），
   长期运行的进程由外部重新拉起以回收。
@@ -71,12 +70,6 @@ runner、kernel、planner 和页面产物全部换新。换代码只有 `apply`�
 - `blocks.ts` 对比工具名集合，在下一次请求前追加 `<softlet:update kind="tool_catalog">`，写明新增/移除；
   会话里工具目录块的摘要因此与请求里的 schema 一致。
 - 旧生成里尚未结束的步骤仍用旧快照，这是有意为之：一次模型请求的工具集合在一个 step 内不漂移。
-
-## 回滚
-
-`POST /api/rollback {generation?}`：默认把最新的非执役保留代、或指定的保留代，重新硬链接成一个**新序号**
-的快照目录再加载（新 URL 绕过 ESM 缓存，模块实例是新的）。与 `apply` 共用串行队列，`revision` 加一并推送
-`update`，不打断任何活动回合。旧启动层没有这个能力时返回 501。
 
 ## 其他热更新
 
@@ -143,6 +136,6 @@ runner、kernel、planner 和页面产物全部换新。换代码只有 `apply`�
 ## 验证
 
 - `pnpm test packages/cell-host/src/turn.test.ts packages/cell-host/src/resume-notice.test.ts packages/cell-host/src/contract.test.ts packages/cell-host/src/conversation.test.ts`：续跑计数、交接通知、静默 notice 与契约事实。
-- `pnpm test:e2e tests/e2e/hot-reload.e2e.ts tests/e2e/hot-reload-turn.e2e.ts`：真实启动层上的热换、无变化短路、失败回滚（含 `createHost` 中途失败不污染共享状态）、生成登记/回收、启动层 SSE 推送、回滚、交接、端口热切换与 `bootChanged`。
+- `pnpm test:e2e tests/e2e/hot-reload.e2e.ts tests/e2e/hot-reload-turn.e2e.ts`：真实启动层上的热换、无变化短路、失败保留旧代（含 `createHost` 中途失败不污染共享状态）、生成登记/回收、启动层 SSE 推送、交接、端口热切换与 `bootChanged`。
 - `pnpm test:e2e tests/e2e/restart.e2e.ts`：`POST /api/restart` 无参数、`prepareRestart()` 收尾、退出 75 后启动器同端口起新进程与启动循环上限。
 - `pnpm probe` / `pnpm probe --ui`：真实 cell 的 apply 与页面刷新提示。

@@ -326,8 +326,7 @@ writeFileSync(join(cell, "dist", "cell-host", "build-marker.txt"), String(next))
     expect(records.some((record) => record.type === "turn/end" && record.data.status === "done")).toBe(true);
     expect(output).toContain("hot-reloaded generation");
 
-    // The replaced generation is retired once nothing holds it, and a
-    // retained snapshot can be restored as a fresh generation.
+    // The replaced generation is retired once nothing holds it.
     type GenerationsBody = {
       current: number;
       revision: number;
@@ -352,18 +351,5 @@ writeFileSync(join(cell, "dist", "cell-host", "build-marker.txt"), String(next))
       [2, "serving"]
     ]);
     expect(generations.memory.rss).toBeGreaterThan(0);
-
-    const rolled = await fetch(`${base}/api/rollback`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ generation: 1 })
-    });
-    expect(rolled.status).toBe(200);
-    const rolledBody = (await rolled.json()) as { ok: boolean; reloaded: boolean; generation: number; rolledBackTo: number; revision: number };
-    expect(rolledBody).toMatchObject({ ok: true, reloaded: true, generation: 3, rolledBackTo: 1, revision: 2 });
-    const afterRollback = (await (await fetch(`${base}/health`)).json()) as { pid: number; revision: number; generation: number };
-    expect(afterRollback.pid).toBe(health.pid);
-    expect(afterRollback.revision).toBe(2);
-    expect(afterRollback.generation).toBe(3);
   });
 });

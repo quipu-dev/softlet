@@ -17,6 +17,14 @@ import type { IncomingMessage, ServerResponse } from "node:http";
  */
 export const GENERATION_PROTOCOL = 1;
 
+/** After this many generations loaded by one process, a restart is worth suggesting. */
+export const RESTART_SUGGESTED_AFTER = 8;
+
+/** A restart is the only way to unload module graphs; this is the advisory threshold. */
+export function restartSuggested(generation: number): boolean {
+  return generation > RESTART_SUGGESTED_AFTER;
+}
+
 export type ApplyResult = {
   ok: boolean;
   revision: number;
@@ -27,8 +35,6 @@ export type ApplyResult = {
   reloaded?: boolean;
   /** True when the build produced no artifact change; nothing was swapped. */
   unchanged?: boolean;
-  /** The retained generation a rollback restored, when the swap was a rollback. */
-  rolledBackTo?: number;
   /** True when the built boot layer differs from the one this process started with. */
   bootChanged?: boolean;
   /** The tools the new generation offers; present when reloaded or unchanged. */
@@ -37,7 +43,7 @@ export type ApplyResult = {
   addedTools?: string[];
   /** Tools the reload removed from the model's request schemas. */
   removedTools?: string[];
-  /** How many generation records the boot layer still holds (including retired ones kept for rollback). */
+  /** How many generation records the boot layer still holds (including retained ones kept for debugging). */
   generations?: number;
   /** The turn this apply handed to the new generation; its old runner stops at the step boundary. */
   handoff?: { session: string; turnId: string };
@@ -143,8 +149,6 @@ export type BootApi = {
   readonly bootId: string;
   /** Every generation this process knows, serving or not. Older boot layers lack it. */
   generations?: () => GenerationInfo[];
-  /** Re-activate a retained generation's snapshot as a fresh generation. Serialized with apply. */
-  rollback?: (sequence?: number) => Promise<ApplyResult>;
   /** Tell the boot layer a turn may have finished, so retiring generations can be released. */
   markIdle?: () => void;
   /** True when the boot layer itself serves `/api/events` (so generations do not hold streams). */

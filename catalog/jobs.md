@@ -6,11 +6,12 @@ description: 宿主级后台任务：长命令不阻塞回合，可跨回合等�
 
 入口：`packages/cell-host/src/jobs.ts`；工具 `job`；浮层的「任务」tab 看输出与停止。
 
-- `shell` 在前台预算内等待（`CELL_LIMITS.shellForegroundSeconds`），没结束就转后台并返回 `jobId`。
+- `shell` 的前台预算、转后台与进程组语义见 `catalog/shell.md`。
 - `job start` 返回 id，可带一个短 `label`；没有 label 时任务行从命令里派生。
 - `job start` / `job list` / `job read` / `job wait` / `job stop` 按 id 操作。
 - 任务行第一行是标签（或派生标签），完整命令在第二行（与标签相同时不重复），展开后还有命令、任务 id 与日志。
-- 名册是全宿主的；任务来自别的会话时，行上标出来源会话。
+- 页面名册是全宿主的；任务来自别的会话时，行上标出来源会话。模型的 `job list/read/wait/stop` 只认本会话
+  的任务，跨会话 id 返回 `unknown_job`。
 - 完整日志在 `.softlet/jobs/`；任务归宿主，跨回合存在，热替换不结束它，宿主进程退出时结束。
 - 模型要结果用 `job wait`，不要 `sleep` 轮询。
 

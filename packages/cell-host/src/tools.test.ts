@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { CELL_TOOL_NAMES, createCellTools } from "./tools.js";
+import { CELL_LIMITS, CELL_TOOL_NAMES, createCellTools } from "./tools.js";
 import { JobService } from "./jobs.js";
 import { createAttachmentStore } from "./attachments.js";
 
@@ -289,7 +289,12 @@ describe("cell tools", () => {
     const deadline = Date.now() + 4000;
     while (!tail.includes("ready") && Date.now() < deadline) {
       await delay(50);
-      const read = (await run(tools, "job", { action: "read", id: started.id })) as { tail: string; status: string };
+      const read = (await run(tools, "job", { action: "read", id: started.id })) as {
+        tail: string;
+        status: string;
+        log: string;
+      };
+      expect(read.log).toBe(started.log);
       tail = read.tail;
     }
     expect(tail).toContain("ready");
@@ -311,10 +316,12 @@ describe("cell tools", () => {
     const promoted = (await run(tools, "shell", { command: "sleep 0.4; echo done" })) as {
       background?: boolean;
       jobId?: string;
+      log?: string;
       tail?: string;
     };
     expect(promoted.background).toBe(true);
     expect(promoted.jobId).toMatch(/^job-/);
+    expect(promoted.log).toBe(`.softlet/jobs/${promoted.jobId}.log`);
 
     const waited = (await run(tools, "job", {
       action: "wait",
@@ -343,6 +350,45 @@ describe("cell tools", () => {
     const read = (await run(nextTurn, "job", { action: "read", id: started.id })) as { status: string };
     expect(read.status).toBe("running");
     await run(nextTurn, "job", { action: "stop", id: started.id });
+  });
+
+  it("scopes background jobs to the session that started them", async () => {
+    const tools = setup();
+    const started = (await run(tools, "job", {
+      action: "start",
+      command: "sleep 0.3"
+    })) as { id: string };
+    const other = createCellTools({
+      cellRoot: root,
+      jobs,
+      sessionId: "other-session",
+      attachments: createAttachmentStore(join(root, "data"))
+    });
+    expect((await run(other, "job", { action: "list" })) as { jobs: unknown[] }).toEqual({ jobs: [] });
+    await expect(run(other, "job", { action: "read", id: started.id })).rejects.toThrow("unknown_job");
+    await expect(run(other, "job", { action: "stop", id: started.id })).rejects.toThrow("unknown_job");
+    await run(tools, "job", { action: "stop", id: started.id });
+  });
+
+  it("reports the file-size cap when write or edit would exceed it", async () => {
+    const tools = setup();
+    await expect(
+      run(tools, "write", { path: "big.txt", content: "x".repeat(CELL_LIMITS.writeBytes + 1) })
+    ).rejects.toThrow(`max ${CELL_LIMITS.writeBytes}`);
+    writeFileSync(join(root, "packages", "probe", "big.txt"), `b${"a".repeat(CELL_LIMITS.writeBytes - 1)}`);
+    await expect(
+      run(tools, "edit", { path: "packages/probe/big.txt", oldString: "b", newString: "bb" })
+    ).rejects.toThrow(`max ${CELL_LIMITS.writeBytes}`);
+  });
+
+  it("rejects text tools on binary files", async () => {
+    const tools = setup();
+    writeFileSync(join(root, "packages", "probe", "binary.bin"), Buffer.from([0xff, 0xfe, 0x41, 0x00]));
+    writeFileSync(join(root, "packages", "probe", "nul.txt"), Buffer.from("a\u0000b"));
+    for (const path of ["packages/probe/binary.bin", "packages/probe/nul.txt"]) {
+      await expect(run(tools, "read", { path })).rejects.toThrow("not_text");
+      await expect(run(tools, "edit", { path, oldString: "a", newString: "b" })).rejects.toThrow("not_text");
+    }
   });
 
   it("reports a running job when wait hits its own deadline", async () => {
