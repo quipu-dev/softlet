@@ -1002,7 +1002,7 @@
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 4px 10px;
+  padding: 2px 10px;
   border: 0;
   background: transparent;
   color: var(--muted);
@@ -1100,21 +1100,26 @@
 .row-head:hover { color: var(--fg); }
 
 /* The innermost open block owns the pinned band: a row header ranks above the
-   turn header it covers. */
+   turn header it covers and spans the whole band, so a click on the pinned
+   header never falls through to the turn header behind it. */
 .row[data-open] > .row-head {
   position: sticky;
   top: 0;
   z-index: 3;
+  width: auto;
+  margin: 0 -10px;
+  padding: 2px 10px;
   background: var(--card);
 }
 
-.row-icon { flex: none; color: var(--muted); }
+.row-icon { flex: none; width: 1em; text-align: center; color: var(--muted); }
 .row-icon[data-tone="think"] { color: var(--accent); }
 .row-icon[data-status="running"] { color: var(--accent); animation: pulse 1.2s ease-in-out infinite; }
 .row-icon[data-status="ok"] { color: var(--ok); }
 .row-icon[data-status="failed"] { color: var(--warn); }
 
 .row-title { flex: none; color: var(--fg); font-weight: 400; }
+.row-sep { flex: none; color: var(--muted); }
 .row-summary {
   min-width: 0;
   flex: 1 1 auto;
@@ -1122,8 +1127,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
-  border-left: 1px solid var(--line);
-  padding-left: 6px;
 }
 .row-meta { flex: none; color: var(--muted); }
 .row-chevron { flex: none; color: var(--muted); transition: transform 120ms ease; }
@@ -1321,7 +1324,7 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 0 0 6px 24px;
+  margin: 0 0 6px 20px;
   color: var(--muted);
   font-size: 12px;
 }

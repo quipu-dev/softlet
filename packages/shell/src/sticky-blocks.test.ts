@@ -40,6 +40,27 @@ describe("pinned block headers", () => {
     expect(declarations(".turn-process")).toContain("overflow: clip");
   });
 
+  it("makes the pinned row header cover the whole band it owns", () => {
+    expect(declarations(".turn-head")).toContain("padding: 2px 10px");
+    expect(declarations(".row-head")).toContain("min-height: 24px");
+    expect(declarations(".row[data-open] > .row-head")).toEqual(
+      expect.arrayContaining(["width: auto", "margin: 0 -10px", "padding: 2px 10px"])
+    );
+    expect(declarations(".turn-rows")).toContain("padding: 4px 10px 8px");
+  });
+
+  it("holds one icon column so titles and separators line up across rows", () => {
+    expect(declarations(".row-icon")).toEqual(
+      expect.arrayContaining(["flex: none", "width: 1em", "text-align: center"])
+    );
+  });
+
+  it("joins title and summary with a dot, without a column rule to misalign", () => {
+    expect(declarations(".row-sep")).toEqual(expect.arrayContaining(["flex: none", "color: var(--muted)"]));
+    expect(declarations(".row-summary").some((line) => line.startsWith("border-left"))).toBe(false);
+    expect(declarations(".row-background")).toContain("margin: 0 0 6px 20px");
+  });
+
   it("leaves no inset above a pinned header for text to show through", () => {
     expect(declarations(".messages")).toContain("padding: 0 14px 14px");
     expect(declarations(".messages > :first-child")).toContain("margin-top: 14px");
