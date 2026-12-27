@@ -7,6 +7,7 @@ description: 上下文块：会话装载身份、项目约定、工具目录，�
 入口：`packages/cell-host/src/blocks.ts`（渲染与装载）、`packages/cell-host/src/conversation.ts`（投影）。
 
 - 会话首条消息装载三个块：`cell_identity`、`project_instructions`（机器级在前、细胞级在后）、`tool_catalog`。约定文件都不存在时 `project_instructions` 整个省略。
+- 机器级 `AGENTS.md` 属于运行条件，不是 cell 闭包；存在时以 `<softlet:machine path="…">` 进入 `project_instructions`，路径与正文随会话记录可见；不存在时省略。复制后的行为受机器级约定影响时，可以在会话记录里检出它的来源与内容。
 - 块写成 `message/context` 记录（块名 + 已渲染文本），投影成一条 `user` 消息，文本原样发送；标签由宿主渲染，下游不解析。
 - 标签带 `softlet:` 前缀，`<softlet:update kind="…">` 是替换形态；块边界以独占一行的开闭标签为准。
 - 同名块以最后一份为准：这句在 system 的元规则里，每个块开头也自己声明一次。

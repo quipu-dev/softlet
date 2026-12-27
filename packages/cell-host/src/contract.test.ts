@@ -61,10 +61,14 @@ describe("cell contract", () => {
       "thinking",
       "tool",
       "context",
+      "steer",
       "usage",
       "done",
       "error"
     ]);
+    expect(contract.events.find((event) => event.type === "steer")?.fields).toEqual(["seq", "text", "time?", "images?"]);
+    const apply = contract.endpoints.find((endpoint) => endpoint.method === "POST" && endpoint.path === "/api/apply");
+    expect(apply?.response).toContain("bootChanged?");
     expect(contract.history).toEqual({ cursor: "seq", hasMore: "boolean", nextCursor: "string | null" });
     expect(contract.limits).toMatchObject({
       readBytes: 50 * 1024,

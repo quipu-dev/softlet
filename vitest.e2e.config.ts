@@ -7,6 +7,12 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["tests/e2e/**/*.e2e.ts"],
-    testTimeout: 180_000
+    testTimeout: 180_000,
+    hookTimeout: 180_000,
+    env: {
+      // Spawned hosts would write and flush V8 caches while tests remove their
+      // temporary trees; the cache is not part of these contract tests.
+      NODE_DISABLE_COMPILE_CACHE: "1"
+    }
   }
 });

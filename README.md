@@ -34,7 +34,7 @@ pnpm cell:check <dir> [--live]            # 契约 + 启动（+ 真实模型回�
 pnpm cell:detach <dir>                    # 复制到别处、遮住本仓库、证明它能活
 ```
 
-副本会丢弃版本控制内部文件、`dist/`、`data/`、`.softlet/` 和 `node_modules/`，铸一个新 id、取一个新名字和一个临时端口，并初始化一个全新的 git 仓库，其初始提交是外部修复的基线。副本就是 `git clone` 会交出来的东西：在它里面运行 `pnpm install`，然后 `node start.js` 做首次构建。不记录任何谱系。`cell:check` 是完整的验收。
+副本会丢弃版本控制内部文件、`dist/`、`data/`、`.softlet/` 和 `node_modules/`，铸一个新 id、取一个新名字和一个临时端口，并初始化一个全新的 git 仓库，其初始提交是外部修复的基线。副本就是 `git clone` 会交出来的东西：在它里面运行 `pnpm install`，然后 `node start.js` 做首次构建。默认副本是可重建档，依赖由运行条件物化；`cell:detach` 携带依赖的副本是封存档。不记录任何谱系。`cell:check` 是完整的验收。
 
 ## 验证
 

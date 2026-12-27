@@ -1,6 +1,6 @@
 # 一条命令启动，主代与子代同构；依赖随 cell
 
-- 状态：已接受
+- 状态：已接受（第 3 条由 ADR-DSX5WM23 取代：依赖由 lockfile 安装；ADR-NHZX82WV 明确运行条件口径）
 - 日期：2026-12-07
 - 相关：ADR-VJ8HREXK（源码与产物）、ADR-DSX5WM23（依赖改为按 lockfile 安装，不再随 cell 复制）
 

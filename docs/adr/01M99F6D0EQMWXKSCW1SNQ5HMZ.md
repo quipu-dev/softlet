@@ -1,6 +1,6 @@
 # 复制集合是 git 的视图，不是工作树
 
-- 状态：已接受
+- 状态：已接受（嵌套的生成树由 ADR-NHZX82WV 排除）
 - 日期：2026-12-08
 - 相关：ADR-RBMYZ5G0（一条命令启动，依赖随 cell）、ADR-A8MD30AH（创建不是验收）、ADR-DSX5WM23（node_modules 的例外只留给 cell:detach）
 

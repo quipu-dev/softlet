@@ -97,7 +97,9 @@ const bootId = randomUUID();
 try {
   mkdirSync(join(SOFTLET, "cache"), { recursive: true });
   const enable = (nodeModule as { enableCompileCache?: (directory?: string) => unknown }).enableCompileCache;
-  if (typeof enable === "function") enable.call(nodeModule, join(SOFTLET, "cache", "v8"));
+  if (process.env.NODE_DISABLE_COMPILE_CACHE !== "1" && typeof enable === "function") {
+    enable.call(nodeModule, join(SOFTLET, "cache", "v8"));
+  }
 } catch {
   // a missing cache only costs time
 }

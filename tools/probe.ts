@@ -30,6 +30,9 @@ import { MANIFEST_FORMAT } from "../packages/cell-host/src/models.js";
 const ROOT = resolve(import.meta.dirname, "..");
 const args = new Set(process.argv.slice(2));
 const ui = args.has("--ui");
+// The probe owns a temporary host tree and deletes it; keep Node's on-disk
+// V8 cache out of that tree so cleanup cannot race a live cache writer.
+process.env.NODE_DISABLE_COMPILE_CACHE = "1";
 const problems: string[] = [];
 const steps: string[] = [];
 
@@ -467,7 +470,7 @@ try {
     if (created.status !== 0) throw new Error(`cell:new failed\n${created.stdout}\n${created.stderr}`);
     // A copy carries the lockfile, not `node_modules`; the UI mode needs a
     // launcher that can actually build and start the copied cell.
-    const installed = spawnSync("pnpm", ["install", "--offline", "--frozen-lockfile"], {
+    const installed = spawnSync("pnpm", ["install", "--frozen-lockfile", "--prefer-offline"], {
       cwd: cell,
       encoding: "utf8",
       timeout: 180_000

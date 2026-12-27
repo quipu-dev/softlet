@@ -10,10 +10,10 @@
  * turn leaves a notice, and history survives a process restart.
  */
 import { existsSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
-import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { MANIFEST_FORMAT, isCellId } from "../packages/cell-host/src/models.js";
 import { spawn, type ChildProcess } from "node:child_process";
+import { hasHomePath } from "./home-path.js";
 
 const argv = process.argv.slice(2);
 const live = argv.includes("--live");
@@ -23,7 +23,6 @@ if (dir === undefined) {
   process.exit(2);
 }
 
-const HOME_PREFIX = "/" + "home/";
 const CELL = resolve(dir);
 const problems: string[] = [];
 
@@ -72,7 +71,7 @@ for (const file of walkSources(CELL)) {
   const text = readFileSync(file, "utf8");
   const relative = file.slice(CELL.length + 1);
   check(relative.endsWith("package.json") || !text.includes("workspace:*"), `workspace protocol outside a package manifest: ${relative}`);
-  check(!text.includes(HOME_PREFIX), `absolute home path in ${relative}`);
+  check(!hasHomePath(text), `absolute home path in ${relative}`);
   check(!/sk-[A-Za-z0-9]{16}/.test(text), `possible key in ${relative}`);
 }
 

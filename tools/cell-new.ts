@@ -22,7 +22,7 @@ import { spawnSync } from "node:child_process";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { MANIFEST_FORMAT, isCellId } from "../packages/cell-host/src/models.js";
-import { isLocalStateName, topLevelCopySet, type CopySet } from "./copy-set.js";
+import { isLocalStateName, isNestedGeneratedPath, topLevelCopySet, type CopySet } from "./copy-set.js";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -139,6 +139,7 @@ function copy(): void {
       const rel = relative(ROOT, path);
       if (rel === "") return true;
       if (rel.endsWith(".tsbuildinfo")) return false;
+      if (isNestedGeneratedPath(rel)) return false;
       const first = rel.split(sep)[0] ?? "";
       // Dependencies are the caller's install step, never carried: a copied
       // hoisted tree is a second physical copy of the store (ADR-DSX5WM23).

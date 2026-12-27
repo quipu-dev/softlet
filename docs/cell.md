@@ -56,6 +56,14 @@ provider 可选 `sessionHeader` 指定把会话 id 放进哪个请求头（OpenC
 旧 cell 的 `agent.json` 里可能还留着 `runtime.port` / `model`（ADR-AHQYWCFN / ADR-AJD31W2D 的旧形状）：
 它们不再被读取，启动时打一行警告。迁移就是把这两个字段搬进 `config.json` 并从 `agent.json` 删掉。
 
+## 运行条件
+
+依赖字节、外部工具、模型服务与机器级指令在闭包外：它们必须被声明、在缺失或版本不符时可见，不是软件形态的一部分；OS/架构与 Node 运行时是基底（ADR-NHZX82WV）。
+
+- OS/架构、Node 与 pnpm 版本（根 `package.json` 的 `engines.node` / `engines.pnpm` 声明兼容范围，不精确 pin）；依赖由 `pnpm-lock.yaml` 声明，由这台机器的包管理器、包源或本地 store 物化。`pnpm install` 由使用者/环境执行；默认副本是可重建档，不带 `node_modules`。把依赖字节一并带上的副本是**封存档**（`cell:detach` 的副本即此形态），只有它承诺无网络启动。
+- 清单声明的外部工具（如 ffmpeg、Chrome、Python/OpenCV）与模型服务属于运行条件；缺失时由启动器、检查工具或调用方明确报出。
+- 机器级 `<home>/.config/softlet/AGENTS.md` 属于运行条件：存在时以 `<softlet:machine path="…">` 进入 `project_instructions` 块，路径与正文随会话记录可见；不存在时省略。它不属于 cell 闭包，也不改变 cell 的源码身份。
+
 ## 一条命令
 
 ```sh
@@ -84,7 +92,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
   `../../dist/*`，Node 因此加载产物而不是源码。两种链接都在 cell 内，复制后都能用。
 - 构建输入（源文件集合、内容/时间戳、根 tsconfig 等）变化或产物缺失即重建；`--build-only` 在输入未变时直接成功退出。构建按包输入摘要（包内文件 + 工作区依赖闭包）复用未变的包，构建失败保留 stage 与 `tsbuildinfo`，错误进入 `.softlet/run.log`，进程以非零码退出。
 - 产物只有一个来源（根 `dist/`）；`package.json#scripts.build` 只是 `start.js --build-only` 的别名。
-- 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物，产物与当前生成逐字节相同则返回 `unchanged` 且不换代码；有变化时把 `dist/` 硬链接成新的不可变快照 `.softlet/generations/<n>/`，在写缓冲的共享状态视图上创建新生成并自检，成功后一次性提交并交换——路由、工具、runner、kernel、planner 与静态页面产物全部热替换，进程与端口不变，revision 加一。只有调用 `apply` 的那个回合被交接（旧生成以 `reload` 结束该步，执役的新生成用新代码继续同一回合，模型上下文只多出 apply 的工具结果）；其它回合留在旧生成里跑完，旧生成在没有请求与回合持有时退役，最近几代快照仅作调试保留（保留窗口见 `main.ts` 的 `KEEP_RETIRED`）。会话、收件箱与后台任务存活。页面通过启动层的 `/api/events` 得知变化：默认提示「更新」后原地换新（不整页刷新，切换原子），设置页可改为自动（流式回合结束后应用）；只有新进程才提示刷新。**没有文件监听**——构建失败、新生成导入失败、`createHost` 中途失败或自检失败时旧生成与共享状态保持不变，错误作为工具结果回到模型上下文。启动层 `main.ts` 是唯一不可热换的部分：产物里的 `main.js` 与运行中启动层不同时 `apply` 返回 `bootChanged:true` 并写明要换进程才生效，换进程用用户端点 `POST /api/restart`（不是模型工具；打断所有会话，不自动续跑）。生成登记、回收、用户重启与页面更新的细节见 [`docs/hot-reload.md`](hot-reload.md)。
+- 生效由 agent 触发：`apply` 工具（或 `POST /api/apply`）重建产物，产物与当前生成逐字节相同则返回 `unchanged` 且不换代码；有变化时把 `dist/` 硬链接成新的不可变快照 `.softlet/generations/<n>/`，在写缓冲的共享状态视图上创建新生成并自检，成功后一次性提交并交换——路由、工具、runner、kernel、planner 与静态页面产物全部热替换，进程与端口不变，revision 加一。只有调用 `apply` 的那个回合被交接（旧生成以 `reload` 结束该步，执役的新生成用新代码继续同一回合，模型上下文会多出 apply 的工具结果；工具表变化时还会追加一条 `tool_catalog` 更新）；其它回合留在旧生成里跑完，旧生成在没有请求与回合持有时退役，最近几代快照仅作调试保留（保留窗口见 `main.ts` 的 `KEEP_RETIRED`）。会话、收件箱与后台任务存活。页面通过启动层的 `/api/events` 得知变化：默认提示「更新」后原地换新（不整页刷新，切换原子），设置页可改为自动（流式回合结束后应用）；只有新进程才提示刷新。**没有文件监听**——构建失败、新生成导入失败、`createHost` 中途失败或自检失败时旧生成与共享状态保持不变，错误作为工具结果回到模型上下文。启动层 `main.ts` 是唯一不可热换的部分：产物里的 `main.js` 与运行中启动层不同时 `apply` 返回 `bootChanged:true` 并写明要换进程才生效，换进程用用户端点 `POST /api/restart`（不是模型工具；打断所有会话，不自动续跑）。生成登记、回收、用户重启与页面更新的细节见 [`docs/hot-reload.md`](hot-reload.md)。
 
 ## 提示词与上下文块
 
@@ -105,7 +113,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 | 块 | 内容 |
 |---|---|
 | `<softlet:cell_identity>` | 名字、根目录、入口、记忆目录、文档指引、界面约定 |
-| `<softlet:project_instructions>` | 机器级 `<home>/.config/softlet/AGENTS.md` 与 cell 自己的 `AGENTS.md`，通用在前、本细胞在后，各自有大小上限（`blocks.ts`）；两个文件都不存在时整块省略 |
+| `<softlet:project_instructions>` | 机器级 `<home>/.config/softlet/AGENTS.md` 与 cell 自己的 `AGENTS.md`，通用在前、本细胞在后，各自有大小上限（`blocks.ts`）；机器级文件属于运行条件、标签带路径；两个文件都不存在时整块省略 |
 | `<softlet:tool_catalog>` | 每个工具一行用法要点，加上全部使用规矩 |
 
 同名块出现多次时只有最后一份有效：这句写在 system 的元规则里，每个块开头也自己声明一次。
@@ -113,6 +121,8 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 变了就追加一条 `<softlet:update kind="…">` 并搭这一趟请求送达 —— 改 `AGENTS.md` 或工具目录随下一次
 请求生效，不需要重载提示词，也不随 system 冻结；同一份内容只发一次。工具目录块记得自己那一份工具名
 集合，替换时写明哪些工具新增、哪些被移除。
+
+机器级文件属于运行条件，不是 cell 闭包；存在时以 `<softlet:machine path="…">` 标记来源与路径，正文随会话记录可见；不存在时省略。它不改变源码身份，但会影响复制后的行为，因此必须按可检出的条件对待。
 
 工具清单以 `packages/cell-host/src/tools.ts` 的 `CELL_TOOL_NAMES` 为准；`/health.tools`、
 `allowedTools` 与 `<tool_catalog>` 块都从它派生。文案在同文件的 `TOOL_PROMPTS`，测试比对
@@ -137,7 +147,7 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 1. **统一手势**：根目录固定有 `node start.js`。`start.js` 内部可改，但文件名与参数语义不变；外部工具只依赖这一个手势。`--build-only` 是附加参数，不带参数时行为不变。
 2. **端口**：`config.json` 的 `port` 是一等字段。缺省时绑临时端口，启动层绑定成功后把实际端口写回 `config.json`，此后每次启动沿用同一个端口；用户可在设置页改，`PUT /api/port` 在新端口起监听后再关旧监听，立即生效、不需要重启。显式端口被占用时报错退出，不静默换端口（重启时旧进程释放端口有一瞬间，启动器会短暂重试，见 `start.js`）。
 3. **崩溃可见**：启动器与入口的 stdout/stderr（含构建失败）追加到 `.softlet/run.log`，超过上限轮转成 `run.log.1`（上限见 `start.js`）；`run.json` 记录 `starting / listening / exited` 与 exitCode/signal；同一 cell 的第二个实例拒绝启动。进程消失（`kill -9`、崩溃）后，残留的 `run.json` 会被下一次启动接管；文件本身被写坏也不影响启动。
-4. **依赖自包含**：`pnpm-workspace.yaml` 里 `nodeLinker: hoisted`，`node_modules` 是真实文件（`@softlet/*` 是 cell 内链接）；目录复制后断网仍能启动，不需要重装。
+4. **依赖按声明物化**：`pnpm-workspace.yaml` 里 `nodeLinker: hoisted`，`node_modules` 是真实文件（`@softlet/*` 是 cell 内链接）；`pnpm-lock.yaml` 声明依赖。`node_modules` 不在默认复制集合内，由 `pnpm install` 物化；物化后的副本（含封存档或 `cell:detach` 的副本）复制后断网可启动，不需要重装。运行条件见「运行条件」。
 
 ## 可选接口
 
@@ -241,7 +251,7 @@ SSE 事件、游标、限制与错误码（`format` 是契约格式 id；它属�
 
 `pnpm cell:new <dir>` 复制的集合是 **git 会管理的顶层项**（已跟踪 + 未跟踪但未被忽略）：
 被忽略的路径按定义是这台机器的临时状态，子代配置自己的（`config.json` 里的端口与模型同样
-不复制）；需要时用 `--include a,b` 显式带回。两棵派生的树都不复制：`dist/` 由启动器重建，
+不复制）；需要时用 `--include a,b` 显式带回。两棵派生的树都不复制（也包括 `packages/*/dist`、`packages/*/node_modules` 这类嵌套树）：`dist/` 由启动器重建，
 `node_modules/` 由使用者在子代里 `pnpm install` 物化，所以 `cell:new` 的产物与 `git clone`
 一致（ADR-DSX5WM23）。子代继承源的 `.gitignore` 并补齐 cell 需要的条目，换新名字和临时端口，
 做一次毫秒级结构检查（入口、源码包、身份、无嵌套仓库），再 `git init` 出一个新仓库并做初始
@@ -250,8 +260,8 @@ SSE 事件、游标、限制与错误码（`format` 是契约格式 id；它属�
 源不是 git 仓库时退回原来的黑名单。`pnpm install`、首次构建和启动都交给使用者按顺序执行，
 缺依赖时 `node start.js` 会明确报错。完整验收用 `pnpm cell:check <dir>`。`pnpm cell:detach <dir>` 用同一个
 复制集合把 cell 搬到别处、遮住仓库路径、重建并启动，证明它脱离仓库也能活；它额外保留 `node_modules`
-（唯一例外），以便不重装就启动（ADR-DSX5WM23）。子代与主代是同一个
-契约下的两个 cell。
+（唯一例外），以便不重装就启动（ADR-DSX5WM23）。`cell:new` 生成可重建档，`cell:detach` 生成封存档；
+子代与主代是同一个契约下的两个 cell。
 
 写坏子代之后只有一条修复路径：外部读它的源码改好（或 `git checkout -- <file>` 回到基线），
 再让它的启动器重新拉起进程。没有内置恢复通道，也没有回滚。

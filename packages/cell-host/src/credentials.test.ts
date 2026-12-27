@@ -1,13 +1,25 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resolveCredential } from "./credentials.js";
 
 const directories: string[] = [];
 const ENV = "SOFTLET_TEST_TOKENHUB_KEY";
+const saved = new Map<string, string | undefined>();
+
+beforeEach(() => {
+  for (const key of [ENV, "DEEPSEEK_API_KEY"]) {
+    saved.set(key, process.env[key]);
+    delete process.env[key];
+  }
+});
 
 afterEach(() => {
-  delete process.env[ENV];
+  for (const [key, value] of saved) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  saved.clear();
   for (const directory of directories.splice(0)) {
     rmSync(directory, { recursive: true, force: true });
   }

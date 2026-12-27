@@ -12,9 +12,12 @@
  * so the detached copy boots as-is; `cell:new` installs from the lockfile
  * instead of copying a second physical copy of the store (ADR-DSX5WM23).
  *
- * The set is top-level and comes from one `git ls-files` pass, so an ignore
- * rule anywhere in the stack (`.gitignore`, `.git/info/exclude`, the global
- * excludes file) is honoured without re-implementing git's matcher.
+ * The set is top-level and comes from one `git ls-files` pass, so the ignore
+ * stack (`.gitignore`, `.git/info/exclude`, the global excludes file) decides
+ * which top-level entries travel without re-implementing git's matcher. A
+ * copied top-level source tree still excludes generated subtrees at any depth
+ * (`isNestedGeneratedPath`); a top-level dependency tree kept for detach is
+ * copied whole, including its nested dependencies.
  */
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
@@ -26,6 +29,21 @@ export type CopySet = {
   skipped: string[];
   source: "git" | "fallback";
 };
+
+const GENERATED_SEGMENTS = new Set(["node_modules", "dist", ".git", ".softlet"]);
+
+/**
+ * A generated tree below a copied top-level entry is not source. A top-level
+ * tree named node_modules/dist/.git/.softlet is handled by the caller's own
+ * allow/keep/drop decision, so its internals are left alone.
+ */
+export function isNestedGeneratedPath(relativePath: string): boolean {
+  const segments = relativePath.split(/[\\/]/).filter((segment) => segment !== "");
+  if (segments.length < 2) return false;
+  const first = segments[0];
+  if (first !== undefined && GENERATED_SEGMENTS.has(first)) return false;
+  return segments.some((segment) => GENERATED_SEGMENTS.has(segment));
+}
 
 
 /** Per-machine state that must never travel in a fallback copy either. */

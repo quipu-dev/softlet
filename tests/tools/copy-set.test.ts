@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
-import { topLevelCopySet } from "../../tools/copy-set.js";
+import { isNestedGeneratedPath, topLevelCopySet } from "../../tools/copy-set.js";
 
 const scratch: string[] = [];
 
@@ -83,5 +83,20 @@ describe("topLevelCopySet", () => {
     const copy = topLevelCopySet(root, { dropped: ["dist"], keep: ["node_modules"] });
     expect(copy.source).toBe("fallback");
     expect(copy.allow).toBeUndefined();
+  });
+});
+
+describe("isNestedGeneratedPath", () => {
+  it("drops generated trees below a copied source directory", () => {
+    expect(isNestedGeneratedPath("packages/kernel/dist/index.js")).toBe(true);
+    expect(isNestedGeneratedPath("packages/cell-host/node_modules/@softlet/kernel/index.js")).toBe(true);
+    expect(isNestedGeneratedPath("packages/foo/.git/HEAD")).toBe(true);
+    expect(isNestedGeneratedPath("packages/foo/.softlet/cache")).toBe(true);
+  });
+
+  it("keeps source files and a top-level dependency tree whole", () => {
+    expect(isNestedGeneratedPath("packages/kernel/src/index.ts")).toBe(false);
+    expect(isNestedGeneratedPath("node_modules")).toBe(false);
+    expect(isNestedGeneratedPath("node_modules/pkg/node_modules/dep/index.js")).toBe(false);
   });
 });

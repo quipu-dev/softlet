@@ -16,7 +16,7 @@ import { MAX_AUTO_RESUME } from "./turn.js";
  * Format id of the contract vocabulary. Equality only, like the manifest and
  * session formats: a breaking change to the contract shape mints a new id.
  */
-export const CONTRACT_FORMAT = "01MAQ4B9SPY2SG75513T5E90VJ";
+export const CONTRACT_FORMAT = "01MAVSSBHP7QSY1RP1NKK4BBAF";
 
 export type ContractInput = {
   id: string;
@@ -69,7 +69,7 @@ const ENDPOINTS: readonly Endpoint[] = [
   { method: "GET", path: "/api/events", response: "text/event-stream of ready, update, keepalive" },
   { method: "GET", path: "/api/session/stream", request: "session?, after?", response: "text/event-stream: one sync frame, then chat events; ends with the turn" },
   { method: "GET", path: "/api/generations", response: "current, revision, bootId, events, memory, generations" },
-  { method: "POST", path: "/api/apply", response: "ok, revision, log, generation?, reloaded?, unchanged?, tools?, addedTools?, removedTools?, generations?, handoff?" },
+  { method: "POST", path: "/api/apply", response: "ok, revision, log, generation?, reloaded?, unchanged?, tools?, addedTools?, removedTools?, generations?, handoff?, bootChanged?" },
   { method: "POST", path: "/api/restart", response: "ok, restarting, interrupted" }
 ];
 
@@ -79,6 +79,7 @@ const EVENTS: readonly EventDescription[] = [
   { type: "thinking", fields: ["text"] },
   { type: "tool", fields: ["phase", "toolCallId?", "name", "arguments | text | ok, preview, image?, sourcePath?"] },
   { type: "context", fields: ["block", "label", "mode", "title?", "text", "change?"] },
+  { type: "steer", fields: ["seq", "text", "time?", "images?"] },
   { type: "usage", fields: ["input?", "output?", "total?", "cacheRead?", "cacheWrite?", "uncached?", "reasoning?", "estimated?"] },
   { type: "done", fields: ["status", "text"] },
   { type: "error", fields: ["error"] }

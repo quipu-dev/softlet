@@ -65,6 +65,12 @@ function rotateLog() {
 
 function fail(message) {
   console.error(`start: ${message}`);
+  try {
+    mkdirSync(SOFTLET, { recursive: true });
+    appendFileSync(LOG_FILE, `${new Date().toISOString()} start: ${message}\n`);
+  } catch {
+    // The console line is still the fallback when the log cannot be opened.
+  }
   process.exit(1);
 }
 
@@ -856,7 +862,13 @@ function previousRun() {
 function run(port) {
   return new Promise((done) => {
     const entry = insideCell(manifest.runtime.entry, "runtime.entry");
-    if (!existsSync(entry)) fail(`runtime.entry not found: ${manifest.runtime.entry} (run the build with a valid source tree)`);
+    if (!existsSync(entry)) {
+      const reason = `runtime.entry not found: ${manifest.runtime.entry} (run the build with a valid source tree)`;
+      const at = new Date().toISOString();
+      mkdirSync(SOFTLET, { recursive: true });
+      writeRun({ state: "exited", startedAt: at, endedAt: at, error: reason });
+      fail(reason);
+    }
 
     mkdirSync(SOFTLET, { recursive: true });
     const log = openSync(LOG_FILE, "a");

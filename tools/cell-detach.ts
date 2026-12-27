@@ -18,7 +18,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { isLocalStateName, topLevelCopySet, type CopySet } from "./copy-set.js";
+import { isLocalStateName, isNestedGeneratedPath, topLevelCopySet, type CopySet } from "./copy-set.js";
 import { MANIFEST_FORMAT } from "../packages/cell-host/src/models.js";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -75,6 +75,7 @@ try {
       if (rel === "") return true;
       const relative_ = rel.split(sep);
       const first = relative_[0] ?? "";
+      if (isNestedGeneratedPath(rel)) return false;
       if (DROPPED.includes(first) || first.startsWith(".detach-")) return false;
       if (copySet.allow === undefined && isLocalStateName(first)) return false;
       if (relative_.some((segment) => segment === ".git" || segment === ".softlet" || segment.startsWith(".detach-"))) {

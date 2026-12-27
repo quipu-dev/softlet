@@ -5,7 +5,7 @@
  * first build.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +15,9 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const scratch: string[] = [];
 
 afterEach(() => {
-  for (const directory of scratch.splice(0)) rmSync(directory, { recursive: true, force: true });
+  for (const directory of scratch.splice(0)) {
+    rmSync(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
 });
 
 const delay = (ms: number): Promise<void> => new Promise((wait) => setTimeout(wait, ms));
@@ -74,6 +76,11 @@ describe("cell:new", () => {
       expect(existsSync(join(target, "dist"))).toBe(false);
       expect(existsSync(join(target, ".softlet"))).toBe(false);
       expect(existsSync(join(target, "node_modules"))).toBe(false);
+      for (const nested of ["packages/kernel/dist", "packages/cell-host/node_modules"]) {
+        if (existsSync(join(ROOT, nested))) {
+          expect(existsSync(join(target, nested)), nested).toBe(false);
+        }
+      }
 
       // The launcher names the step it does not perform.
       const early = spawnSync(process.execPath, ["start.js"], { cwd: target, encoding: "utf8", timeout: 60_000 });
@@ -129,6 +136,29 @@ describe("cell:new", () => {
       } finally {
         await stop(child);
       }
+
+      // A broken entry is an external repair case, not a silent failure: the
+      // cause must stay in both the run trace and the durable launcher log.
+      const manifestPath = join(target, "agent.json");
+      const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+        runtime: { entry: string };
+      };
+      manifest.runtime.entry = "dist/missing-entry.js";
+      writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+      rmSync(join(target, ".softlet", "run.log"), { force: true });
+      rmSync(join(target, ".softlet", "run.json"), { force: true });
+      const broken = spawnSync(process.execPath, ["start.js"], {
+        cwd: target,
+        encoding: "utf8",
+        timeout: 60_000
+      });
+      expect(broken.status, `${broken.stdout}\n${broken.stderr}`).toBe(1);
+      expect(broken.stderr).toContain("runtime.entry not found");
+      expect(readFileSync(join(target, ".softlet", "run.log"), "utf8")).toContain("runtime.entry not found");
+      expect(JSON.parse(readFileSync(join(target, ".softlet", "run.json"), "utf8"))).toMatchObject({
+        state: "exited",
+        error: expect.stringContaining("runtime.entry not found")
+      });
     },
     180_000
   );
