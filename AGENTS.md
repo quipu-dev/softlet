@@ -13,6 +13,7 @@
 - 改完 `packages/` 要用 `apply` 才会进入正在运行的 cell（包括让自己下一步用上新工具）；`pnpm build` / `pnpm test` / `pnpm probe` 只是离线验证，不替换活的服务。
 - 改核心会话流程（`runner.ts`、`conversation.ts`、chat 路由）前先读 ADR-X8944PNQ：顺序固定、只增不改、不重启验证（`probe` / `loop:replay` / `test:e2e` / 副 cell），改前提交并备份 `data/`。
 - 迁移能力前读 `docs/horizontal-migration.md`。
+- 文档层级与入口见 `docs/README.md`。
 
 ## 验证
 

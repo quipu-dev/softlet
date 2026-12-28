@@ -11,6 +11,7 @@ pnpm install
 node start.js            # 重建 dist/，在 config.json 的端口（首次启动绑定的临时端口）提供服务
 ```
 
+文档层级与入口：[docs/README.md](docs/README.md)。
 目录布局、清单、构建与运行契约：[docs/cell.md](docs/cell.md)。
 `packages/` 存放全部源码（agent 内核、planner、会话记录、cell 宿主与 shell 包）；`dist/` 是产物根；`data/` 是记忆。没有 `app/` 目录，也没有实例管理器——文件夹就是软件。
 
