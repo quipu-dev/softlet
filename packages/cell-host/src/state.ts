@@ -7,6 +7,7 @@
  * snapshot) sees exactly what the previous one saw.
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { LiveSession } from "@softlet/session";
 
 /**
  * Version of the shared-state shape a generation expects to find. A host that
@@ -112,10 +113,14 @@ export type SharedState = {
   revision: number;
   /** Sequence number of the generation now serving. */
   generation: number;
-  /** In-memory single-writer session registry; values are SessionFile instances. */
-  sessions: Map<string, unknown>;
+  /**
+   * In-memory single-writer session registry. Values are the objects an earlier
+   * generation created and this one inherited: only the `LiveSession` members
+   * are guaranteed (docs/hot-reload.md).
+   */
+  sessions: Map<string, LiveSession>;
   /** The pointer to the current session (not necessarily the page's session). */
-  session: unknown;
+  session: LiveSession | undefined;
   /** One active turn per session id (host-owned, not connection-owned). */
   turns: Map<string, ActiveTurn>;
   /** One inbox per session id, kept across turns and generations. */

@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
-import type { SessionFile, SessionRecord } from "@softlet/session";
+import { SESSION_FORMAT, type LiveSession, type SessionRecord } from "@softlet/session";
 import { SessionInbox } from "./inbox.js";
 
 /** Only `append` is used here, so a growing array is a whole session. */
-function fakeSession(log: SessionRecord[] = []): SessionFile & { log: SessionRecord[] } {
+function fakeSession(log: SessionRecord[] = []): LiveSession & { log: SessionRecord[] } {
   const records = [...log];
   const session = {
     log: records,
+    id: "sess-fake",
+    header: { type: "session", format: SESSION_FORMAT, id: "sess-fake", instanceId: "test", createdAt: 0 },
+    refresh: () => {},
+    title: () => undefined,
     records: () => [...records],
     append: (type: string, data: Record<string, unknown>) => {
       const record: SessionRecord = { type, seq: records.length + 1, time: records.length + 1, data };
@@ -14,7 +18,7 @@ function fakeSession(log: SessionRecord[] = []): SessionFile & { log: SessionRec
       return record;
     }
   };
-  return session as unknown as SessionFile & { log: SessionRecord[] };
+  return session as unknown as LiveSession & { log: SessionRecord[] };
 }
 
 describe("SessionInbox", () => {

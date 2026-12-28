@@ -47,8 +47,10 @@ runner、kernel、planner 和页面产物全部换新。换代码只有 `apply`�
 3. 摘要变化时，把 `dist/` 硬链接成新的不可变快照 `.softlet/generations/<seq>/`（跨设备回退拷贝）。
 4. 启动层给 `createHost` 一个写缓冲的 `shared` 视图：构造期间的属性写先落 overlay。导入快照里的
    `cell-host/host.js`，调用 `createHost(view, boot)`，再调用可选的 `verify()`（工具提示词条目齐全、
-   契约可构建、shell manifest 有入口 chunk）。任何一步抛错：删掉新快照、丢弃 overlay，旧生成与共享
-   状态保持原样，返回 `{ok:false, log}`。
+   契约可构建、shell manifest 有入口 chunk、live 会话的 format 都在本构建的已知 format 集合内——
+   `shared.sessions`、`shared.session` 与 `shared.turns` 里的活跃会话；不支持的 format 拒绝换代码并
+   列出 session id 与 format）。任何一步抛错：删掉新快照、丢弃 overlay，旧生成与共享状态保持原样，
+   返回 `{ok:false, log}`。
 5. 成功则一次性提交 overlay，把请求处理器原子切到新生成，`shared.generation` 与 `shared.revision`
    递增，启动层向所有 `/api/events` 连接**立即推送** `update`。
 6. **只有调用 apply 的那个回合被交接。** 工具 `apply` 把 `{session, turnId}` 交给宿主；产物变化且换代码
@@ -129,7 +131,10 @@ runner、kernel、planner 和页面产物全部换新。换代码只有 `apply`�
 4. **进程级故障**：`kill -9`、未捕获的原生崩溃等，由外部启动器重新拉起；启动时的崩溃恢复会关闭未闭合回合并自动续跑。
 5. **`agent.json` 的 `runtime.entry`**：指向启动层文件，改入口路径本身就是换启动方式，需要新进程。
 6. **已创建的长生命周期对象实例**：跨代共享的 `SessionFile`、`JobService`、附件存储保持创建它们那一代的类实现
-   （为了不丢写者唯一性、进程句柄与内容缓存）；新生成对新对象、新请求和后续调用使用新代码。
+   （为了不丢写者唯一性、进程句柄与内容缓存）；新生成对新对象、新请求和后续调用使用新代码。继承来的
+   会话对象只保证 `LiveSession` 的成员（`id` / `header` / `records()` / `refresh()` / `title()` / `append()`）；
+   新代码不得对继承对象调用这一代新加的方法，写入走 `appendRecord()` / `appendCurrentRecord()`，读取走
+   这些成员。共享状态与宿主辅助函数按 `LiveSession` 声明，越界调用在类型检查阶段就失败。
 7. **共享状态协议变化**：`GENERATION_PROTOCOL` 变化时新生成拒绝加载，需要进程重启让两侧一起更新。
 8. **已加载的代无法卸载**：被回收的是快照、登记与宿主引用，旧模块代码仍在 Node 模块表里直到进程退出。
 

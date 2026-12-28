@@ -14,7 +14,7 @@
  * while no turn is running.
  */
 import type { ImageRef } from "@softlet/planner";
-import type { SessionFile } from "@softlet/session";
+import { appendRecord, type LiveSession } from "@softlet/session";
 
 /** One message waiting for the next request. */
 /**
@@ -61,9 +61,9 @@ export class SessionInbox {
    * the reader said, said in the middle of a turn. Nothing downstream has to
    * learn a new record type to show it or to replay it.
    */
-  deliver(session: SessionFile, input: DeliverInput): InboxMessage {
+  deliver(session: LiveSession, input: DeliverInput): InboxMessage {
     const images = input.images === undefined || input.images.length === 0 ? undefined : input.images;
-    const record = session.append("message/user", {
+    const record = appendRecord(session, "message/user", {
       text: input.text,
       ...(images === undefined ? {} : { images }),
       steer: true,
@@ -87,7 +87,7 @@ export class SessionInbox {
    * order between the two is the order they were written in.
    */
   deliverContext(
-    session: SessionFile,
+    session: LiveSession,
     input: {
       block: string;
       text: string;
@@ -99,7 +99,7 @@ export class SessionInbox {
       change?: { added: string[]; removed: string[] };
     }
   ): InboxMessage {
-    const record = session.append("message/context", {
+    const record = appendRecord(session, "message/context", {
       block: input.block,
       text: input.text,
       mode: "update",
@@ -125,8 +125,8 @@ export class SessionInbox {
    * versions of anything: they accumulate, and a request carrying too many
    * collapses the tail into one line.
    */
-  deliverEvent(session: SessionFile, input: { block: string; text: string; turnId?: string }): InboxMessage {
-    const record = session.append("message/context", {
+  deliverEvent(session: LiveSession, input: { block: string; text: string; turnId?: string }): InboxMessage {
+    const record = appendRecord(session, "message/context", {
       block: input.block,
       text: input.text,
       mode: "event",

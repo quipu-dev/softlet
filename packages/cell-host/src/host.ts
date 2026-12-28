@@ -16,14 +16,20 @@ import { createReadStream, existsSync, readFileSync, realpathSync, statSync } fr
 import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  SESSION_FORMATS,
   SessionFormatMismatch,
+  SessionVocabularyError,
+  appendRecord,
   createSession,
   currentSession,
   deleteSession,
+  inspectSession,
+  isKnownFormat,
   listSessions,
   openSession,
+  sessionVocabulary,
   setCurrentSession,
-  type SessionFile
+  type LiveSession
 } from "@softlet/session";
 import { parseModelProfile, type ImageRef } from "@softlet/planner";
 import { historyDelta } from "./history.js";
@@ -135,18 +141,26 @@ const jobs = (shared.jobs ?? new JobService({
  */
 function notifyJob(job: JobSummary): void {
   if (!job.visible) return;
-  let target: SessionFile;
+  let target: LiveSession;
   try {
     target = sessionOf(job.sessionId);
   } catch {
     return;
   }
   const active = turns.get(job.sessionId);
-  inboxOf(target).deliverEvent(target, {
-    block: "job",
-    text: jobEvent(job),
-    ...(active === undefined ? {} : { turnId: active.turnId })
-  });
+  try {
+    inboxOf(target).deliverEvent(target, {
+      block: "job",
+      text: jobEvent(job),
+      ...(active === undefined ? {} : { turnId: active.turnId })
+    });
+  } catch (error) {
+    // A session whose format does not allow `message/context` (a corrupted or
+    // mixed log) still gets the notice in the run log; the append is refused.
+    console.warn(
+      `[cell] job ${job.id}: could not notify session ${target.id}: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
 }
 
 /** How much of a finished job's output rides along with its notice. */
@@ -178,23 +192,71 @@ function jobEvent(job: JobSummary): string {
  * same file would give two record caches two different views of the log; the
  * registry is the single writer and lives across generations on `shared`.
  */
-const sessions = shared.sessions as Map<string, SessionFile>;
-function register(file: SessionFile): SessionFile {
+const sessions = shared.sessions;
+function register(file: LiveSession): LiveSession {
   sessions.set(file.id, file);
   return file;
 }
 if (shared.session === undefined) shared.session = register(currentSession(dataDir, manifest.name));
-let session = shared.session as SessionFile;
+let session: LiveSession = shared.session;
 // A boot is where someone notices weeks-old memory: say which files this build
 // cannot read, and say that they were left alone. No action is offered here.
 for (const summary of listSessions(dataDir)) {
   if (summary.state === "ok") continue;
-  const why = summary.state === "unreadable-format" ? `format "${summary.format ?? "unknown"}" is not this build's` : "header unreadable";
+  if (summary.state === "invalid-records") {
+    const types = (summary.unknownTypes ?? []).join(", ");
+    console.warn(
+      `session ${summary.id}: format "${summary.format ?? "unknown"}" does not allow record type(s) ${types}; readable, not writable`
+    );
+    continue;
+  }
+  const why =
+    summary.state === "unreadable-format"
+      ? `format "${summary.format ?? "unknown"}" is not one of this build's formats`
+      : "header unreadable";
   console.warn(`session ${summary.id}: ${why}; not opened, not modified`);
 }
 
+/**
+ * Record types in a live session's log that its own format does not allow.
+ *
+ * Read through `header` and `records()`, never through a method this generation
+ * added: a live `SessionFile` was created by a predecessor generation and keeps
+ * that generation's class (docs/hot-reload.md), so the check has to work on the
+ * shape every generation has. Judging the same log the same way across a swap
+ * is the point.
+ */
+function sessionViolations(file: LiveSession): Array<{ seq: number; type: string }> {
+  const format = file.header?.format;
+  const vocabulary = typeof format === "string" ? sessionVocabulary(format) : undefined;
+  if (vocabulary === undefined) return [];
+  return file
+    .records()
+    .filter((record) => !vocabulary.has(record.type))
+    .map((record) => ({ seq: record.seq, type: record.type }));
+}
+
+/**
+ * A session whose log already holds a record type its format does not allow is
+ * readable and exportable, never writable: that format's readers project its
+ * vocabulary, so another append would make the log a mixture neither format's
+ * reader can read whole.
+ */
+function assertWritable(file: LiveSession): void {
+  file.refresh();
+  const violations = sessionViolations(file);
+  if (violations.length === 0) return;
+  const types = [...new Set(violations.map((entry) => entry.type))];
+  throw new HttpError(
+    409,
+    `session ${file.id}: format "${file.header.format}" does not allow record type(s) ${types
+      .map((type) => `"${type}"`)
+      .join(", ")} already in the log; readable, not writable`
+  );
+}
+
 /** The session a request names, or the current one when it names none. */
-function sessionOf(id: unknown): SessionFile {
+function sessionOf(id: unknown): LiveSession {
   if (typeof id !== "string" || id === "") {
     session.refresh();
     return session;
@@ -285,7 +347,7 @@ function endFollowers(sessionId: string): void {
  */
 const inboxes = shared.inboxes as Map<string, SessionInbox>;
 
-function inboxOf(target: SessionFile): SessionInbox {
+function inboxOf(target: LiveSession): SessionInbox {
   const held = inboxes.get(target.id);
   if (held !== undefined) return held;
   const created = new SessionInbox();
@@ -444,9 +506,18 @@ function abortReasonOf(sessionId: string): "reload" | "restart" | "user" {
  *
  * Every open turn gets its own task; one failure must not stop the others.
  */
-async function resumeTurn(file: SessionFile, turn: TurnState, mode: ResumeMode): Promise<void> {
+async function resumeTurn(file: LiveSession, turn: TurnState, mode: ResumeMode): Promise<void> {
   refreshCredential();
   if (turns.has(file.id) || !modelReady()) return;
+  file.refresh();
+  const violations = sessionViolations(file);
+  if (violations.length > 0) {
+    const types = [...new Set(violations.map((entry) => entry.type))];
+    console.warn(
+      `[cell] session ${file.id}: format "${file.header.format}" does not allow record type(s) ${types.join(", ")}; not resuming ${turn.turnId}`
+    );
+    return;
+  }
   const controller = new AbortController();
   turns.set(file.id, {
     controller,
@@ -484,12 +555,12 @@ async function resumeTurn(file: SessionFile, turn: TurnState, mode: ResumeMode):
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.warn(`[cell] resume of ${turn.turnId} in ${file.id} failed: ${message}`);
-    file.append("message/notice", { text: `续跑中止：${message}` }, { eventId: `${turn.turnId}:resume-error` });
+    appendRecord(file, "message/notice", { text: `续跑中止：${message}` }, { eventId: `${turn.turnId}:resume-error` });
     // `run` normally closes the turn; an error before it did leaves it open,
     // which would make the next boot resume it again. Close it here.
     const after = lastTurn(file.records());
     if (after !== undefined && isOpen(after)) {
-      file.append(
+      appendRecord(file,
         "turn/end",
         { turnId: after.turnId, status: "failed", reason: "error" },
         { eventId: `${after.turnId}:end` }
@@ -517,7 +588,7 @@ async function reclaimInterruptedTurns(): Promise<void> {
   const reason = "crash" as const;
 
   for (const summary of listSessions(dataDir)) {
-    let file: SessionFile;
+    let file: LiveSession;
     try {
       file = sessions.get(summary.id) ?? register(openSession(dataDir, summary.id));
     } catch (error) {
@@ -527,6 +598,16 @@ async function reclaimInterruptedTurns(): Promise<void> {
     // A generation that was still leaving may have appended after this one
     // cached the file; recovery has to judge the log on disk, not the cache.
     file.refresh();
+    // A known format whose log holds a type outside its vocabulary is reported
+    // and left alone: no tool result, no turn closing, no automatic resume.
+    const violations = sessionViolations(file);
+    if (violations.length > 0) {
+      const types = [...new Set(violations.map((entry) => entry.type))];
+      console.warn(
+        `[cell] session ${summary.id}: format "${file.header.format}" does not allow record type(s) ${types.join(", ")}; not resumed, not modified`
+      );
+      continue;
+    }
 
     let turn = lastTurn(file.records());
     if (turn === undefined) continue;
@@ -534,15 +615,15 @@ async function reclaimInterruptedTurns(): Promise<void> {
       // The process died mid-batch: those calls will never report back, so the
       // log gets their ending here — otherwise the page shows them running forever.
       for (const call of danglingCalls(file.records())) {
-        file.append("tool/result", {
+        appendRecord(file, "tool/result", {
           ...(call.toolCallId === undefined ? {} : { toolCallId: call.toolCallId }),
           name: call.name,
           ok: false,
           preview: INTERRUPTED_RESULT
         });
       }
-      file.append("turn/interrupt", { turnId: turn.turnId, reason }, { eventId: `${turn.turnId}:interrupt` });
-      file.append(
+      appendRecord(file, "turn/interrupt", { turnId: turn.turnId, reason }, { eventId: `${turn.turnId}:interrupt` });
+      appendRecord(file,
         "turn/end",
         { turnId: turn.turnId, status: "interrupted", reason },
         { eventId: `${turn.turnId}:end` }
@@ -556,12 +637,12 @@ async function reclaimInterruptedTurns(): Promise<void> {
     const mode: ResumeMode = "auto";
     if (turn.autoResumes >= MAX_AUTO_RESUME) {
       const eventId = `${turn.turnId}:resume-limit`;
-      file.append(
+      appendRecord(file,
         "turn/abandon",
         { turnId: turn.turnId, reason: "limit" },
         { eventId: `${turn.turnId}:abandon:${file.records().length}` }
       );
-      file.append(
+      appendRecord(file,
         "message/notice",
         { text: `自动续跑已停止：这个回合已经自动续跑 ${MAX_AUTO_RESUME} 次。可以手动继续。` },
         { eventId }
@@ -570,12 +651,12 @@ async function reclaimInterruptedTurns(): Promise<void> {
     }
     refreshCredential();
     if (!modelReady()) {
-      file.append(
+      appendRecord(file,
         "turn/abandon",
         { turnId: turn.turnId, reason: "model_unavailable" },
         { eventId: `${turn.turnId}:abandon:${file.records().length}` }
       );
-      file.append(
+      appendRecord(file,
         "message/notice",
         { text: `自动续跑跳过：${modelUnavailable() ?? "模型不可用"}` },
         { eventId: `${turn.turnId}:resume-no-key` }
@@ -781,19 +862,19 @@ function eventStream(req: IncomingMessage, res: ServerResponse): void {
 }
 
 /** A thrown run still leaves a closed turn: no later boot may resume it. */
-function closeFailedTurn(file: SessionFile, message: string): void {
-  file.append("message/notice", { text: `这一轮中止：${message}` });
+function closeFailedTurn(file: LiveSession, message: string): void {
+  appendRecord(file, "message/notice", { text: `这一轮中止：${message}` });
   const open = lastTurn(file.records());
   if (open === undefined || !isOpen(open)) return;
   for (const call of danglingCalls(file.records())) {
-    file.append("tool/result", {
+    appendRecord(file, "tool/result", {
       ...(call.toolCallId === undefined ? {} : { toolCallId: call.toolCallId }),
       name: call.name,
       ok: false,
       preview: INTERRUPTED_RESULT
     });
   }
-  file.append(
+  appendRecord(file,
     "turn/end",
     { turnId: open.turnId, status: "failed", reason: "error" },
     { eventId: `${open.turnId}:end` }
@@ -810,6 +891,7 @@ async function chat(req: IncomingMessage, res: ServerResponse): Promise<void> {
 
   const body = await readJson(req);
   const target = sessionOf(body?.session);
+  assertWritable(target);
 
   const text = typeof body?.text === "string" ? body.text.trim() : "";
   const ids = Array.isArray(body?.images) ? body.images.filter((id): id is string => typeof id === "string") : [];
@@ -905,6 +987,7 @@ async function steer(req: IncomingMessage, res: ServerResponse): Promise<void> {
 
   const body = await readJson(req);
   const target = sessionOf(body?.session);
+  assertWritable(target);
   const active = turns.get(target.id);
   if (active === undefined) throw new HttpError(409, "no_turn_is_running");
 
@@ -942,7 +1025,7 @@ function afterOf(url: URL): number | undefined {
  * authoritative, so a gap between two attachments costs nothing but a re-read
  * of the open turn.
  */
-function followSession(req: IncomingMessage, res: ServerResponse, target: SessionFile, after: number | undefined): void {
+function followSession(req: IncomingMessage, res: ServerResponse, target: LiveSession, after: number | undefined): void {
   res.writeHead(200, {
     "content-type": "text/event-stream; charset=utf-8",
     "cache-control": "no-cache",
@@ -1358,7 +1441,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const title = typeof body?.title === "string" ? body.title.trim() : "";
     session = register(createSession(dataDir, manifest.name));
     shared.session = session;
-    if (title !== "") session.append("session/title", { title });
+    if (title !== "") appendRecord(session, "session/title", { title });
     send(res, 201, { current: session.id });
     return;
   }
@@ -1373,7 +1456,8 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const title = typeof body?.title === "string" ? body.title.trim() : "";
     if (title === "") throw new HttpError(400, "title_required");
     const target = sessionOf(id);
-    if (title !== target.title()) target.append("session/title", { title });
+    assertWritable(target);
+    if (title !== target.title()) appendRecord(target, "session/title", { title });
     send(res, 200, { ok: true, id: target.id, title });
     return;
   }
@@ -1399,6 +1483,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     if (!modelReady()) throw new HttpError(503, modelUnavailable() ?? "model_unavailable");
     const body = await readJson(req);
     const target = sessionOf(body?.session);
+    assertWritable(target);
     if (turns.has(target.id)) throw new HttpError(409, "session_busy");
     const turn = lastTurn(target.records());
     if (turn === undefined || !isResumable(turn)) throw new HttpError(409, "nothing_to_resume");
@@ -1548,7 +1633,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   try {
     await route(req, res);
   } catch (error: unknown) {
-    const status = error instanceof HttpError ? error.status : 500;
+    const status =
+      error instanceof HttpError
+        ? error.status
+        : error instanceof SessionFormatMismatch
+          ? 409
+          : error instanceof SessionVocabularyError
+            ? 409
+            : 500;
     const message = error instanceof Error ? error.message : String(error);
     if (status >= 500) console.error(`[cell] ${req.method} ${req.url}: ${message}`);
     if (!res.headersSent) send(res, status, { error: message });
@@ -1590,7 +1682,7 @@ function pendingHandoffDrain(adopt: (refs: Array<{ session: string; turnId: stri
         console.warn(`[cell] handoff ${ref.turnId} in ${ref.session}: the old turn did not leave in time`);
         try {
           const file = sessionOf(ref.session);
-          file.append(
+          appendRecord(file,
             "message/notice",
             {
               text: `热替换交接超时：旧回合 ${ref.turnId} 没有在 ${Math.round(HANDOFF_WAIT_MS / 1000)} 秒内退出，它仍在旧代码里；它结束后可以手动继续。`
@@ -1606,7 +1698,7 @@ function pendingHandoffDrain(adopt: (refs: Array<{ session: string; turnId: stri
       remaining.push(ref);
       continue;
     }
-    let file: SessionFile;
+    let file: LiveSession;
     try {
       file = sessionOf(ref.session);
     } catch {
@@ -1656,15 +1748,15 @@ async function prepareRestart(): Promise<number> {
       const turn = lastTurn(file.records());
       if (turn !== undefined && isOpen(turn) && turn.turnId === activeTurn.turnId) {
         for (const call of danglingCalls(file.records())) {
-          file.append("tool/result", {
+          appendRecord(file, "tool/result", {
             ...(call.toolCallId === undefined ? {} : { toolCallId: call.toolCallId }),
             name: call.name,
             ok: false,
             preview: INTERRUPTED_RESULT
           });
         }
-        file.append("turn/interrupt", { turnId: turn.turnId, reason: "restart" }, { eventId: `${turn.turnId}:interrupt` });
-        file.append(
+        appendRecord(file, "turn/interrupt", { turnId: turn.turnId, reason: "restart" }, { eventId: `${turn.turnId}:interrupt` });
+        appendRecord(file,
           "turn/end",
           { turnId: turn.turnId, status: "interrupted", reason: "restart" },
           { eventId: `${turn.turnId}:end` }
@@ -1712,10 +1804,52 @@ handoffTimer.unref?.();
 setTimeout(() => pendingHandoffDrain(adoptHandoffs), 0).unref?.();
 
 /**
+ * The formats of the sessions this generation would keep serving: the live
+ * registry, the current session and every session with an active turn.
+ *
+ * A generation that cannot read one of them must not take over. The check runs
+ * before the swap commits, so an unsupported format rejects the new code while
+ * the old generation keeps serving — instead of the new code appending its own
+ * vocabulary into an old header and producing a mixed log nobody can read.
+ */
+function liveFormatProblems(): string[] {
+  const problems: string[] = [];
+  const seen = new Set<string>();
+  const known = Object.keys(SESSION_FORMATS).join(", ");
+  const check = (id: string, format: unknown): void => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    if (typeof format === "string" && isKnownFormat(format)) return;
+    problems.push(
+      `session ${id}: format ${typeof format === "string" ? `"${format}"` : "(missing)"} is not one of this build's formats (${known})`
+    );
+  };
+  for (const [id, file] of sessions) {
+    const header = (file as { header?: { format?: unknown } } | undefined)?.header;
+    check(id, header?.format);
+  }
+  if (shared.session !== undefined) {
+    const file = shared.session as { id?: unknown; header?: { format?: unknown } };
+    check(typeof file.id === "string" ? file.id : "(current)", file.header?.format);
+  }
+  for (const id of turns.keys()) {
+    if (seen.has(id)) continue;
+    let format: unknown;
+    try {
+      format = inspectSession(dataDir, id).format;
+    } catch {
+      format = undefined;
+    }
+    check(id, format);
+  }
+  return problems;
+}
+
+/**
  * Pre-flight self-check the boot layer runs before this generation may serve:
- * a tool without a prompt entry, an unbuildable contract or a shell manifest
- * with no entry chunk rejects the swap while the previous generation keeps
- * serving.
+ * a tool without a prompt entry, an unbuildable contract, a shell manifest
+ * with no entry chunk or a live session in a format this build does not know
+ * rejects the swap while the previous generation keeps serving.
  */
 function verify(): void {
   for (const name of CELL_TOOL_NAMES) {
@@ -1724,6 +1858,10 @@ function verify(): void {
   buildContract({ id: cellId, name: manifest.name, tools: [...CELL_TOOL_NAMES] });
   if (existsSync(join(shellRoot, ".vite", "manifest.json")) && uiManifest().entry === undefined) {
     throw new Error("shell manifest has no entry chunk");
+  }
+  const problems = liveFormatProblems();
+  if (problems.length > 0) {
+    throw new Error(`live session format not supported by this build: ${problems.join("; ")}`);
   }
 }
 

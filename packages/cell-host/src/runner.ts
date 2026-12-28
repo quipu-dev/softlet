@@ -18,7 +18,7 @@ import {
   type ImageRef,
   type ModelProfile
 } from "@softlet/planner";
-import type { SessionFile } from "@softlet/session";
+import { appendRecord, type LiveSession } from "@softlet/session";
 import { buildSystemPrompt } from "./prompt.js";
 import { ensureBlocks, pendingBlockUpdates } from "./blocks.js";
 import { blockLabel } from "./history.js";
@@ -82,7 +82,7 @@ export class CellRunner {
   async run(
     text: string,
     options: {
-      session: SessionFile;
+      session: LiveSession;
       cellRoot: string;
       emit: Emit;
       signal?: AbortSignal;
@@ -139,7 +139,7 @@ export class CellRunner {
       if (!force && Date.now() - lastFlush < 400) return;
       if (draftText === "" && draftThinking === "") return;
       lastFlush = Date.now();
-      session.append("assistant/partial", { runId, draftId: `${runId}:${draftId}`, text: draftText, thinking: draftThinking });
+      appendRecord(session, "assistant/partial", { runId, draftId: `${runId}:${draftId}`, text: draftText, thinking: draftThinking });
       draftText = "";
       draftThinking = "";
     };
@@ -151,7 +151,7 @@ export class CellRunner {
     const installed = ensureBlocks(session, blockInput);
     const history = projectConversation(session.records(), {
       model: profile.model,
-      onDropReasoning: (count) => session.append("reasoning/dropped", { count, model: profile.model })
+      onDropReasoning: (count) => appendRecord(session, "reasoning/dropped", { count, model: profile.model })
     });
     // The last record this run's history covers. A steering message at or below
     // it is already in `history`, so the inbox must not hand it over again.
@@ -159,9 +159,9 @@ export class CellRunner {
     const inbox = options.inbox;
     const images = options.images ?? [];
     if (options.resume === undefined) {
-      session.append("turn/start", { turnId, text, ...(images.length === 0 ? {} : { images }) });
-      session.append("message/user", { text, ...(images.length === 0 ? {} : { images }) });
-      session.append("turn/user", { text, ...(images.length === 0 ? {} : { images }) });
+      appendRecord(session, "turn/start", { turnId, text, ...(images.length === 0 ? {} : { images }) });
+      appendRecord(session, "message/user", { text, ...(images.length === 0 ? {} : { images }) });
+      appendRecord(session, "turn/user", { text, ...(images.length === 0 ? {} : { images }) });
       // The first message names the session; later turns leave the title alone.
       ensureSessionTitle(session, text);
     } else {
@@ -176,7 +176,7 @@ export class CellRunner {
         ...(options.resume.limit === undefined ? {} : { limit: options.resume.limit }),
         ...(options.resume.budget === undefined ? {} : { budget: options.resume.budget })
       });
-      session.append("turn/resume", {
+      appendRecord(session, "turn/resume", {
         turnId,
         attempt: options.resume.attempt,
         mode: options.resume.mode,
@@ -187,7 +187,7 @@ export class CellRunner {
       // notice and no extra context. The notice stays in the record for the
       // reader (silent notices are skipped by the model projection).
       const silent = options.resume.mode === "reload";
-      session.append("message/notice", { text: notice, ...(silent ? { silent: true } : {}) });
+      appendRecord(session, "message/notice", { text: notice, ...(silent ? { silent: true } : {}) });
       if (!silent) {
         // The projection above ran before these records were written, so the
         // notice is not in it. Put it on the history as the last user turn: the
@@ -198,7 +198,7 @@ export class CellRunner {
 
     const persist = (record: ConversationRecord): void => {
       if (record.kind === "assistant") {
-        session.append("message/assistant", {
+        appendRecord(session, "message/assistant", {
           text: record.text,
           ...(record.reasoning === undefined ? {} : { reasoning: record.reasoning }),
           ...(record.toolCalls === undefined ? {} : { toolCalls: record.toolCalls }),
@@ -210,7 +210,7 @@ export class CellRunner {
         draftThinking = "";
         draftId += 1;
       } else {
-        session.append("message/tool", {
+        appendRecord(session, "message/tool", {
           toolCallId: record.toolCallId,
           name: record.name,
           text: record.text,
@@ -289,7 +289,7 @@ export class CellRunner {
               // existence is what tells a session "this host reports what it
               // read" apart from a log written before it did. A session whose
               // every sentence went unread would otherwise look like an old one.
-              session.append("turn/request", {
+              appendRecord(session, "turn/request", {
                 ...(turnId === undefined ? {} : { turnId }),
                 seqs: fresh.map((message) => message.seq)
               });
@@ -384,7 +384,7 @@ export class CellRunner {
             toolSteps += 1;
             flushDraft(true);
             emit({ type: "tool", phase: "call", name, arguments: args, ...(actionId === undefined ? {} : { toolCallId: actionId }) });
-            session.append("tool/call", { name, arguments: args, ...(actionId === undefined ? {} : { toolCallId: actionId }) });
+            appendRecord(session, "tool/call", { name, arguments: args, ...(actionId === undefined ? {} : { toolCallId: actionId }) });
             break;
           }
           case "tool_progress": {
@@ -413,7 +413,7 @@ export class CellRunner {
               ...(actionId === undefined ? {} : { toolCallId: actionId }),
               ...(picture === undefined ? {} : { image: picture.image, sourcePath: picture.sourcePath })
             });
-            session.append("tool/result", {
+            appendRecord(session, "tool/result", {
               name,
               ok,
               preview,
@@ -429,7 +429,7 @@ export class CellRunner {
             const outcome = asRecord(observation.result);
             if (name === "apply" && ok && outcome.reloaded === true) {
               const callId = providerCallId(session, name) ?? actionId;
-              session.append("message/tool", {
+              appendRecord(session, "message/tool", {
                 name,
                 text: preview,
                 ...(callId === undefined ? {} : { toolCallId: callId })
@@ -458,7 +458,7 @@ export class CellRunner {
               ...(reasoning === undefined ? {} : { reasoning }),
               ...(estimated ? { estimated } : {})
             });
-            session.append("usage", {
+            appendRecord(session, "usage", {
               input: input ?? 0,
               output: output ?? 0,
               total: total ?? 0,
@@ -505,7 +505,7 @@ export class CellRunner {
     // says the call may or may not have taken effect.
     for (const [actionId, name] of openCalls) {
       emit({ type: "tool", phase: "result", name, ok: false, preview: INTERRUPTED_RESULT, toolCallId: actionId });
-      session.append("tool/result", { name, ok: false, preview: INTERRUPTED_RESULT, toolCallId: actionId });
+      appendRecord(session, "tool/result", { name, ok: false, preview: INTERRUPTED_RESULT, toolCallId: actionId });
     }
     openCalls.clear();
     // A stop is not a failure: it leaves a notice, not a red answer bubble.
@@ -514,14 +514,14 @@ export class CellRunner {
     const stopped = signal?.aborted === true || result.status === "stopped";
     const interrupted = stopped ? (options.interruptedReason?.() ?? "user") : undefined;
     const answer = output ?? (stopped || error === undefined ? "" : `（这一轮失败：${error}）`);
-    if (answer !== "") session.append("turn/assistant", { text: answer });
+    if (answer !== "") appendRecord(session, "turn/assistant", { text: answer });
     if (result.status !== "completed") {
       // Failures and aborts are visible in `.softlet/run.log`, not only in the browser.
       console.warn(`[cell] turn ${stopped ? "stopped" : "failed"}: ${error ?? result.status}`);
       // A reload handoff's continuation notice is written by the next
       // generation; writing a second one here would duplicate the same fact.
       if (interrupted !== "reload") {
-        session.append("message/notice", {
+        appendRecord(session, "message/notice", {
           text:
             interrupted === "restart"
               ? "这一轮因重启结束；重启后不会自动续跑，可以手动继续。"
@@ -535,7 +535,7 @@ export class CellRunner {
     // Close the turn last, after every message and notice it owns. A stopped
     // turn closes as interrupted: the reader can ask to continue it, but the
     // host never continues it on its own.
-    session.append("turn/end", {
+    appendRecord(session, "turn/end", {
       turnId,
       status: stopped ? "interrupted" : result.status === "completed" ? "done" : "failed",
       ...(interrupted === undefined ? {} : { reason: interrupted })
@@ -603,7 +603,7 @@ function imageOf(
  * plans; on a reload handoff the persisted tool message has to pair with the
  * assistant message that is already in the log.
  */
-function providerCallId(session: SessionFile, name: string): string | undefined {
+function providerCallId(session: LiveSession, name: string): string | undefined {
   const records = session.records();
   for (let index = records.length - 1; index >= 0; index -= 1) {
     const record = records[index];

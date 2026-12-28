@@ -91,11 +91,14 @@ export type Config = {
   revision?: number;
 };
 
-export type SessionState = "ok" | "unreadable-format" | "unreadable-header";
+export type SessionState = "ok" | "unreadable-format" | "unreadable-header" | "invalid-records";
 
 export type SessionSummary = {
   id: string;
-  /** `ok` is the only state this page can open; the others are reported as-is. */
+  /**
+   * `ok` and `invalid-records` can be opened; the latter read-only, because its
+   * log holds a record type its format does not allow.
+   */
   state: SessionState;
   /** The format id from the header, when the header was readable at all. */
   format?: string;
@@ -104,6 +107,8 @@ export type SessionSummary = {
   /** When the log last moved; the list is ordered by this, newest first. */
   updatedAt?: number;
   records?: number;
+  /** Record types outside the session format's vocabulary; present for `invalid-records`. */
+  unknownTypes?: string[];
   running?: boolean;
 };
 

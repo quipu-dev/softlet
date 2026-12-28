@@ -17,14 +17,75 @@ import { join, resolve, sep } from "node:path";
  * every cell may invent its own — so the id must not depend on a shared
  * counter or registry; `date.sequence` would hand every cell's first format of
  * the day the same name. The timestamp prefix is for people and for sorting
- * files; the reader compares ids for equality only and never infers age or
- * compatibility from them. A breaking change mints a new id; there is no
- * compatible successor and no migration is promised, so an id that is not this
- * one is refused rather than guessed at. Logs written before ids carry
- * `version: 1` and are adopted as this first format once, not as a lasting
- * compatibility promise (ADR-TVK120VX).
+ * files; the reader compares ids for equality and membership only and never
+ * infers age or compatibility from them.
+ *
+ * A build knows a set of formats, each with its own fixed vocabulary
+ * (ADR-TVK120VX): old-format sessions stay readable and writable in their own
+ * vocabulary, new sessions are written in the current format, and an id this
+ * build does not know is refused rather than guessed at. A new record type (or
+ * a changed meaning or shape of an existing one) mints a new format; there is
+ * no version inheritance between formats and no migration. Logs written before
+ * ids carry `version: 1` and are adopted as the first format once, not as a
+ * lasting compatibility promise.
  */
+
+/** The format new sessions are written in; minted with {@link mintSessionFormat}. */
 export const SESSION_FORMAT = "01M9G0FKZQBHMSQ8QB0W9TFJ1C";
+
+/**
+ * The record types the current format allows. Every type this cell writes
+ * belongs here, plus the legacy `transaction/reject` the projection still reads
+ * from old logs.
+ */
+const SESSION_FORMAT_RECORDS = [
+  "session/prompt",
+  "session/title",
+  "message/user",
+  "message/assistant",
+  "message/tool",
+  "message/notice",
+  "message/context",
+  "turn/start",
+  "turn/user",
+  "turn/assistant",
+  "turn/end",
+  "turn/resume",
+  "turn/interrupt",
+  "turn/request",
+  "turn/abandon",
+  "tool/call",
+  "tool/result",
+  "assistant/partial",
+  "reasoning/dropped",
+  "usage",
+  "transaction/reject"
+] as const;
+
+/**
+ * Known format id → the record types that format allows. Each format declares
+ * its own vocabulary: a newer format does not inherit an older one's list, so
+ * adding a type is always a deliberate edit of one format's declaration.
+ */
+export type SessionFormats = Readonly<Record<string, readonly string[]>>;
+
+export const SESSION_FORMATS: SessionFormats = {
+  [SESSION_FORMAT]: SESSION_FORMAT_RECORDS
+};
+
+/** Whether this build (or the given table) knows the format id. */
+export function isKnownFormat(format: string, formats: SessionFormats = SESSION_FORMATS): boolean {
+  return Object.hasOwn(formats, format);
+}
+
+/** The record types a format allows, or undefined for a format this table does not know. */
+export function sessionVocabulary(
+  format: string,
+  formats: SessionFormats = SESSION_FORMATS
+): ReadonlySet<string> | undefined {
+  if (!Object.hasOwn(formats, format)) return undefined;
+  return new Set(formats[format] ?? []);
+}
 
 /** Crockford base32: no I, L, O or U. */
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
@@ -54,7 +115,7 @@ export function mintSessionFormat(now: number = Date.now(), random: Uint8Array =
 
 export type SessionHeader = {
   type: "session";
-  /** {@link SESSION_FORMAT} as written; this build only writes that one. */
+  /** The format id as written; new sessions get {@link SESSION_FORMAT}. */
   format: string;
   id: string;
   instanceId: string;
@@ -69,8 +130,12 @@ export type SessionRecord = {
   eventId?: string;
 };
 
-/** What a session's header says about whether this build can open it. */
-export type SessionState = "ok" | "unreadable-format" | "unreadable-header";
+/**
+ * What a session's header and log say about whether this build can open it.
+ * `invalid-records` is a known format whose log holds a type that format's
+ * vocabulary does not allow: readable and exportable, never appended to.
+ */
+export type SessionState = "ok" | "unreadable-format" | "unreadable-header" | "invalid-records";
 
 export type SessionSummary = {
   id: string;
@@ -82,6 +147,8 @@ export type SessionSummary = {
   updatedAt?: number;
   title?: string;
   records?: number;
+  /** Record types outside the session format's vocabulary; present for `invalid-records`. */
+  unknownTypes?: string[];
 };
 
 /** The session is intact but written in a format this build does not read. */
@@ -89,12 +156,68 @@ export class SessionFormatMismatch extends Error {
   constructor(
     readonly sessionId: string,
     readonly found: string,
-    readonly expected: string
+    /** The format this build writes; the ids it knows are in `known`. */
+    readonly expected: string,
+    readonly known: readonly string[] = [expected]
   ) {
-    super(`session ${sessionId}: format "${found}" is not "${expected}"`);
+    super(`session ${sessionId}: format "${found}" is not one of this build's formats (${known.join(", ")})`);
     this.name = "SessionFormatMismatch";
   }
 }
+
+/**
+ * A record type that the session's own format does not allow. Thrown instead
+ * of writing: the format's vocabulary is what every reader of that format
+ * projects, so a record outside it would make the log a mixture no reader of
+ * either format can read whole.
+ */
+export class SessionVocabularyError extends Error {
+  constructor(
+    readonly sessionId: string,
+    readonly format: string,
+    readonly types: readonly string[],
+    /**
+     * `type` when the append asked for a type outside the vocabulary; `log`
+     * when the log already holds one; `format` when the record may only be
+     * written in the current write format and this session is an older one.
+     */
+    readonly reason: "type" | "log" | "format" = "type"
+  ) {
+    super(
+      reason === "type"
+        ? `session ${sessionId}: record type "${types[0] ?? ""}" is not in format "${format}"'s vocabulary`
+        : reason === "log"
+          ? `session ${sessionId}: format "${format}" does not allow record type(s) ${types.map((type) => `"${type}"`).join(", ")} already in the log`
+          : `session ${sessionId}: record type "${types[0] ?? ""}" may only be written in the current format "${SESSION_FORMAT}"; this session is "${format}"`
+    );
+    this.name = "SessionVocabularyError";
+  }
+}
+
+/**
+ * The part of a session a generation may rely on across a hot replacement.
+ *
+ * A live session object is created by the generation that opened it and keeps
+ * that generation's class: its successor inherits it with only these members
+ * guaranteed (`docs/hot-reload.md`). Typing shared state and host helpers as
+ * `LiveSession` makes calling a method this generation added — which an
+ * inherited object does not have — a compile error instead of a crash in the
+ * middle of a handed-off turn. New methods on `SessionFile` are for objects
+ * this generation created; writes go through {@link appendRecord} and
+ * {@link appendCurrentRecord}, reads through `header` and `records()`.
+ */
+export type LiveSession = {
+  readonly id: string;
+  readonly header: SessionHeader;
+  records(): SessionRecord[];
+  refresh(): void;
+  title(): string | undefined;
+  append(
+    type: string,
+    data: Record<string, unknown>,
+    options?: { eventId?: string; time?: number }
+  ): SessionRecord | undefined;
+};
 
 /**
  * The file name is a locator, not a format identity: the format lives in the
@@ -168,22 +291,36 @@ function isSessionRecord(value: unknown): value is SessionRecord {
   return true;
 }
 
-export class SessionFile {
+export class SessionFile implements LiveSession {
   readonly instanceDir: string;
   readonly header: SessionHeader;
   readonly path: string;
+  /** The record types the header's format allows; the single write gate. */
+  readonly #vocabulary: ReadonlySet<string>;
   #records?: SessionRecord[];
   #eventIds?: Set<string>;
+  /** Records in the log whose type the header's format does not allow. */
+  #unknown: Array<{ seq: number; type: string }> = [];
   /** File size the cache was built from, so another writer can be noticed. */
   #size = -1;
   #torn = 0;
   /** A crash left the last line without a newline; the next append starts fresh. */
   #tailBroken = false;
 
-  constructor(instanceDir: string, header: SessionHeader, path = sessionPath(instanceDir, header.id)) {
+  constructor(
+    instanceDir: string,
+    header: SessionHeader,
+    path: string,
+    formats: SessionFormats = SESSION_FORMATS
+  ) {
     this.instanceDir = instanceDir;
     this.header = header;
     this.path = path;
+    const vocabulary = sessionVocabulary(header.format, formats);
+    if (vocabulary === undefined) {
+      throw new SessionFormatMismatch(header.id, header.format, SESSION_FORMAT, Object.keys(formats));
+    }
+    this.#vocabulary = vocabulary;
   }
 
   get id(): string {
@@ -193,6 +330,16 @@ export class SessionFile {
   records(): SessionRecord[] {
     if (this.#records === undefined) this.#load();
     return [...(this.#records ?? [])];
+  }
+
+  /**
+   * Records whose type the header's format does not allow, in log order. A
+   * known-format session with any of these is readable and exportable but not
+   * writable: the format's vocabulary is what its readers project.
+   */
+  violations(): Array<{ seq: number; type: string }> {
+    if (this.#records === undefined) this.#load();
+    return [...this.#unknown];
   }
 
   /**
@@ -225,10 +372,22 @@ export class SessionFile {
     return typeof last?.data.title === "string" ? last.data.title : undefined;
   }
 
+  /**
+   * The only way a record enters a session log. The type must belong to the
+   * header's format vocabulary, and the log must not already hold a type it
+   * does not allow: either way nothing is written and the caller sees why.
+   */
   append(type: string, data: Record<string, unknown>, options: { eventId?: string; time?: number } = {}): SessionRecord | undefined {
+    if (!this.#vocabulary.has(type)) {
+      throw new SessionVocabularyError(this.id, this.header.format, [type]);
+    }
     // Adopt records another writer appended before computing the next seq.
     // The old check-before-refresh let two writers both emit the same seq.
     this.refresh();
+    if (this.#unknown.length > 0) {
+      const types = [...new Set(this.#unknown.map((entry) => entry.type))];
+      throw new SessionVocabularyError(this.id, this.header.format, types, "log");
+    }
     if (options.eventId !== undefined && this.hasEvent(options.eventId)) return undefined;
 
     const records = this.#records ?? [];
@@ -312,6 +471,9 @@ export class SessionFile {
     this.#records = records;
     this.#eventIds = eventIds;
     this.#torn = torn;
+    this.#unknown = records
+      .filter((record) => !this.#vocabulary.has(record.type))
+      .map((record) => ({ seq: record.seq, type: record.type }));
     // What the cache was built from; `refresh` compares against it.
     try {
       this.#size = statSync(this.path).size;
@@ -321,18 +483,71 @@ export class SessionFile {
   }
 }
 
+/**
+ * The single write gate for every record in this cell.
+ *
+ * The check runs here, in the calling generation's own code, instead of only
+ * inside `SessionFile.append`: a generation inherits live `SessionFile` objects
+ * created by its predecessor, and those keep the predecessor's class (its
+ * `append`, its methods). Judging the format through `header` and `records()`
+ * — the shape every generation of `SessionFile` has — is what makes the gate
+ * hold across a hot replacement, and what keeps new code from calling a method
+ * an older instance does not have.
+ */
+export function appendRecord(
+  session: LiveSession,
+  type: string,
+  data: Record<string, unknown>,
+  options: { eventId?: string; time?: number } = {}
+): SessionRecord | undefined {
+  const format = session.header?.format;
+  const vocabulary = typeof format === "string" ? sessionVocabulary(format) : undefined;
+  if (vocabulary === undefined) {
+    throw new SessionFormatMismatch(session.id, typeof format === "string" ? format : "unknown", SESSION_FORMAT, Object.keys(SESSION_FORMATS));
+  }
+  if (!vocabulary.has(type)) throw new SessionVocabularyError(session.id, format as string, [type]);
+  // Judge the log on disk, not a cache a predecessor generation may hold.
+  session.refresh();
+  const foreign = [...new Set(session.records().filter((record) => !vocabulary.has(record.type)).map((record) => record.type))];
+  if (foreign.length > 0) throw new SessionVocabularyError(session.id, format as string, foreign, "log");
+  return session.append(type, data, options);
+}
+
+/**
+ * Append a record that only the current write format may hold.
+ *
+ * A record type added together with a new format (ADR-AGA35MQD) is written
+ * through this gate: a session in an older known format is refused outright,
+ * so a new type can never enter an old-format log. Writes that may target any
+ * known session — the ordinary turn, host and recovery paths — use
+ * {@link appendRecord}, whose types are allowed by every known format.
+ */
+export function appendCurrentRecord(
+  session: LiveSession,
+  type: string,
+  data: Record<string, unknown>,
+  options: { eventId?: string; time?: number } = {}
+): SessionRecord | undefined {
+  const format = session.header?.format;
+  if (format !== SESSION_FORMAT) {
+    throw new SessionVocabularyError(session.id, typeof format === "string" ? format : "unknown", [type], "format");
+  }
+  return appendRecord(session, type, data, options);
+}
+
 type HeaderRead =
   | { kind: "ok"; header: SessionHeader }
   | { kind: "unreadable" }
   | { kind: "format"; found: string; createdAt?: number };
 
 /**
- * A header is either readable in this build's format, readable but in another
- * format, or not readable at all. Nothing here compares formats for order: an
- * unknown id may be older or newer than this build, and guessing would be the
- * misread the boundary exists to prevent.
+ * A header is either readable in one of this build's formats, readable but in
+ * a format this build does not know, or not readable at all. Nothing here
+ * compares formats for order: an unknown id may be older or newer than the
+ * ones this build knows, and guessing would be the misread the boundary exists
+ * to prevent.
  */
-function readHeader(path: string): HeaderRead {
+function readHeader(path: string, formats: SessionFormats): HeaderRead {
   let first: string;
   try {
     first = readFileSync(path, "utf8").split("\n")[0] ?? "";
@@ -361,7 +576,7 @@ function readHeader(path: string): HeaderRead {
     const found = header.version === undefined ? "unknown" : String(header.version);
     return { kind: "format", found, createdAt };
   }
-  if (format !== SESSION_FORMAT) return { kind: "format", found: format, createdAt };
+  if (!isKnownFormat(format, formats)) return { kind: "format", found: format, createdAt };
   return {
     kind: "ok",
     header: {
@@ -374,6 +589,11 @@ function readHeader(path: string): HeaderRead {
   };
 }
 
+/**
+ * Create a session in the format this build writes. There is no way to create
+ * one in an older format: a fixture format exists only in a test's own table,
+ * and an old session keeps its header by being opened, not by being minted.
+ */
 export function createSession(instanceDir: string, instanceId: string, options: { id?: string; now?: number } = {}): SessionFile {
   const now = options.now ?? Date.now();
   const id = options.id ?? `sess-${now.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
@@ -396,19 +616,21 @@ export function createSession(instanceDir: string, instanceId: string, options: 
 }
 
 /**
- * Open a session this build reads. A file in another format is refused with
- * {@link SessionFormatMismatch} instead of being projected with the wrong
- * vocabulary; the caller may report it, but must not convert or overwrite it.
+ * Open a session in a format this build knows. A file in a format outside the
+ * table is refused with {@link SessionFormatMismatch} instead of being
+ * projected with the wrong vocabulary; the caller may report it, but must not
+ * convert or overwrite it. A known format with a record outside its vocabulary
+ * opens read-only: its log projects, and every append is refused.
  */
-export function openSession(instanceDir: string, id: string): SessionFile {
+export function openSession(instanceDir: string, id: string, formats: SessionFormats = SESSION_FORMATS): SessionFile {
   const path = sessionPath(instanceDir, id);
   if (!existsSync(path)) throw new Error(`session not found: ${id}`);
 
-  const read = readHeader(path);
+  const read = readHeader(path, formats);
   if (read.kind === "unreadable") throw new Error(`session header unreadable: ${id}`);
-  if (read.kind === "format") throw new SessionFormatMismatch(id, read.found, SESSION_FORMAT);
+  if (read.kind === "format") throw new SessionFormatMismatch(id, read.found, SESSION_FORMAT, Object.keys(formats));
   if (read.header.id !== id) throw new Error(`session header id does not match ${id}`);
-  return new SessionFile(instanceDir, read.header, path);
+  return new SessionFile(instanceDir, read.header, path, formats);
 }
 
 /**
@@ -424,11 +646,11 @@ function modifiedAt(path: string): number | undefined {
 }
 
 /** What this build can say about a session without opening it. Never throws for format or header damage. */
-export function inspectSession(instanceDir: string, id: string): SessionSummary {
+export function inspectSession(instanceDir: string, id: string, formats: SessionFormats = SESSION_FORMATS): SessionSummary {
   const path = sessionPath(instanceDir, id);
   if (!existsSync(path)) throw new Error(`session not found: ${id}`);
 
-  const read = readHeader(path);
+  const read = readHeader(path, formats);
   if (read.kind === "unreadable") {
     const updatedAt = modifiedAt(path);
     return { id, state: "unreadable-header", ...(updatedAt === undefined ? {} : { updatedAt }) };
@@ -448,18 +670,23 @@ export function inspectSession(instanceDir: string, id: string): SessionSummary 
     return { id, state: "unreadable-header", ...(updatedAt === undefined ? {} : { updatedAt }) };
   }
   try {
-    const file = new SessionFile(instanceDir, read.header);
+    const file = new SessionFile(instanceDir, read.header, path, formats);
     const records = file.records();
     const title = file.title();
-    return {
+    const violations = file.violations();
+    const summary = {
       id,
-      state: "ok",
+      state: violations.length === 0 ? ("ok" as const) : ("invalid-records" as const),
       format: read.header.format,
       createdAt: read.header.createdAt,
       updatedAt: records.at(-1)?.time ?? read.header.createdAt,
       ...(title === undefined ? {} : { title }),
-      records: records.length
+      records: records.length,
+      ...(violations.length === 0
+        ? {}
+        : { unknownTypes: [...new Set(violations.map((entry) => entry.type))] })
     };
+    return summary;
   } catch {
     const updatedAt = modifiedAt(path);
     return { id, state: "unreadable-header", ...(updatedAt === undefined ? {} : { updatedAt }) };
@@ -473,8 +700,8 @@ export function setCurrentSession(instanceDir: string, id: string): void {
   writeFileSync(join(sessionsRoot(instanceDir), CURRENT_POINTER), `${clean}\n`);
 }
 
-export function selectSession(instanceDir: string, id: string): SessionFile {
-  const file = openSession(instanceDir, id);
+export function selectSession(instanceDir: string, id: string, formats: SessionFormats = SESSION_FORMATS): SessionFile {
+  const file = openSession(instanceDir, id, formats);
   setCurrentSession(instanceDir, file.id);
   return file;
 }
@@ -492,7 +719,7 @@ export function deleteSession(instanceDir: string, id: string): void {
 }
 
 /** The active session of an instance, created on first use. */
-export function currentSession(instanceDir: string, instanceId: string): SessionFile {
+export function currentSession(instanceDir: string, instanceId: string, formats: SessionFormats = SESSION_FORMATS): SessionFile {
   const pointer = join(sessionsRoot(instanceDir), CURRENT_POINTER);
   if (existsSync(pointer)) {
     const id = readFileSync(pointer, "utf8").trim();
@@ -505,14 +732,14 @@ export function currentSession(instanceDir: string, instanceId: string): Session
       }
       if (present) {
         try {
-          return openSession(instanceDir, id);
+          return openSession(instanceDir, id, formats);
         } catch (error) {
           // Neither a crash-destroyed header nor a format this build does not
-          // read may keep the cell from starting; the old files stay untouched
+          // know may keep the cell from starting; the old files stay untouched
           // and remain visible through `inspectSession`.
           const why =
             error instanceof SessionFormatMismatch
-              ? `format "${error.found}" is not "${error.expected}"`
+              ? `format "${error.found}" is not one of this build's formats (${error.known.join(", ")})`
               : "unreadable header";
           console.warn(`session ${id}: ${why}; starting a new session, old files untouched`);
         }
@@ -522,7 +749,7 @@ export function currentSession(instanceDir: string, instanceId: string): Session
   return createSession(instanceDir, instanceId);
 }
 
-export function listSessions(instanceDir: string): SessionSummary[] {
+export function listSessions(instanceDir: string, formats: SessionFormats = SESSION_FORMATS): SessionSummary[] {
   const root = sessionsRoot(instanceDir);
   if (!existsSync(root)) return [];
 
@@ -530,7 +757,7 @@ export function listSessions(instanceDir: string): SessionSummary[] {
     .filter((entry) => entry.isDirectory())
     .map((entry) => {
       try {
-        return inspectSession(instanceDir, entry.name);
+        return inspectSession(instanceDir, entry.name, formats);
       } catch {
         // A directory that lost its file is reported, not hidden.
         return { id: entry.name, state: "unreadable-header" as const };

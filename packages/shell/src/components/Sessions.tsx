@@ -148,7 +148,7 @@ export function Sessions(props: {
       <ul className="sessions-list">
         {shown.map((session) => {
           const expanded = menu?.id === session.id;
-          const readable = session.state === "ok";
+          const readable = session.state === "ok" || session.state === "invalid-records";
           const stamp = session.updatedAt ?? session.createdAt;
           return (
             <li
@@ -160,7 +160,13 @@ export function Sessions(props: {
               <button
                 className="pick"
                 disabled={!readable}
-                title={readable ? undefined : "本版本不认识这个会话的格式，未打开"}
+                title={
+                  readable
+                    ? session.state === "invalid-records"
+                      ? "这个会话里有本格式不允许的记录类型，只能查看"
+                      : undefined
+                    : "本版本不认识这个会话的格式，未打开"
+                }
                 onClick={() => void props.onSelect(session.id)}
               >
                 <strong>
@@ -170,7 +176,12 @@ export function Sessions(props: {
                   {session.title ?? session.id}
                 </strong>
                 {readable ? (
-                  <span>{stamp === undefined ? "" : `最后更新 ${formatStamp(stamp)}`}</span>
+                  <span>
+                    {stamp === undefined ? "" : `最后更新 ${formatStamp(stamp)}`}
+                    {session.state === "invalid-records"
+                      ? ` · 词表外记录 ${(session.unknownTypes ?? []).join("、")} · 只能查看`
+                      : ""}
+                  </span>
                 ) : (
                   <span className="session-format">
                     {session.state === "unreadable-format" ? `格式 ${session.format ?? "未知"}` : "文件头读不了"} · 本版本读不了

@@ -43,4 +43,16 @@ describe("unreadable sessions", () => {
     // The notice describes state; conversion is not something the host can promise.
     expect(notice).not.toMatch(/迁移|升级|恢复|修复/);
   });
+
+  it("does not count a readable session with foreign records as unreadable", () => {
+    // A known format whose log holds a type it does not allow is still shown in
+    // the list and can be opened read-only; it is not one of the files this
+    // build cannot open.
+    expect(
+      unreadableNotice([
+        ...sessions,
+        { id: "sess-mixed", state: "invalid-records", format: "01M9G0FKZQBHMSQ8QB0W9TFJ1C", unknownTypes: ["x/y"], createdAt: 5 }
+      ])
+    ).toBeUndefined();
+  });
 });

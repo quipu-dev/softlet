@@ -240,6 +240,8 @@ SSE 事件、游标、限制与错误码（`format` 是契约格式 id；它属�
 
 会话是记忆，不是软件状态：切换会话不改变源码，两个会话的 `message/*` 互不可见。
 会话在首条用户消息落盘时自动取名（折叠空白后截断，长度见 `title.ts`），列表显示标题而不是 id。
+
+会话的 format 是它自己的固定词表身份（`packages/session/src/index.ts` 的 `SESSION_FORMATS`，ADR-AGA35MQD）：一个构建认识一组 format，每个 format 声明自己允许的记录类型集合；新会话写当前 `SESSION_FORMAT`，已知旧 format 的会话原样读取、按它自己的词表继续追加，header 不重写、不自动迁移。唯一写入出口 `appendRecord()`（`SessionFile.append()` 同样校验）拒绝词表外的类型（不写这一行）；只属于当前写 format 的记录走 `appendCurrentRecord()`，旧 format 会话被它拒绝；日志里已混入词表外类型的会话只读（列表状态 `invalid-records`），拒绝追加与自动续跑。`apply` 换代码前校验 live 会话的 format 都在本构建的已知集合内，否则拒绝换代码并列出 session id 与 format。未知 format 的会话在列表里可见、不打开、不修改。
 崩溃留下半行 JSON 时，读取跳过那一行并在 `run.log` 里说一句；下一次追加会另起一行，
 不会把新记录粘到残行上。
 一轮失败或被中止时，写一条 `message/notice`，同时写一行到 `.softlet/run.log`；

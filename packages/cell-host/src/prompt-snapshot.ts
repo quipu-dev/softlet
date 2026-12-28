@@ -14,7 +14,7 @@
  * identity — travels as context blocks, so it never needs this snapshot moved.
  */
 import { createHash } from "node:crypto";
-import type { SessionFile } from "@softlet/session";
+import { appendRecord, type LiveSession } from "@softlet/session";
 
 /** The session record that owns the frozen text. */
 const PROMPT_RECORD = "session/prompt";
@@ -34,7 +34,7 @@ export function hashPrompt(text: string): string {
 }
 
 /** The snapshot this session already committed, when there is one. */
-export function frozenPrompt(session: SessionFile): FrozenPrompt | undefined {
+export function frozenPrompt(session: LiveSession): FrozenPrompt | undefined {
   const record = session.records().filter((entry) => entry.type === PROMPT_RECORD).at(-1);
   if (record === undefined || typeof record.data.text !== "string") return undefined;
   const text = record.data.text;
@@ -43,11 +43,11 @@ export function frozenPrompt(session: SessionFile): FrozenPrompt | undefined {
 }
 
 /** The prompt this session uses: the frozen text, or a fresh one committed now. */
-export function ensurePrompt(session: SessionFile, build: () => string): FrozenPrompt {
+export function ensurePrompt(session: LiveSession, build: () => string): FrozenPrompt {
   const frozen = frozenPrompt(session);
   if (frozen !== undefined) return frozen;
   const text = build();
   const hash = hashPrompt(text);
-  const record = session.append(PROMPT_RECORD, { text, hash });
+  const record = appendRecord(session, PROMPT_RECORD, { text, hash });
   return { text, hash, created: true, ...(record === undefined ? {} : { frozenAt: record.time }) };
 }

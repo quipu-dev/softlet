@@ -13,7 +13,7 @@
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { SessionFile } from "@softlet/session";
+import { appendRecord, type LiveSession } from "@softlet/session";
 import { configHome } from "./machine.js";
 import { hashPrompt } from "./prompt-snapshot.js";
 import { CELL_TOOL_NAMES, TOOL_PROMPTS } from "./tools.js";
@@ -134,7 +134,7 @@ export type LoadedBlock = {
 };
 
 /** The newest block per name already in the log. */
-export function latestBlocks(session: SessionFile): Map<string, LoadedBlock> {
+export function latestBlocks(session: LiveSession): Map<string, LoadedBlock> {
   const blocks = new Map<string, LoadedBlock>();
   for (const record of session.records()) {
     if (record.type !== BLOCK_RECORD) continue;
@@ -169,13 +169,13 @@ export type InstalledBlock = { block: BlockName; text: string };
  * can say so while the turn runs: a session's first turn would otherwise carry
  * them invisibly until it ended.
  */
-export function ensureBlocks(session: SessionFile, input: BlockInput): InstalledBlock[] {
+export function ensureBlocks(session: LiveSession, input: BlockInput): InstalledBlock[] {
   const held = latestBlocks(session);
   const appended: InstalledBlock[] = [];
   for (const block of blockBodies(input)) {
     if (held.has(block.name)) continue;
     const text = renderBlock(block.name, block.body, "load");
-    session.append(BLOCK_RECORD, {
+    appendRecord(session, BLOCK_RECORD, {
       block: block.name,
       text,
       mode: "load",
@@ -215,7 +215,7 @@ export type BlockUpdate = {
  * Writing the replacement is the caller's job, because the same queue carries
  * it to the request that is about to be made.
  */
-export function pendingBlockUpdates(session: SessionFile, input: BlockInput): BlockUpdate[] {
+export function pendingBlockUpdates(session: LiveSession, input: BlockInput): BlockUpdate[] {
   const held = latestBlocks(session);
   const updates: BlockUpdate[] = [];
   for (const block of blockBodies(input)) {

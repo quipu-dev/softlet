@@ -13,7 +13,9 @@ import type { SessionSummary } from "./types.js";
  * is not something the host can promise.
  */
 export function unreadableNotice(sessions: readonly SessionSummary[]): string | undefined {
-  const count = sessions.filter((session) => session.state !== "ok").length;
+  const count = sessions.filter(
+    (session) => session.state === "unreadable-format" || session.state === "unreadable-header"
+  ).length;
   if (count === 0) return undefined;
   return `${count} 个会话的文件本版本读不了：未打开，也未修改。`;
 }

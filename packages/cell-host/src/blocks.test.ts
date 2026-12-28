@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import type { SessionFile, SessionRecord } from "@softlet/session";
+import { SESSION_FORMAT, type LiveSession, type SessionRecord } from "@softlet/session";
 import { BLOCKS, ensureBlocks, latestBlocks, pendingBlockUpdates, renderBlock, blockBodies } from "./blocks.js";
 import { CELL_TOOL_NAMES, TOOL_PROMPTS } from "./tools.js";
 
@@ -31,10 +31,14 @@ function input(extra: { tools?: readonly string[] } = {}) {
 }
 
 /** Only `records` and `append` are used, so a log array is a whole session here. */
-function fakeSession(log: SessionRecord[] = []): SessionFile & { log: SessionRecord[] } {
+function fakeSession(log: SessionRecord[] = []): LiveSession & { log: SessionRecord[] } {
   const records = [...log];
   const session = {
     log: records,
+    id: "sess-fake",
+    header: { type: "session", format: SESSION_FORMAT, id: "sess-fake", instanceId: "test", createdAt: 0 },
+    refresh: () => {},
+    title: () => undefined,
     records: () => [...records],
     append: (type: string, data: Record<string, unknown>) => {
       const record: SessionRecord = { type, seq: records.length + 1, time: records.length + 1, data };
@@ -42,7 +46,7 @@ function fakeSession(log: SessionRecord[] = []): SessionFile & { log: SessionRec
       return record;
     }
   };
-  return session as unknown as SessionFile & { log: SessionRecord[] };
+  return session as unknown as LiveSession & { log: SessionRecord[] };
 }
 
 afterEach(() => rmSync(root, { recursive: true, force: true }));
