@@ -20,10 +20,9 @@ import {
 } from "@softlet/planner";
 import { appendRecord, type LiveSession } from "@softlet/session";
 import { buildSystemPrompt } from "./prompt.js";
-import { ensureBlocks, pendingBlockUpdates } from "./blocks.js";
+import { ensureBlocks, pendingBlockUpdates, type ToolCatalogEntry } from "./blocks.js";
 import { blockLabel } from "./history.js";
-import { CELL_TOOL_NAMES, createCellTools } from "./tools.js";
-import type { ApplyResult } from "./state.js";
+import { toolRegistry, type WiredTool } from "./wiring.js";
 import { projectConversation } from "./conversation.js";
 import type { InboxMessage, SessionInbox } from "./inbox.js";
 import { ensureSessionTitle } from "./title.js";
@@ -31,7 +30,6 @@ import { ensurePrompt } from "./prompt-snapshot.js";
 import { resumeNotice } from "./resume-notice.js";
 import { INTERRUPTED_RESULT, type ResumeMode, type ResumeReason } from "./turn.js";
 import type { AttachmentStore } from "./attachments.js";
-import type { JobService } from "./jobs.js";
 
 export type CellProfile = ModelProfile;
 
@@ -51,17 +49,17 @@ export class CellRunner {
   readonly #apiKey?: string;
   readonly #name: string;
   readonly #profile: CellProfile;
-  readonly #onApply?: (handoff?: { session: string; turnId: string }) => Promise<ApplyResult>;
   readonly #attachments?: AttachmentStore;
-  readonly #jobs: JobService;
   readonly #maxFailures?: number;
+  /** The tools the host wired in: the only list the run knows. */
+  readonly #tools: readonly WiredTool[];
 
   constructor(options: {
     name: string;
     apiKey?: string;
     profile: CellProfile;
-    jobs: JobService;
-    onApply?: (handoff?: { session: string; turnId: string }) => Promise<ApplyResult>;
+    /** Wired tools, in the order the host serves them. */
+    tools: readonly WiredTool[];
     attachments?: AttachmentStore;
     /** Failed observations before a turn stops; omitted means no failure cap. */
     maxFailures?: number;
@@ -69,8 +67,7 @@ export class CellRunner {
     this.#name = options.name;
     this.#apiKey = options.apiKey;
     this.#profile = options.profile;
-    this.#jobs = options.jobs;
-    this.#onApply = options.onApply;
+    this.#tools = options.tools;
     this.#attachments = options.attachments;
     this.#maxFailures = options.maxFailures;
   }
@@ -147,7 +144,12 @@ export class CellRunner {
     // Blocks a session holds (identity, conventions, catalog) are written
     // before the projection, so the turn that installs them already carries
     // them and later turns project them from the log like any other message.
-    const blockInput = { cellRoot, name: this.#name };
+    const toolCatalog: ToolCatalogEntry[] = this.#tools.map((tool) => ({
+      name: tool.name,
+      snippet: tool.prompt.snippet,
+      guidelines: tool.prompt.guidelines
+    }));
+    const blockInput = { cellRoot, name: this.#name, tools: toolCatalog };
     const installed = ensureBlocks(session, blockInput);
     const history = projectConversation(session.records(), {
       model: profile.model,
@@ -317,25 +319,17 @@ export class CellRunner {
           })
     });
 
-    const tools = createCellTools({
-      cellRoot,
-      jobs: this.#jobs,
+    const toolNames = this.#tools.map((tool) => tool.name);
+    const tools = toolRegistry(this.#tools, {
       sessionId: options.session.id,
-      ...(options.turnId === undefined ? {} : { turnId: options.turnId }),
-      ...(this.#onApply === undefined
-        ? {}
-        : {
-            onApply: (handoff?: { session: string; turnId: string }) =>
-              this.#onApply?.(handoff ?? { session: options.session.id, turnId }) as Promise<ApplyResult>
-          }),
-      ...(this.#attachments === undefined ? {} : { attachments: this.#attachments })
+      ...(options.turnId === undefined ? {} : { turnId: options.turnId })
     });
     const engine = createAgentEngine({
       planner,
       policy: new BasicPolicy({
         maxSteps: Number.POSITIVE_INFINITY,
         ...(this.#maxFailures === undefined ? {} : { maxFailures: this.#maxFailures }),
-        allowedTools: [...CELL_TOOL_NAMES]
+        allowedTools: toolNames
       }),
       stateStore: new InMemoryStateStore(),
       toolRegistry: tools,
@@ -351,7 +345,7 @@ export class CellRunner {
       role: "builder",
       goal: "把用户想要的功能写进这个 cell 的源码",
       instructions: "整个文件夹都是可改源码；改完 packages/ 后用 apply 让改动热替换生效。",
-      tools: [...CELL_TOOL_NAMES],
+      tools: toolNames,
       maxSteps: 10_000
     };
 

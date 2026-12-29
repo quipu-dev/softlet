@@ -11,6 +11,7 @@
  */
 import { CELL_LIMITS } from "./tools.js";
 import { MAX_AUTO_RESUME } from "./turn.js";
+import type { RouteMethod, WiredRoute } from "./wiring.js";
 
 /**
  * Format id of the contract vocabulary. Equality only, like the manifest and
@@ -23,10 +24,12 @@ export type ContractInput = {
   name: string;
   model?: string;
   tools: readonly string[];
+  /** Routes wired in by the wiring entries; their descriptions become endpoints. */
+  routes?: readonly WiredRoute[];
 };
 
 export type Endpoint = {
-  method: "GET" | "POST" | "PUT" | "DELETE";
+  method: RouteMethod;
   path: string;
   request?: string;
   response: string;
@@ -37,7 +40,8 @@ export type EventDescription = {
   fields: readonly string[];
 };
 
-const ENDPOINTS: readonly Endpoint[] = [
+/** Endpoints the host itself serves; wired routes are appended to these. */
+const BASE_ENDPOINTS: readonly Endpoint[] = [
   { method: "GET", path: "/health", response: "ok, id, cell, planner, model, provider, baseURL, modelSource, key, keyName, error?, tools, revision, generation, bootId, generations?, running, runningSessions, turns" },
   { method: "GET", path: "/api/health", response: "same as /health" },
   { method: "GET", path: "/api/contract", response: "format, cell, tools, concurrency, endpoints, events, history, limits, errors" },
@@ -101,11 +105,38 @@ export type Contract = {
   endpoints: readonly Endpoint[];
   events: readonly EventDescription[];
   history: { cursor: "seq"; hasMore: "boolean"; nextCursor: "string | null" };
-  limits: typeof CELL_LIMITS & { requestBodyBytes: number; imageBytes: number };
+  limits: ContractLimits;
   errors: readonly number[];
 };
 
+/** The limits are this cell's numbers, plus whatever a wired route declares. */
+export type ContractLimits = typeof CELL_LIMITS & { requestBodyBytes: number; imageBytes: number } & Record<string, number>;
+
 export function buildContract(input: ContractInput): Contract {
+  const routes = input.routes ?? [];
+  const endpoints: Endpoint[] = [
+    ...BASE_ENDPOINTS,
+    ...routes.map((route) => ({
+      method: route.method,
+      path: route.pattern,
+      ...(route.describe.request === undefined ? {} : { request: route.describe.request }),
+      response: route.describe.response
+    }))
+  ];
+  const limits: ContractLimits = {
+    ...CELL_LIMITS,
+    requestBodyBytes: 1_000_000,
+    imageBytes: 50 * 1024 * 1024
+  };
+  for (const route of routes) {
+    for (const [name, value] of Object.entries(route.limits ?? {})) {
+      const known = limits[name];
+      if (known !== undefined && known !== value) {
+        throw new Error(`route ${route.method} ${route.pattern} redeclares limit ${name} as ${value} (was ${known})`);
+      }
+      limits[name] = value;
+    }
+  }
   return {
     format: CONTRACT_FORMAT,
     cell: {
@@ -121,14 +152,10 @@ export function buildContract(input: ContractInput): Contract {
       maxAttemptsPerTurn: MAX_AUTO_RESUME,
       resumeModes: ["auto", "manual"]
     },
-    endpoints: ENDPOINTS,
+    endpoints,
     events: EVENTS,
     history: { cursor: "seq", hasMore: "boolean", nextCursor: "string | null" },
-    limits: {
-      ...CELL_LIMITS,
-      requestBodyBytes: 1_000_000,
-      imageBytes: 50 * 1024 * 1024
-    },
+    limits,
     errors: [400, 403, 404, 405, 409, 413, 500, 503]
   };
 }

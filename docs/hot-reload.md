@@ -64,11 +64,15 @@ runner、kernel、planner 和页面产物全部换新。换代码只有 `apply`�
    模型上下文里没有——日志已经结束在 apply 的工具结果上。`apply` 的结果带回新生成的 `tools`
    与相对旧生成的 `addedTools` / `removedTools`，让模型下一步就知道新工具已经在请求 schema 里。
 
-## 新增一个工具
+## 新增一个工具或路由
 
-改 `packages/cell-host/src/tools.ts` 的 `CELL_TOOL_NAMES` / `TOOL_PROMPTS` 和注册表，然后 `apply`：
+在 `packages/cell-host/src/wiring/` 加一个接线文件（或改已有的，如 `core.ts`），导出 `mount(ctx)`，
+在返回的 `tools` / `routes` 里列出这次暴露的入口；实现写在哪都行（工具自带 `prompt`，路由自带
+`describe`）。没有第二张清单要改，然后 `apply`：
 
-- 构建成功即热换生成，新回合（以及被交接的当前回合）的工具 schema 来自新生成的模块。
+- 宿主在 `createHost` 里扫 `wiring/`（按文件名，`core` 先）并调用每个 `mount(ctx)`；装配失败（工具重名、
+  缺提示词、路由重复或遮蔽、limit 冲突）会让这一代拒绝接管，旧生成继续服务。
+- 构建成功即热换生成，新回合（以及被交接的当前回合）的工具 schema 与路由来自新生成的模块。
 - `blocks.ts` 对比工具名集合，在下一次请求前追加 `<softlet:update kind="tool_catalog">`，写明新增/移除；
   会话里工具目录块的摘要因此与请求里的 schema 一致。
 - 旧生成里尚未结束的步骤仍用旧快照，这是有意为之：一次模型请求的工具集合在一个 step 内不漂移。
@@ -91,7 +95,7 @@ runner、kernel、planner 和页面产物全部换新。换代码只有 `apply`�
 
 ## 用户重启
 
-`POST /api/restart` 是唯一的进程换代入口，面向用户而不是模型工具（`CELL_TOOL_NAMES` 不变）。
+`POST /api/restart` 是唯一的进程换代入口，面向用户而不是模型工具（接线不变）。
 它是进程级动作，所以由启动层提供：
 
 - **契约**：无参数。空 body 或 `{}` 之外的一切返回 400 `restart_takes_no_options`；沿用本地请求守卫；

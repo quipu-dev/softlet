@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildSystemPrompt } from "./prompt.js";
-import { CELL_TOOL_NAMES } from "./tools.js";
+
+/** The core tool names; the prompt itself must not list any of them. */
+const CORE_TOOLS = ["read", "write", "edit", "shell", "job", "apply"];
 
 describe("system prompt", () => {
   it("carries the reading rule for named blocks", () => {
@@ -25,7 +27,7 @@ describe("system prompt", () => {
 
   it("no longer describes the cell or its tool catalog", () => {
     const text = buildSystemPrompt();
-    for (const name of CELL_TOOL_NAMES) expect(text).not.toContain(`- ${name}：`);
+    for (const name of CORE_TOOLS) expect(text).not.toContain(`- ${name}：`);
     expect(text).not.toContain("dist/cell-host/main.js");
     expect(text).not.toContain("AGENTS.md");
     expect(text).not.toContain("/home/");

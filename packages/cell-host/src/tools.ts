@@ -1,26 +1,21 @@
 /**
- * The tools the model gets. Relative paths resolve against the cell folder;
+ * The tools the model gets: relative paths resolve against the cell folder;
  * absolute paths reach anywhere, because a cell repairs other cells and `shell`
  * could always leave anyway.
+ *
+ * Each tool carries what the prompt says about it (its `prompt`) next to the
+ * implementation, so a tool cannot exist without a snippet. The host serves
+ * these through `wiring/core.ts`; nothing outside this file lists them.
  */
 import { isUtf8 } from "node:buffer";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
-import { ToolRegistry, type JsonObject, type ToolContext } from "@softlet/kernel";
-import { mediaTypeOfBuffer, type AttachmentStore } from "./attachments.js";
-import {
-  JOB_TAIL_BYTES,
-  MAX_FINISHED_JOBS,
-  MAX_JOB_LABEL,
-  MAX_RUNNING_JOBS,
-  type JobService
-} from "./jobs.js";
+import type { JsonObject, JsonValue, ToolContext } from "@softlet/kernel";
+import { mediaTypeOfBuffer } from "./attachments.js";
+import { JOB_TAIL_BYTES, MAX_FINISHED_JOBS, MAX_JOB_LABEL, MAX_RUNNING_JOBS, type JobService } from "./jobs.js";
 import type { ApplyResult } from "./state.js";
-
-export const CELL_TOOL_NAMES = ["read", "write", "edit", "shell", "job", "apply"] as const;
-
-export type CellToolName = (typeof CELL_TOOL_NAMES)[number];
+import type { CellRun, WiredTool, WiringContext } from "./wiring.js";
 
 const MAX_READ_LINES = 2000;
 const MAX_READ_BYTES = 50 * 1024;
@@ -37,65 +32,6 @@ const MAX_SHELL_TIMEOUT_SECONDS = 86_400;
 const JOB_WAIT_DEFAULT_SECONDS = 120;
 const JOB_WAIT_MAX_SECONDS = 600;
 
-/**
- * What the prompt says about each tool. Kept next to the implementation so a new
- * tool cannot appear in the prompt without existing, or exist without a snippet.
- */
-export const TOOL_PROMPTS: Record<CellToolName, { snippet: string; guidelines: string[] }> = {
-  read: {
-    snippet: "读取文件内容（UTF-8 文本或 PNG/JPEG/GIF/WebP 图片）；大文件用 offset/limit 按行分段；目录用 shell。",
-    guidelines: [
-      "看过的内容已经在上下文里；同一文件没变不必再 read，但它被 shell、构建或别的会话改过之后要重读。",
-      "读取图片会消耗约 1000 token 并留在历史里；同一张图不必反复读。",
-      "需要列目录时用 shell（例如 ls），read 只读文件；其他二进制文件用 shell，不要 read。"
-    ]
-  },
-  write: {
-    snippet: `整文件覆盖写入（UTF-8 文本，最多 ${MAX_WRITE} 字节）；父目录会自动创建；新建文件、大改用它。`,
-    guidelines: ["新建文件或整体重写用 write；改局部用 edit；删除、移动、改权限用 shell。"]
-  },
-  edit: {
-    snippet: "局部替换 UTF-8 文本；oldString 必须逐字匹配且恰好出现一次；小改优先用它。",
-    guidelines: [`oldString 要带足够上下文以唯一定位；改动后的文件最长 ${MAX_WRITE} 字节，且不会新建文件。`]
-  },
-  shell: {
-    snippet: `在 cell 根目录用 /bin/bash 跑一条命令；默认前台等 ${SHELL_FOREGROUND_SECONDS} 秒，没结束就转后台并返回 jobId；timeout 秒是硬上限（到点结束、不转后台）。无 TTY、无 stdin、每次新进程；超过 ${MAX_SHELL_LINES} 行或 ${MAX_SHELL_BYTES / 1024}KB 只留尾部，完整输出落文件。`,
-    guidelines: [
-      "命令在 cell 根目录执行，每次都是新的 /bin/bash：无 TTY、stdin 为 /dev/null；cd 与环境变量不跨调用保留，交互式命令用非交互参数。",
-      "边界是 OS 权限，不是工具；没有路径沙箱，可以 cd ..、联网、删文件。",
-      "需要盯住结果就在转后台后拿到的 jobId 上用 job wait <id>，不要 sleep 轮询，也不要反复 job read。",
-      "传了 timeout 就是硬上限；想让服务/长任务继续跑，别传 timeout。",
-      `输出只保留最后 ${MAX_SHELL_LINES} 行 / ${MAX_SHELL_BYTES / 1024}KB；完整输出路径见结果的 fullOutputPath（转后台后见 log）。`
-    ]
-  },
-  job: {
-    snippet: "后台任务：start 启动，list/read/wait/stop 只认本会话启动的任务；任务跨回合存在，热替换不结束，宿主进程退出时结束。",
-    guidelines: [
-      "要跑服务、监听、需要之后再看的命令用 job start；一次性且很快结束的命令用 shell。",
-      "start 时给一个短标签（如「开发服务器」），任务页和 job list 用它识别；不填就用命令首行。",
-      `需要结果用 job wait <id>（默认 ${JOB_WAIT_DEFAULT_SECONDS} 秒、最多 ${JOB_WAIT_MAX_SECONDS} 秒；超时返回仍在运行），不要 sleep 轮询。`,
-      `job read 只回最后 ${JOB_TAIL_BYTES / 1024}KB（看 truncated）；完整日志在结果或 start 返回的 log 路径。停止回合不会停止后台任务。`,
-      `同时最多 ${MAX_RUNNING_JOBS} 个运行中的任务（宿主级，跨会话共享）；已完成任务不占并发位，可见的已完成任务最多保留 ${MAX_FINISHED_JOBS} 个，旧的会被淘汰。`
-    ]
-  },
-  apply: {
-    snippet: "重建产物并热替换正在运行的服务（必须调用它，改动的源码才会在活的 cell 生效；apply 只构建、不跑测试）；返回构建日志、新的工具清单与工具增减；产物没变时返回 unchanged 且不换代码。改完 packages/ 后调用；构建失败时旧产物继续服务。页面刷新是显式操作。",
-    guidelines: [
-      "改完 packages/ 后调用 apply；shell 里的 pnpm build / pnpm test / pnpm probe 只是离线验证，不会更新正在运行的服务，也不会把新工具加进你的工具清单。",
-      "新增或修改工具/路由后先 apply：只有调用它的这个回合会在工具边界交给新代码继续，下一步就能直接调用新工具，再去做测试验证；其它正在运行的回合留在旧生成里跑完，不会被中断。",
-      "apply 的产物与当前生成逐字节相同时（unchanged:true、reloaded:false）不换代码也不打断回合，可以直接继续；它仍然会跑一次增量构建/输入摘要检查。",
-      "apply 构建成功后立即热替换服务端（路由、工具、内核、planner 都是新代码），不需要重启；结果里的 addedTools/removedTools/tools 就是新请求里的工具事实。",
-      "apply 失败时会把构建错误原样返回，旧产物继续服务；修好再 apply。",
-      "页面上的界面产物也在 apply 时更新，但页面不会自动刷新；浮层会提示刷新，由读者决定。",
-      "apply 串行执行：另一个构建在进行时，它会等前一个结束。",
-      "不要和别的工具调用放在同一批：最好单独调用 apply；同批时把它放在最后，后面不要再有调用。同批排在 apply 之后的调用会在旧生成里继续跑，可能拖到热替换交接超时。",
-      "改了启动层 packages/cell-host/src/main.ts 时 apply 会返回 bootChanged:true：产物已构建但运行中的进程仍跑旧启动层。让进程换代用用户端点 POST /api/restart（会打断所有会话且不自动续跑，不要自行调用）；它也会回收累积的旧模块图。",
-      "改了启动器 start.js 时，改动由下一次 apply 的构建子进程加载，不需要重启；共享状态协议变化、外部依赖（尤其原生插件）升级、agent.json 的 runtime.entry 改动需要新进程。",
-      "新增工具要同时登记到 CELL_TOOL_NAMES、TOOL_PROMPTS 与 createCellTools 的注册表；热换前的 verify 会检查每个工具名都有提示词条目。"
-    ]
-  }
-};
-
 export type { ApplyResult };
 
 /** The limits the tools enforce. `/api/contract` publishes these as facts. */
@@ -110,28 +46,11 @@ export const CELL_LIMITS = {
   jobs: MAX_RUNNING_JOBS
 } as const;
 
-export type CellToolsOptions = {
-  cellRoot: string;
-  /** Host-level background processes; shared by every run in the cell. */
-  jobs: JobService;
-  /** The session and turn a job belongs to. */
-  sessionId: string;
-  turnId?: string;
-  /** Test seam: shorten the foreground budget. */
-  shellForegroundMs?: number;
-  /** Rebuild the artifacts and bump the revision the page watches. */
-  onApply?: (handoff?: { session: string; turnId: string }) => Promise<ApplyResult>;
-  /** Durable image storage; read admits pictures here before they reach history. */
-  attachments?: AttachmentStore;
-};
-
-export function createCellTools(options: CellToolsOptions): ToolRegistry {
-  const root = resolve(options.cellRoot);
-  const attachments = options.attachments;
-  const jobs = options.jobs;
-  const sessionId = options.sessionId;
-  const turnId = options.turnId;
-  const foregroundMs = options.shellForegroundMs ?? SHELL_FOREGROUND_SECONDS * 1000;
+export function coreTools(ctx: WiringContext): WiredTool[] {
+  const root = resolve(ctx.cellRoot);
+  const attachments = ctx.attachments;
+  const jobs = ctx.jobs;
+  const foregroundMs = ctx.shellForegroundMs ?? SHELL_FOREGROUND_SECONDS * 1000;
 
   /**
    * Relative paths resolve against the cell; absolute paths are used as given.
@@ -143,9 +62,9 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     return { rel: value, target: resolve(root, value) };
   }
 
-  const registry = new ToolRegistry();
+  const tools: WiredTool[] = [];
 
-  registry.register({
+  tools.push({
     name: "read",
     description: `读取文件内容。相对路径从 cell 根算起，绝对路径与 ../ 可到任何地方（没有路径沙箱）。按 UTF-8 读文本；PNG/JPEG/GIF/WebP 图片会规范化后作为图片进入上下文；其他二进制文件不要 read，用 shell。单次最多 ${MAX_READ_LINES} 行或 ${MAX_READ_BYTES / 1024}KB，更大文件用 offset/limit；超过 ${MAX_READ_INPUT / (1024 * 1024)}MB 的文件拒绝。目录请用 shell（例如 ls）。`,
     inputSchema: {
@@ -160,6 +79,15 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     },
     sideEffectLevel: "read",
     requiredScopes: [],
+    prompt: {
+      snippet:
+        "读取文件内容（UTF-8 文本或 PNG/JPEG/GIF/WebP 图片）；大文件用 offset/limit 按行分段；目录用 shell。",
+      guidelines: [
+        "看过的内容已经在上下文里；同一文件没变不必再 read，但它被 shell、构建或别的会话改过之后要重读。",
+        "读取图片会消耗约 1000 token 并留在历史里；同一张图不必反复读。",
+        "需要列目录时用 shell（例如 ls），read 只读文件；其他二进制文件用 shell，不要 read。"
+      ]
+    },
     execute: async (args) => {
       const { rel, target } = targetOf(args.path);
       if (!existsSync(target)) throw new Error(`not_found: ${rel}`);
@@ -179,7 +107,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     }
   });
 
-  registry.register({
+  tools.push({
     name: "write",
     description: `写入文本文件（UTF-8）；父目录不存在会自动创建。整文件覆盖，最多 ${MAX_WRITE} 字节；改局部请优先用 edit；删除、移动、改权限用 shell。绝对路径与 ../ 可写到 cell 外（没有路径沙箱）；二进制文件用 shell。`,
     inputSchema: {
@@ -190,6 +118,10 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     },
     sideEffectLevel: "write",
     requiredScopes: [],
+    prompt: {
+      snippet: `整文件覆盖写入（UTF-8 文本，最多 ${MAX_WRITE} 字节）；父目录会自动创建；新建文件、大改用它。`,
+      guidelines: ["新建文件或整体重写用 write；改局部用 edit；删除、移动、改权限用 shell。"]
+    },
     execute: async (args) => {
       const { rel, target } = targetOf(args.path);
       const content = typeof args.content === "string" ? args.content : "";
@@ -202,7 +134,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     }
   });
 
-  registry.register({
+  tools.push({
     name: "edit",
     description: `在文本文件里把 oldString 逐字替换成 newString（UTF-8）。oldString 必须非空、恰好出现一次（含空白与换行）；不会新建文件；结果文件最多 ${MAX_WRITE} 字节；二进制不要用 edit。绝对路径与 ../ 可指向 cell 外（没有路径沙箱）。`,
     inputSchema: {
@@ -217,6 +149,10 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     },
     sideEffectLevel: "write",
     requiredScopes: [],
+    prompt: {
+      snippet: "局部替换 UTF-8 文本；oldString 必须逐字匹配且恰好出现一次；小改优先用它。",
+      guidelines: [`oldString 要带足够上下文以唯一定位；改动后的文件最长 ${MAX_WRITE} 字节，且不会新建文件。`]
+    },
     execute: async (args) => {
       const { rel, target } = targetOf(args.path);
       if (!existsSync(target)) throw new Error(`not_found: ${rel}`);
@@ -236,7 +172,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     }
   });
 
-  registry.register({
+  tools.push({
     name: "shell",
     description: `在 cell 根目录用 /bin/bash -c 运行一条命令，返回 stdout/stderr/exitCode。默认在前台等 ${SHELL_FOREGROUND_SECONDS} 秒；没结束就转入后台并返回 jobId 与 log（用 job read/wait/stop）。传 timeout（秒）是硬上限，到点结束、不转后台。每次都是新进程：无 TTY、stdin 为 /dev/null；cd 与环境变量不跨调用保留。超过 ${MAX_SHELL_LINES} 行或 ${MAX_SHELL_BYTES / 1024}KB 只保留尾部，完整输出落文件；运行中输出会陆续显示。它不是沙箱。`,
     inputSchema: {
@@ -253,14 +189,24 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     },
     sideEffectLevel: "destructive",
     requiredScopes: [],
-    execute: async (args, context) => {
+    prompt: {
+      snippet: `在 cell 根目录用 /bin/bash 跑一条命令；默认前台等 ${SHELL_FOREGROUND_SECONDS} 秒，没结束就转后台并返回 jobId；timeout 秒是硬上限（到点结束、不转后台）。无 TTY、无 stdin、每次新进程；超过 ${MAX_SHELL_LINES} 行或 ${MAX_SHELL_BYTES / 1024}KB 只留尾部，完整输出落文件。`,
+      guidelines: [
+        "命令在 cell 根目录执行，每次都是新的 /bin/bash：无 TTY、stdin 为 /dev/null；cd 与环境变量不跨调用保留，交互式命令用非交互参数。",
+        "边界是 OS 权限，不是工具；没有路径沙箱，可以 cd ..、联网、删文件。",
+        "需要盯住结果就在转后台后拿到的 jobId 上用 job wait <id>，不要 sleep 轮询，也不要反复 job read。",
+        "传了 timeout 就是硬上限；想让服务/长任务继续跑，别传 timeout。",
+        `输出只保留最后 ${MAX_SHELL_LINES} 行 / ${MAX_SHELL_BYTES / 1024}KB；完整输出路径见结果的 fullOutputPath（转后台后见 log）。`
+      ]
+    },
+    execute: async (args, context, run) => {
       const command = typeof args.command === "string" ? args.command.trim() : "";
       if (command === "") throw new Error("command_required");
-      return runShell(command, timeoutMsOf(args.timeout), context);
+      return runShell(command, timeoutMsOf(args.timeout), context, run);
     }
   });
 
-  registry.register({
+  tools.push({
     name: "job",
     description: `后台任务：start 启动并返回 id（及 log）；list 只列本会话的任务；read 读尾部日志；wait 等结束（默认 ${JOB_WAIT_DEFAULT_SECONDS} 秒、最多 ${JOB_WAIT_MAX_SECONDS} 秒）；stop 结束整个进程组。read/wait/stop 只认本会话的 id，跨会话返回 unknown_job。任务跨回合存在、热替换不结束，宿主进程退出时结束；同时最多 ${MAX_RUNNING_JOBS} 个运行中的任务，已完成任务最多保留 ${MAX_FINISHED_JOBS} 个；完整日志在 .softlet/jobs/ 下。`,
     inputSchema: {
@@ -283,24 +229,37 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     },
     sideEffectLevel: "destructive",
     requiredScopes: [],
-    execute: async (args, context) => {
+    prompt: {
+      snippet:
+        "后台任务：start 启动，list/read/wait/stop 只认本会话启动的任务；任务跨回合存在，热替换不结束，宿主进程退出时结束。",
+      guidelines: [
+        "要跑服务、监听、需要之后再看的命令用 job start；一次性且很快结束的命令用 shell。",
+        "start 时给一个短标签（如「开发服务器」），任务页和 job list 用它识别；不填就用命令首行。",
+        `需要结果用 job wait <id>（默认 ${JOB_WAIT_DEFAULT_SECONDS} 秒、最多 ${JOB_WAIT_MAX_SECONDS} 秒；超时返回仍在运行），不要 sleep 轮询。`,
+        `job read 只回最后 ${JOB_TAIL_BYTES / 1024}KB（看 truncated）；完整日志在结果或 start 返回的 log 路径。停止回合不会停止后台任务。`,
+        `同时最多 ${MAX_RUNNING_JOBS} 个运行中的任务（宿主级，跨会话共享）；已完成任务不占并发位，可见的已完成任务最多保留 ${MAX_FINISHED_JOBS} 个，旧的会被淘汰。`
+      ]
+    },
+    execute: async (args, context, run) => {
       const action = typeof args.action === "string" ? args.action : "";
       const id = typeof args.id === "string" ? args.id.trim() : "";
+      const sessionId = run.sessionId;
       if (action === "start") {
         return startJob(
           typeof args.command === "string" ? args.command.trim() : "",
-          typeof args.label === "string" ? args.label.trim().slice(0, MAX_JOB_LABEL) : ""
+          typeof args.label === "string" ? args.label.trim().slice(0, MAX_JOB_LABEL) : "",
+          run
         );
       }
       if (action === "list") return { jobs: jobs.list({ sessionId }).map(describeJob) } as unknown as JsonObject;
       if (action === "read") {
-        requireJob(id);
+        requireJob(id, run);
         const tail = jobs.readTail(id);
         return { ...describeJob(jobs.summary(id, sessionId)), ...tail } as unknown as JsonObject;
       }
-      if (action === "wait") return waitJob(id, args.timeoutSeconds, context);
+      if (action === "wait") return waitJob(id, args.timeoutSeconds, context, run);
       if (action === "stop") {
-        requireJob(id);
+        requireJob(id, run);
         const stopped = jobs.stop(id, sessionId);
         if (!stopped.stopped) return stopped as unknown as JsonObject;
         // Give the signal a moment so the result says what actually happened.
@@ -311,20 +270,39 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     }
   });
 
-  registry.register({
+  tools.push({
     name: "apply",
-    description: "重建产物并热替换正在运行的服务（只跑 pnpm build/test 不会更新活的服务；apply 只构建、不运行测试）；返回构建日志、新的工具清单与工具增减。改完 packages/ 后调用；构建失败时旧产物继续服务。页面刷新是显式操作。",
+    description:
+      "重建产物并热替换正在运行的服务（只跑 pnpm build/test 不会更新活的服务；apply 只构建、不运行测试）；返回构建日志、新的工具清单与工具增减。改完 packages/ 后调用；构建失败时旧产物继续服务。页面刷新是显式操作。",
     inputSchema: { type: "object", additionalProperties: false, properties: {} },
     sideEffectLevel: "write",
     requiredScopes: [],
-    execute: async () => {
-      if (options.onApply === undefined) throw new Error("apply_unavailable");
-      const handoff = turnId === undefined ? undefined : { session: sessionId, turnId };
-      return (await options.onApply(handoff)) as unknown as JsonObject;
+    prompt: {
+      snippet:
+        "重建产物并热替换正在运行的服务（必须调用它，改动的源码才会在活的 cell 生效；apply 只构建、不跑测试）；返回构建日志、新的工具清单与工具增减；产物没变时返回 unchanged 且不换代码。改完 packages/ 后调用；构建失败时旧产物继续服务。页面刷新是显式操作。",
+      guidelines: [
+        "改完 packages/ 后调用 apply；shell 里的 pnpm build / pnpm test / pnpm probe 只是离线验证，不会更新正在运行的服务，也不会把新工具加进你的工具清单。",
+        "新增或修改工具/路由后先 apply：只有调用它的这个回合会在工具边界交给新代码继续，下一步就能直接调用新工具，再去做测试验证；其它正在运行的回合留在旧生成里跑完，不会被中断。",
+        "apply 的产物与当前生成逐字节相同时（unchanged:true、reloaded:false）不换代码也不打断回合，可以直接继续；它仍然会跑一次增量构建/输入摘要检查。",
+        "apply 构建成功后立即热替换服务端（路由、工具、内核、planner 都是新代码），不需要重启；结果里的 addedTools/removedTools/tools 就是新请求里的工具事实。",
+        "apply 失败时会把构建错误原样返回，旧产物继续服务；修好再 apply。",
+        "页面上的界面产物也在 apply 时更新，但页面不会自动刷新；浮层会提示刷新，由读者决定。",
+        "apply 串行执行：另一个构建在进行时，它会等前一个结束。",
+        "不要和别的工具调用放在同一批：最好单独调用 apply；同批时把它放在最后，后面不要再有调用。同批排在 apply 之后的调用会在旧生成里继续跑，可能拖到热替换交接超时。",
+        "改了启动层 packages/cell-host/src/main.ts 时 apply 会返回 bootChanged:true：产物已构建但运行中的进程仍跑旧启动层。让进程换代用用户端点 POST /api/restart（会打断所有会话且不自动续跑，不要自行调用）；它也会回收累积的旧模块图。",
+        "改了启动器 start.js 时，改动由下一次 apply 的构建子进程加载，不需要重启；共享状态协议变化、外部依赖（尤其原生插件）升级、agent.json 的 runtime.entry 改动需要新进程。",
+        "新增工具或路由在 packages/cell-host/src/wiring/ 里加一个接线文件，导出 mount(ctx) 返回 { tools, routes }：工具自带 prompt（snippet + guidelines），路由自带 describe（成为 /api/contract 的端点事实）；热换前的 verify 检查每个工具名唯一、prompt 非空、路由不重复不遮蔽。"
+      ]
+    },
+    execute: async (_args, _context, run) => {
+      const handoff = run.turnId === undefined ? undefined : { session: run.sessionId, turnId: run.turnId };
+      return (await ctx.apply(handoff)) as unknown as JsonObject;
     }
   });
 
-  function startJob(command: string, label: string): JsonObject {
+  function startJob(command: string, label: string, run: CellRun): JsonObject {
+    const sessionId = run.sessionId;
+    const turnId = run.turnId;
     const job = jobs.start(command, {
       sessionId,
       origin: "job",
@@ -359,19 +337,19 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
   }
 
   /** A job this run cannot see (another session's, or gone) is not addressable. */
-  function requireJob(id: string): string {
+  function requireJob(id: string, run: CellRun): string {
     if (id === "") throw new Error("id_required");
-    jobs.summary(id, sessionId);
+    jobs.summary(id, run.sessionId);
     return id;
   }
 
-  async function waitJob(id: string, rawTimeout: unknown, context: ToolContext): Promise<JsonObject> {
-    requireJob(id);
+  async function waitJob(id: string, rawTimeout: unknown, context: ToolContext, run: CellRun): Promise<JsonObject> {
+    requireJob(id, run);
     const seconds = rawTimeout === undefined ? JOB_WAIT_DEFAULT_SECONDS : numberOf(rawTimeout);
     if (seconds === undefined || seconds < 1 || seconds > JOB_WAIT_MAX_SECONDS) {
       throw new Error(`invalid_timeout: ${String(rawTimeout)} (1-${JOB_WAIT_MAX_SECONDS} seconds)`);
     }
-    const waited = await jobs.wait(id, seconds * 1000, sessionId, context.abortSignal);
+    const waited = await jobs.wait(id, seconds * 1000, run.sessionId, context.abortSignal);
     return {
       ...describeJob(waited.job),
       settled: waited.settled,
@@ -394,7 +372,8 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
   async function runShell(
     command: string,
     timeoutMs: number | undefined,
-    context: ToolContext
+    context: ToolContext,
+    run: CellRun
   ): Promise<JsonObject> {
     const explicit = timeoutMs !== undefined;
     const budgetMs = timeoutMs ?? foregroundMs;
@@ -410,10 +389,10 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     };
 
     const job = jobs.start(command, {
-      sessionId,
+      sessionId: run.sessionId,
       origin: "shell",
       visible: false,
-      ...(turnId === undefined ? {} : { turnId })
+      ...(run.turnId === undefined ? {} : { turnId: run.turnId })
     });
     const jobId = job.id;
     const detach = jobs.attach(jobId, (chunk, channel) => {
@@ -471,7 +450,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
       ]);
     };
 
-    const waited = await jobs.wait(jobId, budgetMs, sessionId, context.abortSignal);
+    const waited = await jobs.wait(jobId, budgetMs, run.sessionId, context.abortSignal);
     if (waited.settled) return collect(waited.job.exitCode ?? 0);
     if (waited.aborted) {
       await stopAndWait();
@@ -502,7 +481,7 @@ export function createCellTools(options: CellToolsOptions): ToolRegistry {
     } as unknown as JsonObject;
   }
 
-  return registry;
+  return tools;
 }
 
 /** The model-visible path of a job's log; the same path is written by JobService. */

@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { SESSION_FORMAT, createSession, type LiveSession } from "@softlet/session";
 import { createHost } from "./host.js";
 import type { BootApi, SharedState } from "./state.js";
+import type { Wiring } from "./wiring.js";
 
 const roots: string[] = [];
 const savedEnv = new Map<string, string | undefined>();
@@ -57,6 +58,9 @@ function cell(): { root: string; data: string } {
   return { root, data };
 }
 
+/** These tests are about the format check, so the wiring carries nothing. */
+const EMPTY_WIRING: Wiring = { tools: [], routes: [] };
+
 const boot: BootApi = {
   apply: async () => ({ ok: false, revision: 0, log: "" }),
   rebindPort: async (port) => port,
@@ -96,7 +100,7 @@ describe("apply pre-flight format check", () => {
     shared.sessions.set(file.id, file);
     shared.session = file;
 
-    const host = await createHost(shared, boot);
+    const host = await createHost(shared, boot, EMPTY_WIRING);
     expect(() => host.verify?.()).not.toThrow();
   });
 
@@ -108,7 +112,7 @@ describe("apply pre-flight format check", () => {
     shared.sessions.set("sess-future", liveStub("sess-future", "2099-01-01.1"));
     shared.session = current;
 
-    const host = await createHost(shared, boot);
+    const host = await createHost(shared, boot, EMPTY_WIRING);
     expect(() => host.verify?.()).toThrow(/sess-future/);
     expect(() => host.verify?.()).toThrow(/2099-01-01\.1/);
   });
@@ -120,7 +124,7 @@ describe("apply pre-flight format check", () => {
     shared.sessions.set(current.id, current);
     shared.session = current;
 
-    const host = await createHost(shared, boot);
+    const host = await createHost(shared, boot, EMPTY_WIRING);
     expect(() => host.verify?.()).toThrow(/sess-current/);
   });
 
@@ -144,7 +148,7 @@ describe("apply pre-flight format check", () => {
       startedAt: 1
     });
 
-    const host = await createHost(shared, boot);
+    const host = await createHost(shared, boot, EMPTY_WIRING);
     expect(() => host.verify?.()).toThrow(/sess-running/);
     // The check only reads: the file is exactly as it was.
     expect(readFileSync(path, "utf8")).toContain('"2099-01-01.1"');
@@ -187,7 +191,7 @@ describe("apply pre-flight format check", () => {
     writeFileSync(join(dir, "session.jsonl"), `${JSON.stringify(header)}\n${log.map((r) => JSON.stringify(r)).join("\n")}\n`);
     shared.sessions.set("sess-older", older);
 
-    const host = await createHost(shared, boot);
+    const host = await createHost(shared, boot, EMPTY_WIRING);
     await expect(host.recover?.()).resolves.toBeUndefined();
     // A log with a foreign record is left alone: no tool result, no turn end.
     expect(appended).toBe(0);
@@ -201,7 +205,7 @@ describe("apply pre-flight format check", () => {
     shared.sessions.set(file.id, file);
     shared.session = file;
 
-    const host = await createHost(shared, boot);
+    const host = await createHost(shared, boot, EMPTY_WIRING);
     expect(() => host.verify?.()).not.toThrow();
   });
 });

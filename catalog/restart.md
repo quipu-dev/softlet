@@ -4,7 +4,7 @@ description: 用户用 POST /api/restart 让启动器换一个新进程：打断
 
 # restart
 
-入口：`POST /api/restart`（`packages/cell-host/src/main.ts` 启动层）；启动器 `start.js` 收到退出码 75 后重建并同端口起下一代。不是模型工具：`CELL_TOOL_NAMES` 里没有它。
+入口：`POST /api/restart`（`packages/cell-host/src/main.ts` 启动层）；启动器 `start.js` 收到退出码 75 后重建并同端口起下一代。不是模型工具：`wiring/core.ts` 的接线里没有它。
 
 - 无参数：空 body 或 `{}` 之外的一切（`resume`、`session`、`turnId` 等）返回 400 `restart_takes_no_options`；沿用本地请求守卫；成功返回 202（响应字段见 `/api/contract`）。
 - 打断**所有**会话的活动回合：写 `turn/interrupt` 与 `turn/end {status:"interrupted", reason:"restart"}`（runner 的说明写「重启后不会自动续跑，可以手动继续」）；下次启动的回收跳过 `reason:"restart"`，不会自动续跑，读者可用 `POST /api/sessions/resume` 手动继续。

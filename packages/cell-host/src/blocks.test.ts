@@ -3,8 +3,16 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { SESSION_FORMAT, type LiveSession, type SessionRecord } from "@softlet/session";
-import { BLOCKS, ensureBlocks, latestBlocks, pendingBlockUpdates, renderBlock, blockBodies } from "./blocks.js";
-import { CELL_TOOL_NAMES, TOOL_PROMPTS } from "./tools.js";
+import {
+  BLOCKS,
+  ensureBlocks,
+  latestBlocks,
+  pendingBlockUpdates,
+  renderBlock,
+  blockBodies,
+  type BlockInput,
+  type ToolCatalogEntry
+} from "./blocks.js";
 
 let root: string;
 
@@ -26,8 +34,23 @@ function setup(options: { agents?: string; entry?: string; machineAgents?: strin
   return root;
 }
 
-function input(extra: { tools?: readonly string[] } = {}) {
-  return { cellRoot: root, name: "probe", configHome: join(root, "config-home"), ...extra };
+const CATALOG: ToolCatalogEntry[] = [
+  { name: "read", snippet: "读一个文件", guidelines: ["读的规矩一", "共用的规矩"] },
+  { name: "shell", snippet: "跑一条命令", guidelines: ["共用的规矩"] }
+];
+
+/** One tool as the catalog would carry it; the name is all a test needs to vary. */
+function tool(name: string): ToolCatalogEntry {
+  return { name, snippet: `${name} 的说明`, guidelines: [] };
+}
+
+function input(extra: { tools?: readonly ToolCatalogEntry[] } = {}): BlockInput {
+  return {
+    cellRoot: root,
+    name: "probe",
+    configHome: join(root, "config-home"),
+    tools: extra.tools ?? CATALOG
+  };
 }
 
 /** Only `records` and `append` are used, so a log array is a whole session here. */
@@ -78,16 +101,16 @@ describe("block bodies", () => {
     setup();
     const catalog = blockBodies(input()).find((block) => block.name === BLOCKS.tools);
     const body = catalog?.body ?? "";
-    for (const name of CELL_TOOL_NAMES) {
-      expect(body).toContain(`- ${name}：${TOOL_PROMPTS[name].snippet}`);
+    for (const entry of CATALOG) {
+      expect(body).toContain(`- ${entry.name}：${entry.snippet}`);
     }
-    const firstGuideline = TOOL_PROMPTS.read.guidelines[0];
-    expect(body).toContain(`- ${firstGuideline}`);
+    expect(body).toContain("- 读的规矩一");
+    expect(body).toContain("- 共用的规矩");
   });
 
   it("only describes the tools it is given", () => {
     setup();
-    const body = blockBodies(input({ tools: ["read"] })).find((block) => block.name === BLOCKS.tools)?.body ?? "";
+    const body = blockBodies(input({ tools: [tool("read")] })).find((block) => block.name === BLOCKS.tools)?.body ?? "";
     expect(body).toContain("- read：");
     expect(body).not.toContain("- shell：");
   });
@@ -179,10 +202,10 @@ describe("pendingBlockUpdates", () => {
     setup();
     const session = fakeSession();
     // A catalog that was loaded with one tool set, then the software changed.
-    const updated = pendingBlockUpdates(session, input({ tools: ["read", "write"] }));
+    const updated = pendingBlockUpdates(session, input({ tools: [tool("read"), tool("write")] }));
     expect(updated).toEqual([]);
-    ensureBlocks(session, input({ tools: ["read", "edit"] }));
-    const [update] = pendingBlockUpdates(session, input({ tools: ["read", "write"] }));
+    ensureBlocks(session, input({ tools: [tool("read"), tool("edit")] }));
+    const [update] = pendingBlockUpdates(session, input({ tools: [tool("read"), tool("write")] }));
     expect(update?.block).toBe(BLOCKS.tools);
     expect(update?.text).toContain("- 新增：write");
     expect(update?.text).toContain("- 移除：edit（不要再调用它）");
@@ -191,9 +214,9 @@ describe("pendingBlockUpdates", () => {
   it("says nothing about names when the set did not move", () => {
     setup();
     const session = fakeSession();
-    ensureBlocks(session, input({ tools: ["read"] }));
+    ensureBlocks(session, input({ tools: [tool("read")] }));
     // Only a description changed: the name set has nothing to report.
-    const [update] = pendingBlockUpdates(session, input({ tools: ["read"] }));
+    const [update] = pendingBlockUpdates(session, input({ tools: [tool("read")] }));
     expect(update).toBeUndefined();
   });
 

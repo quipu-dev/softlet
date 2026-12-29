@@ -16,7 +16,6 @@ import { join } from "node:path";
 import { appendRecord, type LiveSession } from "@softlet/session";
 import { configHome } from "./machine.js";
 import { hashPrompt } from "./prompt-snapshot.js";
-import { CELL_TOOL_NAMES, TOOL_PROMPTS } from "./tools.js";
 
 /** Block names. The system prompt's reading rule names these too. */
 export const BLOCKS = {
@@ -35,11 +34,14 @@ const MAX_CONVENTION = 40_000;
 /** Every block opens with this, so an old block never wins by being older. */
 const LATEST = "以下是本会话的最新一份；与更早的同名内容冲突时，以此为准。";
 
+/** One tool as the catalog block says it: a name and what the prompt says about it. */
+export type ToolCatalogEntry = { name: string; snippet: string; guidelines: readonly string[] };
+
 export type BlockInput = {
   cellRoot: string;
   name: string;
-  /** Tools the model is offered; defaults to every declared tool. */
-  tools?: readonly string[];
+  /** Tools the model is offered, with what the catalog says about each. */
+  tools: readonly ToolCatalogEntry[];
   /** The machine config directory; tests pass a temp one instead of the real home. */
   configHome?: string;
 };
@@ -64,11 +66,14 @@ export type BlockContent = { name: BlockName; body: string; names?: string[] };
 
 /** The blocks a session holds, in load order. */
 export function blockBodies(input: BlockInput): BlockContent[] {
-  const tools = input.tools ?? CELL_TOOL_NAMES;
   const blocks: BlockContent[] = [{ name: BLOCKS.identity, body: identityBody(input) }];
   const project = projectBody(input);
   if (project !== undefined) blocks.push({ name: BLOCKS.project, body: project });
-  blocks.push({ name: BLOCKS.tools, body: toolsBody(tools), names: [...tools] });
+  blocks.push({
+    name: BLOCKS.tools,
+    body: toolsBody(input.tools),
+    names: input.tools.map((tool) => tool.name)
+  });
   return blocks;
 }
 
@@ -103,12 +108,10 @@ function projectBody(input: BlockInput): string | undefined {
  * tool schemas; this is the part a schema cannot carry — when to reach for a
  * tool, and what not to do with it.
  */
-function toolsBody(tools: readonly string[]): string {
+function toolsBody(tools: readonly ToolCatalogEntry[]): string {
   const lines = [LATEST, "工具由接口提供，调用方式见每个工具自己的描述。"];
-  for (const name of tools) lines.push(`- ${name}：${snippetOf(name)}`);
-  const guidelines = dedupe(
-    tools.flatMap((name) => TOOL_PROMPTS[name as keyof typeof TOOL_PROMPTS]?.guidelines ?? [])
-  );
+  for (const tool of tools) lines.push(`- ${tool.name}：${tool.snippet}`);
+  const guidelines = dedupe(tools.flatMap((tool) => tool.guidelines));
   if (guidelines.length > 0) {
     lines.push("", "怎么用：");
     for (const rule of guidelines) lines.push(`- ${rule}`);
@@ -273,10 +276,6 @@ function blockDigest(body: string): string {
 
 function string(value: unknown): string {
   return typeof value === "string" ? value : "";
-}
-
-function snippetOf(name: string): string {
-  return TOOL_PROMPTS[name as keyof typeof TOOL_PROMPTS]?.snippet ?? name;
 }
 
 /** Same rule text from two tools is one line. */

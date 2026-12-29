@@ -124,11 +124,13 @@ node start.js --build-only  # 只构建，然后退出（运行中的 cell 也�
 
 机器级文件属于运行条件，不是 cell 闭包；存在时以 `<softlet:machine path="…">` 标记来源与路径，正文随会话记录可见；不存在时省略。它不改变源码身份，但会影响复制后的行为，因此必须按可检出的条件对待。
 
-工具清单以 `packages/cell-host/src/tools.ts` 的 `CELL_TOOL_NAMES` 为准；`/health.tools`、
-`allowedTools` 与 `<tool_catalog>` 块都从它派生。文案在同文件的 `TOOL_PROMPTS`，测试比对
-注册表与清单、清单与文案，三者不会各自漂移。
+工具与路由以接线目录 `packages/cell-host/src/wiring/` 为准：宿主扫这个目录，逐个调用每个文件的
+`mount(ctx)` 并合并 `tools` / `routes`（见 [`catalog/wiring.md`](../catalog/wiring.md)）。`/health.tools`、
+`/api/contract.tools`、`allowedTools` 与 `<tool_catalog>` 块都从装配结果派生；每个工具自带 `prompt`
+（`snippet` + `guidelines`），写在实现旁边。`/api/contract.endpoints` 是宿主基础端点加上接线里每条路由
+的 `describe`；装配时发现重名、缺提示词或描述、路由重复/遮蔽、limit 冲突会直接失败。
 
-作用域与用法要点在 `<tool_catalog>` 块里（源自 `TOOL_PROMPTS`），本节不重复。跨工具边界与深层机制在
+作用域与用法要点在 `<tool_catalog>` 块里（源自每个工具的 `prompt`），本节不重复。跨工具边界与深层机制在
 能力条目里，按需阅读：
 
 - 文件工具的路径、文本/图片处理与大小边界见 [`catalog/files.md`](../catalog/files.md)。

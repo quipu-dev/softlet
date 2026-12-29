@@ -2,29 +2,43 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { CELL_LIMITS, CELL_TOOL_NAMES, createCellTools } from "./tools.js";
+import type { ToolRegistry } from "@softlet/kernel";
+import { CELL_LIMITS, coreTools } from "./tools.js";
 import { JobService } from "./jobs.js";
 import { createAttachmentStore } from "./attachments.js";
+import { toolRegistry, type CellRun, type WiringContext } from "./wiring.js";
+import type { ApplyResult } from "./state.js";
 
 let root: string;
 let jobs: JobService;
 
-function setup(options: { shellForegroundMs?: number } = {}) {
+/** The host context the tools are wired against; tests swap one field at a time. */
+function wiringContext(options: { shellForegroundMs?: number; apply?: WiringContext["apply"] } = {}): WiringContext {
+  return {
+    cellRoot: root,
+    dataDir: join(root, "data"),
+    configHome: join(root, "config"),
+    jobs,
+    attachments: createAttachmentStore(join(root, "data")),
+    apply: options.apply ?? (async () => ({ ok: false, revision: 0, log: "" }) as ApplyResult),
+    baseUrl: () => "http://127.0.0.1:0/",
+    log: () => {},
+    ...(options.shellForegroundMs === undefined ? {} : { shellForegroundMs: options.shellForegroundMs })
+  };
+}
+
+function setup(
+  options: { shellForegroundMs?: number; apply?: WiringContext["apply"]; run?: CellRun } = {}
+): ToolRegistry {
   root = mkdtempSync(join(tmpdir(), "cell-tools-"));
   mkdirSync(join(root, "packages", "kernel", "src"), { recursive: true });
   mkdirSync(join(root, "packages", "probe"), { recursive: true });
   writeFileSync(join(root, "agent.json"), "{}\n");
   jobs = new JobService({ root });
-  return createCellTools({
-    cellRoot: root,
-    jobs,
-    sessionId: "test",
-    ...(options.shellForegroundMs === undefined ? {} : { shellForegroundMs: options.shellForegroundMs }),
-    attachments: createAttachmentStore(join(root, "data"))
-  });
+  return toolRegistry(coreTools(wiringContext(options)), options.run ?? { sessionId: "test" });
 }
 
-async function run(registry: ReturnType<typeof createCellTools>, name: string, args: Record<string, unknown>) {
+async function run(registry: ToolRegistry, name: string, args: Record<string, unknown>) {
   const tool = registry.get(name);
   if (tool === undefined) throw new Error(`missing tool ${name}`);
   return tool.execute(args as never, {} as never);
@@ -32,7 +46,7 @@ async function run(registry: ReturnType<typeof createCellTools>, name: string, a
 
 /** Call a tool with a context that carries an abort signal and a progress sink. */
 async function runWith(
-  registry: ReturnType<typeof createCellTools>,
+  registry: ToolRegistry,
   name: string,
   args: Record<string, unknown>,
   context: { abortSignal?: AbortSignal; reportProgress?: (event: Record<string, unknown>) => void }
@@ -50,24 +64,28 @@ afterEach(async () => {
 });
 
 describe("cell tools", () => {
-  it("offers exactly the tools the prompt declares", () => {
+  it("offers exactly the core tools, each with a prompt snippet", () => {
     const tools = setup();
-    expect(tools.describe().map((tool) => tool.name)).toEqual([...CELL_TOOL_NAMES]);
+    expect(tools.describe().map((tool) => tool.name)).toEqual(["read", "write", "edit", "shell", "job", "apply"]);
+    for (const tool of coreTools(wiringContext())) {
+      expect(tool.prompt.snippet.trim()).not.toBe("");
+    }
   });
 
   it("ask apply to hand off the current session and turn", async () => {
     setup();
     const seen: Array<{ session: string; turnId: string } | undefined> = [];
-    const registry = createCellTools({
-      cellRoot: root,
-      jobs,
-      sessionId: "sess-1",
-      turnId: "turn-1",
-      onApply: async (handoff) => {
-        seen.push(handoff);
-        return { ok: true, revision: 1, log: "", generation: 2, reloaded: true, unchanged: false };
-      }
-    });
+    const registry = toolRegistry(
+      coreTools(
+        wiringContext({
+          apply: async (handoff) => {
+            seen.push(handoff);
+            return { ok: true, revision: 1, log: "", generation: 2, reloaded: true, unchanged: false };
+          }
+        })
+      ),
+      { sessionId: "sess-1", turnId: "turn-1" }
+    );
     const result = (await run(registry, "apply", {})) as { reloaded?: boolean; handoff?: unknown };
     expect(seen).toEqual([{ session: "sess-1", turnId: "turn-1" }]);
     expect(result.reloaded).toBe(true);
@@ -341,12 +359,7 @@ describe("cell tools", () => {
       command: "sleep 0.4; echo later"
     })) as { id: string };
 
-    const nextTurn = createCellTools({
-      cellRoot: root,
-      jobs,
-      sessionId: "test",
-      attachments: createAttachmentStore(join(root, "data"))
-    });
+    const nextTurn = toolRegistry(coreTools(wiringContext()), { sessionId: "test" });
     const read = (await run(nextTurn, "job", { action: "read", id: started.id })) as { status: string };
     expect(read.status).toBe("running");
     await run(nextTurn, "job", { action: "stop", id: started.id });
@@ -358,12 +371,7 @@ describe("cell tools", () => {
       action: "start",
       command: "sleep 0.3"
     })) as { id: string };
-    const other = createCellTools({
-      cellRoot: root,
-      jobs,
-      sessionId: "other-session",
-      attachments: createAttachmentStore(join(root, "data"))
-    });
+    const other = toolRegistry(coreTools(wiringContext()), { sessionId: "other-session" });
     expect((await run(other, "job", { action: "list" })) as { jobs: unknown[] }).toEqual({ jobs: [] });
     await expect(run(other, "job", { action: "read", id: started.id })).rejects.toThrow("unknown_job");
     await expect(run(other, "job", { action: "stop", id: started.id })).rejects.toThrow("unknown_job");

@@ -5,7 +5,7 @@ description: 在 cell 根目录执行 bash 命令；前台预算后转后台任�
 # shell
 
 入口：`packages/cell-host/src/tools.ts` 的 `shell`；后台任务与日志在 `packages/cell-host/src/jobs.ts`
-（见 `catalog/jobs.md`）；模型每轮看到的用法在 `TOOL_PROMPTS`。
+（见 `catalog/jobs.md`）；模型每轮看到的用法在 `shell` 工具自带的 `prompt`。
 
 - 每次调用都是一个新进程：`/bin/bash`、cwd 为 cell 根、stdin 为 `/dev/null`、没有 TTY。`cd`、环境变量与
   shell 状态不跨调用保留；交互式命令要用非交互参数。

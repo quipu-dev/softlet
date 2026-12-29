@@ -77,7 +77,8 @@ import {
 import { trailingDraft } from "./conversation.js";
 import { SessionInbox } from "./inbox.js";
 import { buildContract } from "./contract.js";
-import { CELL_TOOL_NAMES, SHELL_FOREGROUND_SECONDS, TOOL_PROMPTS } from "./tools.js";
+import { SHELL_FOREGROUND_SECONDS } from "./tools.js";
+import { assemble, discoverWiring, matchRoute, type Wiring, type WiringContext } from "./wiring.js";
 import { createAttachmentStore } from "./attachments.js";
 import { checkRequest } from "./request-guard.js";
 import {
@@ -91,7 +92,11 @@ import {
   type SharedState
 } from "./state.js";
 
-export async function createHost(shared: SharedState, boot: BootApi): Promise<HotHost> {
+/**
+ * Build one serving generation. `wiring` is a test seam: the running host
+ * discovers its wiring from the `wiring/` directory beside this module.
+ */
+export async function createHost(shared: SharedState, boot: BootApi, wiring?: Wiring): Promise<HotHost> {
 // The launcher exports this; `pnpm dev` runs from the cell root, which is the
 // same thing.
 const CELL_ROOT = process.env.SOFTLET_CELL_ROOT ?? process.cwd();
@@ -313,6 +318,24 @@ let modelSource: ProfileSource = resolution.source;
 let profileError: string | undefined = resolution.error;
 let credential: Credential = resolveCredential(profile, configHomePath);
 let apiKey = credential.value;
+
+// What this generation exposes: discovered from the wiring directory beside
+// this module, or the wiring a test handed in. A wiring that will not mount
+// (bad shape, duplicate name, shadowing route) throws here, and the boot layer
+// refuses the swap — the previous generation keeps serving.
+const wiringContext: WiringContext = {
+  cellRoot: CELL_ROOT,
+  dataDir,
+  configHome: configHomePath,
+  jobs,
+  attachments,
+  apply: (handoff) => applyAndHandoff(handoff),
+  baseUrl: () => `http://127.0.0.1:${boot.actualPort()}/`,
+  log: (message) => console.warn(`[cell] ${message}`)
+};
+const assembly = wiring === undefined ? await discoverWiring(wiringContext) : assemble([wiring]);
+/** The tool names this generation offers; the only list the host knows. */
+const toolNames = assembly.tools.map((tool) => tool.name);
 /**
  * One active turn per session. Different sessions run at the same time; the
  * same session never does. This is a correctness boundary, not a concurrency
@@ -383,10 +406,10 @@ const MIME: Record<string, string> = {
  */
 async function applyAndHandoff(handoffTurn?: { session: string; turnId: string }): Promise<ApplyResult> {
   const from = shared.generation;
-  const before = new Set<string>(CELL_TOOL_NAMES);
+  const before = new Set<string>(toolNames);
   const result = await boot.apply();
   if (!result.ok) return result;
-  const next = shared.toolNames ?? [...CELL_TOOL_NAMES];
+  const next = shared.toolNames ?? [...toolNames];
   const after = new Set(next);
   const addedTools = next.filter((name) => !before.has(name));
   const removedTools = [...before].filter((name) => !after.has(name));
@@ -416,8 +439,7 @@ function createRunner(): CellRunner {
     name: manifest.name,
     apiKey,
     profile,
-    jobs,
-    onApply: applyAndHandoff,
+    tools: assembly.tools,
     attachments,
     ...(maxFailures === undefined ? {} : { maxFailures })
   });
@@ -1121,7 +1143,7 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
       key: credential.status,
       keyName: credential.name,
       ...(profileError === undefined ? {} : { error: profileError }),
-      tools: [...CELL_TOOL_NAMES],
+      tools: [...toolNames],
       revision: shared.revision,
       generation: shared.generation,
       bootId: boot.bootId,
@@ -1148,7 +1170,8 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
         id: cellId,
         name: manifest.name,
         ...(modelReady() ? { model: profile.model } : {}),
-        tools: [...CELL_TOOL_NAMES]
+        tools: toolNames,
+        routes: assembly.routes
       })
     );
     return;
@@ -1623,6 +1646,15 @@ async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
     return;
   }
 
+  // Wired routes, after the host's own endpoints: a wiring entry answers only
+  // what it matches, and `false` falls through to the next one.
+  for (const route of assembly.routes) {
+    if (route.method !== req.method) continue;
+    const params = matchRoute(route.pattern, url.pathname);
+    if (params === undefined) continue;
+    if (await route.handle({ req, res, url, params })) return;
+  }
+
   if (url.pathname.startsWith("/api/")) throw new HttpError(404, "not_found");
   if (req.method !== "GET" && req.method !== "HEAD") throw new HttpError(405, "method_not_allowed");
 
@@ -1783,7 +1815,7 @@ shared.protocol = GENERATION_PROTOCOL;
 shared.adoptTurns = adoptHandoffs;
 shared.pendingHandoffs ??= [];
 shared.wakeHandoffs = () => pendingHandoffDrain(adoptHandoffs);
-shared.toolNames = [...CELL_TOOL_NAMES];
+shared.toolNames = [...toolNames];
 // Route job settlement to this generation's notifier; the next generation
 // replaces the callback when it takes over.
 shared.jobSettled = (job) => notifyJob(job as JobSummary);
@@ -1852,10 +1884,10 @@ function liveFormatProblems(): string[] {
  * rejects the swap while the previous generation keeps serving.
  */
 function verify(): void {
-  for (const name of CELL_TOOL_NAMES) {
-    if (TOOL_PROMPTS[name] === undefined) throw new Error(`tool ${name} has no prompt entry`);
+  for (const tool of assembly.tools) {
+    if (tool.prompt.snippet.trim() === "") throw new Error(`tool ${tool.name} has no prompt snippet`);
   }
-  buildContract({ id: cellId, name: manifest.name, tools: [...CELL_TOOL_NAMES] });
+  buildContract({ id: cellId, name: manifest.name, tools: toolNames, routes: assembly.routes });
   if (existsSync(join(shellRoot, ".vite", "manifest.json")) && uiManifest().entry === undefined) {
     throw new Error("shell manifest has no entry chunk");
   }

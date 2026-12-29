@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { buildContract, CONTRACT_FORMAT } from "./contract.js";
-import { CELL_TOOL_NAMES } from "./tools.js";
+import type { WiredRoute } from "./wiring.js";
+
+const TOOLS = ["read", "write", "edit", "shell", "job", "apply"];
+const CELL_ID = "44444444-4444-4444-8444-444444444444";
 
 const contract = buildContract({
-  id: "44444444-4444-4444-8444-444444444444",
+  id: CELL_ID,
   name: "probe",
   model: "probe-model",
-  tools: [...CELL_TOOL_NAMES]
+  tools: TOOLS
 });
 
 describe("cell contract", () => {
@@ -17,7 +20,7 @@ describe("cell contract", () => {
       name: "probe",
       model: "probe-model"
     });
-    expect(contract.tools).toEqual([...CELL_TOOL_NAMES]);
+    expect(contract.tools).toEqual(TOOLS);
   });
 
   it("describes per-session turns, automatic resume and manual continuation", () => {
@@ -86,5 +89,32 @@ describe("cell contract", () => {
     expect(text).not.toContain("capabilities");
     expect(text).not.toContain("uiHints");
     expect(text).not.toContain('"view"');
+  });
+
+  it("projects wired routes into endpoints and limits", () => {
+    const route: WiredRoute = {
+      method: "PATCH",
+      pattern: "/api/notes/:id",
+      describe: { request: "title", response: "note" },
+      limits: { noteBytes: 4096 },
+      handle: () => true
+    };
+    const wired = buildContract({ id: CELL_ID, name: "probe", tools: TOOLS, routes: [route] });
+    expect(wired.endpoints).toContainEqual({
+      method: "PATCH",
+      path: "/api/notes/:id",
+      request: "title",
+      response: "note"
+    });
+    expect(wired.limits.noteBytes).toBe(4096);
+    // A wired route may not quietly redefine a limit the host already publishes.
+    expect(() =>
+      buildContract({
+        id: CELL_ID,
+        name: "probe",
+        tools: TOOLS,
+        routes: [{ ...route, limits: { writeBytes: 1 } }]
+      })
+    ).toThrow(/writeBytes/);
   });
 });

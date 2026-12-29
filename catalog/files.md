@@ -5,8 +5,8 @@ description: 文本文件的读取、整文件写入与精确替换（read / wri
 # 文件工具
 
 入口：`packages/cell-host/src/tools.ts` 的 `read`、`write`、`edit`；图片准入在
-`packages/cell-host/src/attachments.ts`；模型每轮看到的用法在 `TOOL_PROMPTS`（由 `blocks.ts` 渲染成
-`tool_catalog` 块）。
+`packages/cell-host/src/attachments.ts`；模型每轮看到的用法在每个工具自带的 `prompt`（由 `blocks.ts`
+渲染成 `tool_catalog` 块）。
 
 - 路径相对 cell 根解析，绝对路径与 `../` 原样可达任何地方；没有路径沙箱，边界是 OS 权限。一个 cell
   可以直接读写另一个 cell 的源码。
@@ -21,5 +21,5 @@ description: 文本文件的读取、整文件写入与精确替换（read / wri
 
 验证：`pnpm test tools`。
 
-迁移注意：这三个工具、`TOOL_PROMPTS`、`CELL_TOOL_NAMES`/注册表与图片附件存储是一组；只搬
+迁移注意：这三个工具、它们的 `prompt` 文案、`wiring/core.ts` 的接线与图片附件存储是一组；只搬
 `tools.ts` 的函数会丢掉图片准入、截断提示与文案同步。`read`/`edit` 的文本边界依赖 `not_text` 检查。
